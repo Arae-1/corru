@@ -459,18 +459,24 @@
     $("use-hooks-input").checked = true;
     $("hook-sliders").classList.remove("disabled");
 
-    const modePool = state.elfModes.filter((m) => m !== "all");
+    const modePool = state.elfModes.filter((m) => m !== "none");
     const useElf = modePool.length > 0 && Math.random() > 0.15;
-    $("use-elf-input").checked = useElf;
-    const pickedModes = new Set();
-    if (useElf) {
-      const nModes = Math.random() < 0.4 ? 2 : 1;
-      for (let i = 0; i < nModes; i++) {
-        pickedModes.add(modePool[Math.floor(Math.random() * modePool.length)]);
+    const chosenMode = useElf
+      ? modePool[Math.floor(Math.random() * modePool.length)]
+      : (state.elfModes.includes("none") ? "none" : (state.elfModes[0] || "none"));
+    setElfModeValue(chosenMode);
+
+    const libBoxes = Array.from(document.querySelectorAll("#elf-libs-list input[type=checkbox]"));
+    if (libBoxes.length > 0) {
+      if (Math.random() < 0.2) {
+        for (const cb of libBoxes) cb.checked = true;
+      } else {
+        const count = 1 + Math.floor(Math.random() * Math.min(3, libBoxes.length));
+        const pickedLibs = new Set(
+          [...libBoxes].sort(() => Math.random() - 0.5).slice(0, count).map((cb) => cb.value)
+        );
+        for (const cb of libBoxes) cb.checked = pickedLibs.has(cb.value);
       }
-    }
-    for (const cb of document.querySelectorAll("#elf-modes-list input[type=checkbox]")) {
-      cb.checked = pickedModes.has(cb.value);
     }
 
     const elfInt = (0.08 + Math.random() * 0.32).toFixed(2);
@@ -483,7 +489,7 @@
     $("val-intensity").textContent = hookInt;
 
     const shuffled = [...HOOK_CONFIG].sort(() => Math.random() - 0.5);
-    const activeCount = 4 + Math.floor(Math.random() * 5);
+    const activeCount = Math.min(HOOK_CONFIG.length, 4 + Math.floor(Math.random() * 7));
     const activeKeys = new Set(shuffled.slice(0, activeCount).map((c) => c.key));
 
     for (const cfg of HOOK_CONFIG) {
@@ -494,6 +500,48 @@
       $(`hook-${cfg.key}`).value = formatted;
       $(`val-${cfg.key}`).textContent = formatted;
     }
+  }
+
+  function setupDragAndDrop() {
+    const dropZone = $("source-player-card");
+    if (!dropZone) return;
+
+    let dragDepth = 0;
+
+    window.addEventListener("dragover", (e) => e.preventDefault());
+    window.addEventListener("drop", (e) => e.preventDefault());
+
+    dropZone.addEventListener("dragenter", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dragDepth += 1;
+      dropZone.classList.add("drag-over");
+    });
+
+    dropZone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    });
+
+    dropZone.addEventListener("dragleave", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) {
+        dropZone.classList.remove("drag-over");
+      }
+    });
+
+    dropZone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dragDepth = 0;
+      dropZone.classList.remove("drag-over");
+      if (state.busy) return;
+      const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file) handleUpload(file);
+    });
   }
 
   function init() {
@@ -517,6 +565,7 @@
       e.target.value = "";
       handleUpload(file);
     });
+    setupDragAndDrop();
 
     $("reset-btn").addEventListener("click", resetLibs);
     $("run-transcode-btn").addEventListener("click", runTranscode);
