@@ -1,35 +1,35 @@
 (() => {
   const HOOK_CONFIG = [
-    { key: "chroma_shift", env: "CORRU_CHROMA_SHIFT", max: 2.0 },
-    { key: "luma_quant", env: "CORRU_LUMA_QUANT", max: 1.0 },
-    { key: "color_matrix", env: "CORRU_COLOR_MATRIX", max: 1.0 },
-    { key: "slice_jitter", env: "CORRU_SLICE_JITTER", max: 1.0 },
-    { key: "temporal_echo", env: "CORRU_TEMPORAL_ECHO", max: 1.0 },
-    { key: "bitplane_rot", env: "CORRU_BITPLANE_ROT", max: 1.0 },
-    { key: "block_scramble", env: "CORRU_BLOCK_SCRAMBLE", max: 1.0 },
-    { key: "scanline_tear", env: "CORRU_SCANLINE_TEAR", max: 1.0 },
-    { key: "frame_chaos", env: "CORRU_FRAME_CHAOS", max: 1.0 },
-    { key: "header_pts", env: "CORRU_HEADER_PTS", max: 1.0 },
-    { key: "header_meta", env: "CORRU_HEADER_META", max: 1.0 },
-    { key: "audio_drift", env: "CORRU_AUDIO_DRIFT", max: 1.0 },
-    { key: "audio_crush", env: "CORRU_AUDIO_CRUSH", max: 1.0 },
-    { key: "audio_packet", env: "CORRU_AUDIO_PACKET", max: 1.0 },
-    { key: "audio_stutter", env: "CORRU_AUDIO_STUTTER", max: 1.0 },
-    { key: "audio_feedback", env: "CORRU_AUDIO_FEEDBACK", max: 1.0 },
-    { key: "audio_fold", env: "CORRU_AUDIO_FOLD", max: 1.0 },
-    { key: "audio_stereo", env: "CORRU_AUDIO_STEREO", max: 1.0 },
-    { key: "audio_pitch", env: "CORRU_AUDIO_PITCH", max: 1.0 },
-    { key: "packet_nibble", env: "CORRU_PACKET_NIBBLE", max: 1.0 },
-    { key: "chroma_swap", env: "CORRU_CHROMA_SWAP", max: 1.0 },
-    { key: "feedback_trail", env: "CORRU_FEEDBACK_TRAIL", max: 1.0 },
-    { key: "edge_ring", env: "CORRU_EDGE_RING", max: 1.0 },
-    { key: "pixel_melt", env: "CORRU_PIXEL_MELT", max: 1.0 },
-    { key: "interlace_hell", env: "CORRU_INTERLACE_HELL", max: 1.0 },
-    { key: "audio_robot", env: "CORRU_AUDIO_ROBOT", max: 1.0 },
-    { key: "audio_reverse", env: "CORRU_AUDIO_REVERSE", max: 1.0 },
-    { key: "audio_clip", env: "CORRU_AUDIO_CLIP", max: 1.0 },
-    { key: "demux_rot", env: "CORRU_DEMUX_ROT", max: 1.0 },
-    { key: "decode_skip", env: "CORRU_DECODE_SKIP", max: 1.0 },
+    { key: "chroma_shift", env: "CORRU_CHROMA_SHIFT", max: 2.0, group: "video" },
+    { key: "luma_quant", env: "CORRU_LUMA_QUANT", max: 1.0, group: "video" },
+    { key: "color_matrix", env: "CORRU_COLOR_MATRIX", max: 1.0, group: "video" },
+    { key: "slice_jitter", env: "CORRU_SLICE_JITTER", max: 1.0, group: "video" },
+    { key: "temporal_echo", env: "CORRU_TEMPORAL_ECHO", max: 1.0, group: "video" },
+    { key: "bitplane_rot", env: "CORRU_BITPLANE_ROT", max: 1.0, group: "video" },
+    { key: "block_scramble", env: "CORRU_BLOCK_SCRAMBLE", max: 1.0, group: "video" },
+    { key: "scanline_tear", env: "CORRU_SCANLINE_TEAR", max: 1.0, group: "video" },
+    { key: "frame_chaos", env: "CORRU_FRAME_CHAOS", max: 1.0, group: "video" },
+    { key: "header_pts", env: "CORRU_HEADER_PTS", max: 1.0, group: "stream" },
+    { key: "header_meta", env: "CORRU_HEADER_META", max: 1.0, group: "stream" },
+    { key: "audio_drift", env: "CORRU_AUDIO_DRIFT", max: 1.0, group: "audio" },
+    { key: "audio_crush", env: "CORRU_AUDIO_CRUSH", max: 1.0, group: "audio" },
+    { key: "audio_packet", env: "CORRU_AUDIO_PACKET", max: 1.0, group: "audio" },
+    { key: "audio_stutter", env: "CORRU_AUDIO_STUTTER", max: 1.0, group: "audio" },
+    { key: "audio_feedback", env: "CORRU_AUDIO_FEEDBACK", max: 1.0, group: "audio" },
+    { key: "audio_fold", env: "CORRU_AUDIO_FOLD", max: 1.0, group: "audio" },
+    { key: "audio_stereo", env: "CORRU_AUDIO_STEREO", max: 1.0, group: "audio" },
+    { key: "audio_pitch", env: "CORRU_AUDIO_PITCH", max: 1.0, group: "audio" },
+    { key: "packet_nibble", env: "CORRU_PACKET_NIBBLE", max: 1.0, group: "stream" },
+    { key: "chroma_swap", env: "CORRU_CHROMA_SWAP", max: 1.0, group: "video" },
+    { key: "feedback_trail", env: "CORRU_FEEDBACK_TRAIL", max: 1.0, group: "video" },
+    { key: "edge_ring", env: "CORRU_EDGE_RING", max: 1.0, group: "video" },
+    { key: "pixel_melt", env: "CORRU_PIXEL_MELT", max: 1.0, group: "video" },
+    { key: "interlace_hell", env: "CORRU_INTERLACE_HELL", max: 1.0, group: "video" },
+    { key: "audio_robot", env: "CORRU_AUDIO_ROBOT", max: 1.0, group: "audio" },
+    { key: "audio_reverse", env: "CORRU_AUDIO_REVERSE", max: 1.0, group: "audio" },
+    { key: "audio_clip", env: "CORRU_AUDIO_CLIP", max: 1.0, group: "audio" },
+    { key: "demux_rot", env: "CORRU_DEMUX_ROT", max: 1.0, group: "stream" },
+    { key: "decode_skip", env: "CORRU_DECODE_SKIP", max: 1.0, group: "stream" },
   ];
 
   const state = {
@@ -39,6 +39,7 @@
     elfModes: [],
     libs: [],
     busy: false,
+    hookFilter: "all",
   };
 
   const $ = (id) => document.getElementById(id);
@@ -65,6 +66,60 @@
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   }
 
+  function updateHookCounts() {
+    const counts = { all: 0, video: 0, audio: 0, stream: 0, active: 0 };
+    for (const cfg of HOOK_CONFIG) {
+      const el = $(`hook-${cfg.key}`);
+      const isNonZero = el && Number(el.value) > 0;
+      if (isNonZero) {
+        counts.all += 1;
+        counts.active += 1;
+        counts[cfg.group] += 1;
+      }
+    }
+    for (const badge of document.querySelectorAll("#hook-filters .pill-count")) {
+      const key = badge.dataset.count;
+      badge.textContent = `(${counts[key] ?? 0})`;
+    }
+  }
+
+  function applyHookFilter() {
+    const filter = state.hookFilter;
+    const container = $("hook-sliders");
+    for (const row of container.querySelectorAll(".slider-row")) {
+      const key = row.dataset.key;
+      const group = row.dataset.group;
+      const input = $(`hook-${key}`);
+      const isActive = input && Number(input.value) > 0;
+      let visible = true;
+      if (filter === "active") {
+        visible = isActive;
+      } else if (filter !== "all") {
+        visible = group === filter;
+      }
+      row.classList.toggle("hidden", !visible);
+    }
+  }
+
+  function setHookSliderValue(key, val) {
+    const num = Number(val) || 0;
+    const input = $(`hook-${key}`);
+    const out = $(`val-${key}`);
+    if (!input || !out) return;
+    input.value = String(num);
+    out.textContent = num.toFixed(2);
+    const row = input.closest(".slider-row");
+    if (row) row.classList.toggle("is-active", num > 0);
+  }
+
+  function zeroAllHooks() {
+    for (const cfg of HOOK_CONFIG) {
+      setHookSliderValue(cfg.key, 0);
+    }
+    updateHookCounts();
+    applyHookFilter();
+  }
+
   function buildHookSliders() {
     const container = $("hook-sliders");
     const intensityInput = $("hook-intensity");
@@ -75,10 +130,21 @@
     for (const cfg of HOOK_CONFIG) {
       const row = document.createElement("div");
       row.className = "slider-row";
+      row.dataset.group = cfg.group;
+      row.dataset.key = cfg.key;
+
+      const head = document.createElement("div");
+      head.className = "slider-head";
 
       const label = document.createElement("label");
       label.htmlFor = `hook-${cfg.key}`;
       label.textContent = cfg.key;
+
+      const out = document.createElement("output");
+      out.id = `val-${cfg.key}`;
+      out.textContent = "0.00";
+
+      head.append(label, out);
 
       const input = document.createElement("input");
       input.type = "range";
@@ -89,21 +155,35 @@
       input.step = "0.01";
       input.value = "0";
 
-      const out = document.createElement("output");
-      out.id = `val-${cfg.key}`;
-      out.textContent = "0.00";
-
       input.addEventListener("input", () => {
-        out.textContent = Number(input.value).toFixed(2);
+        const num = Number(input.value);
+        out.textContent = num.toFixed(2);
+        row.classList.toggle("is-active", num > 0);
+        updateHookCounts();
       });
 
-      row.append(label, input, out);
+      row.append(head, input);
       container.appendChild(row);
     }
 
     $("use-hooks-input").addEventListener("change", () => {
       container.classList.toggle("disabled", !$("use-hooks-input").checked);
     });
+
+    $("zero-hooks-btn").addEventListener("click", zeroAllHooks);
+
+    for (const pill of document.querySelectorAll("#hook-filters .filter-pill")) {
+      pill.addEventListener("click", () => {
+        state.hookFilter = pill.dataset.filter;
+        for (const p of document.querySelectorAll("#hook-filters .filter-pill")) {
+          p.classList.toggle("active", p === pill);
+        }
+        applyHookFilter();
+      });
+    }
+
+    updateHookCounts();
+    applyHookFilter();
   }
 
   function renderLibCheckboxes(containerId, libs) {
@@ -172,10 +252,10 @@
 
     for (const cfg of HOOK_CONFIG) {
       const val = hooks[cfg.env] ?? 0;
-      const el = $(`hook-${cfg.key}`);
-      el.value = String(val);
-      $(`val-${cfg.key}`).textContent = Number(val).toFixed(2);
+      setHookSliderValue(cfg.key, val);
     }
+    updateHookCounts();
+    applyHookFilter();
   }
 
   function renderInputs(selectedPath) {
@@ -506,10 +586,10 @@
       const v = activeKeys.has(cfg.key)
         ? Math.min(cfg.max, 0.15 + Math.random() * 0.60)
         : 0;
-      const formatted = v.toFixed(2);
-      $(`hook-${cfg.key}`).value = formatted;
-      $(`val-${cfg.key}`).textContent = formatted;
+      setHookSliderValue(cfg.key, v.toFixed(2));
     }
+    updateHookCounts();
+    applyHookFilter();
   }
 
   function setupDragAndDrop() {

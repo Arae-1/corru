@@ -23,71 +23,80 @@
 
   <main class="layout">
     <section class="panel left-panel">
-      <div class="tabs">
-        <button type="button" class="tab active" data-tab="transcode">Transcode</button>
-        <button type="button" class="tab" data-tab="mutate">Mutate</button>
+      <div class="tabs-row">
+        <div class="tabs">
+          <button type="button" class="tab active" data-tab="transcode">Transcode</button>
+          <button type="button" class="tab" data-tab="mutate">Mutate</button>
+        </div>
       </div>
 
       <div id="tab-transcode" class="tab-content active">
-        <div class="form-grid">
-          <label class="field">
-            <span>Preset</span>
-            <select id="preset-select">
-              <option value="">-- custom --</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>Codec</span>
-            <select id="codec-select">
-              <option value="libx264">libx264 (mp4)</option>
-              <option value="mpeg4">mpeg4 (mp4)</option>
-              <option value="libvpx">libvpx (webm)</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>Seed</span>
-            <input type="number" id="seed-input" value="42" step="1" />
-          </label>
-        </div>
-
         <fieldset class="group">
-          <legend>ELF Mutation</legend>
+          <legend>Codec &amp; ELF</legend>
           <div class="form-grid">
             <label class="field">
-              <span>Mode</span>
+              <span>Preset</span>
+              <select id="preset-select">
+                <option value="">-- custom --</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Codec</span>
+              <select id="codec-select">
+                <option value="libx264">libx264 (mp4)</option>
+                <option value="mpeg4">mpeg4 (mp4)</option>
+                <option value="libvpx">libvpx (webm)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>ELF Mode</span>
               <select id="elf-mode-select"></select>
             </label>
             <label class="field">
-              <span>Intensity <output id="elf-intensity-val">0.25</output></span>
+              <span>ELF Intensity <output id="elf-intensity-val">0.25</output></span>
               <input type="range" id="elf-intensity-input" min="0" max="1" step="0.01" value="0.25" />
             </label>
+            <label class="field">
+              <span>Seed</span>
+              <input type="number" id="seed-input" value="42" step="1" />
+            </label>
+            <label class="field">
+              <span>Manifest</span>
+              <select id="manifest-select">
+                <option value="">none</option>
+              </select>
+            </label>
           </div>
-          <label class="field">
-            <span>Manifest</span>
-            <select id="manifest-select">
-              <option value="">none</option>
-            </select>
-          </label>
           <div class="field">
             <span>Libraries</span>
-            <div id="elf-libs-list" class="check-grid"></div>
+            <div id="elf-libs-list" class="pill-checks"></div>
           </div>
         </fieldset>
 
-        <fieldset class="group">
-          <legend>
+        <fieldset class="group hooks-group">
+          <legend>Runtime Hooks</legend>
+          <div class="hooks-toolbar">
             <label class="checkbox-inline">
               <input type="checkbox" id="use-hooks-input" checked />
-              <span>Runtime Hooks</span>
+              <span>Enable Hooks</span>
             </label>
-          </legend>
-          <div class="slider-list" id="hook-sliders">
-            <div class="slider-row">
-              <label for="hook-intensity">intensity</label>
+            <div class="global-intensity">
+              <label for="hook-intensity">Global Intensity</label>
               <input type="range" id="hook-intensity" data-hook="intensity" min="0" max="4" step="0.05" value="1.0" />
               <output id="val-intensity">1.00</output>
             </div>
+            <button type="button" id="zero-hooks-btn" class="btn btn-sm">Zero All</button>
           </div>
+
+          <div class="hook-filters" id="hook-filters" role="tablist">
+            <button type="button" class="filter-pill active" data-filter="all">All <span class="pill-count" data-count="all">0</span></button>
+            <button type="button" class="filter-pill" data-filter="video">Video <span class="pill-count" data-count="video">0</span></button>
+            <button type="button" class="filter-pill" data-filter="audio">Audio <span class="pill-count" data-count="audio">0</span></button>
+            <button type="button" class="filter-pill" data-filter="stream">Stream <span class="pill-count" data-count="stream">0</span></button>
+            <button type="button" class="filter-pill" data-filter="active">Active <span class="pill-count" data-count="active">0</span></button>
+          </div>
+
+          <div class="slider-grid" id="hook-sliders"></div>
         </fieldset>
 
         <div class="actions">
@@ -99,7 +108,7 @@
       <div id="tab-mutate" class="tab-content">
         <fieldset class="group">
           <legend>Target Libraries</legend>
-          <div id="mutate-libs-list" class="check-grid"></div>
+          <div id="mutate-libs-list" class="pill-checks"></div>
         </fieldset>
 
         <div class="form-grid">
