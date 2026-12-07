@@ -20,7 +20,16 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 WORK_DIR = REPO_ROOT / "work"
 BASELINE_DIR = WORK_DIR / "baseline"
 PATCHED_DIR = WORK_DIR / "patched"
+CACHE_DIR = WORK_DIR / "cache"
 MANIFEST_PATH = PATCHED_DIR / "manifest.json"
+
+DEFAULT_TEXT_LIBS = (
+    "libswscale.so.9",
+    "libswresample.so.6",
+    "libavcodec.so.62",
+    "libx264.so.165",
+    "libavfilter.so.11",
+)
 
 TARGET_LIBS = (
     "libavcodec.so.62",
@@ -508,8 +517,261 @@ _MODE_CATEGORIES: dict[str, set[str]] = {
     "zigzag-swap": {"zigzag"},
     "rodata-nudge": {"int_coeff"},
     "float-drift": {"float"},
+    "raw-rodata": {"raw_rodata"},
+    "text-nudge": {"text_nudge"},
     "all": {"quant", "zigzag", "int_coeff", "float"},
 }
+
+_SP_REGS = ("%rsp", "%rbp", "%esp", "%ebp", "%spl", "%bpl")
+
+_REG_REG_FLIP: dict[int, tuple[int, str, str]] = {
+    0x01: (0x29, "add", "sub"),
+    0x29: (0x01, "sub", "add"),
+    0x03: (0x2B, "add", "sub"),
+    0x2B: (0x03, "sub", "add"),
+    0x31: (0x09, "xor", "or"),
+    0x09: (0x31, "or", "xor"),
+}
+
+_JCC_SHORT_FLIP: dict[int, tuple[int, str, str]] = {
+    0x74: (0x75, "je", "jne"),
+    0x75: (0x74, "jne", "je"),
+    0x7C: (0x7D, "jl", "jge"),
+    0x7D: (0x7C, "jge", "jl"),
+    0x7E: (0x7F, "jle", "jg"),
+    0x7F: (0x7E, "jg", "jle"),
+}
+
+_JCC_NEAR_FLIP: dict[int, tuple[int, str, str]] = {
+    0x84: (0x85, "je", "jne"),
+    0x85: (0x84, "jne", "je"),
+    0x8C: (0x8D, "jl", "jge"),
+    0x8D: (0x8C, "jge", "jl"),
+    0x8E: (0x8F, "jle", "jg"),
+    0x8F: (0x8E, "jg", "jle"),
+}
+
+_SSE_OPCODE_FLIP: dict[int, tuple[int, str, str]] = {
+    0x58: (0x5C, "add", "sub"),
+    0x5C: (0x58, "sub", "add"),
+    0xFC: (0xF8, "paddb", "psubb"),
+    0xF8: (0xFC, "psubb", "paddb"),
+    0xFD: (0xF9, "paddw", "psubw"),
+    0xF9: (0xFD, "psubw", "paddw"),
+    0xFE: (0xFA, "paddd", "psubd"),
+    0xFA: (0xFE, "psubd", "paddd"),
+}
+
+_SSE_MNEMONICS = {
+    "addss", "subss", "vaddss", "vsubss",
+    "addsd", "subsd", "vaddsd", "vsubsd",
+    "paddb", "psubb", "vpaddb", "vpsubb",
+    "paddw", "psubw", "vpaddw", "vpsubw",
+    "paddd", "psubd", "vpaddd", "vpsubd",
+}
+
+_SHIFT_NAMES = {4: "shl", 5: "shr", 7: "sar"}
+
+
+def _parse_text_candidate(
+    raw: bytes,
+    file_off: int,
+    mnemonic: str,
+    operands: str,
+) -> tuple[int, str, str, str, str] | None:
+    """Return (file_off, orig_hex, new_hex, category, description) if safe to mutate."""
+    if any(reg in operands for reg in _SP_REGS):
+        return None
+    if len(raw) < 2:
+        return None
+
+    # Short conditional jumps: 0x74/0x75, 0x7C/0x7D, 0x7E/0x7F
+    if len(raw) == 2 and raw[0] in _JCC_SHORT_FLIP:
+        new_op, src_n, dst_n = _JCC_SHORT_FLIP[raw[0]]
+        mut = bytearray(raw)
+        mut[0] = new_op
+        return (file_off, raw.hex(), bytes(mut).hex(), "text_jcc", f"{src_n} -> {dst_n} ({mnemonic} {operands})")
+
+    # Near conditional jumps: 0x0F 0x84/0x85, 0x8C/0x8D, 0x8E/0x8F
+    if len(raw) == 6 and raw[0] == 0x0F and raw[1] in _JCC_NEAR_FLIP:
+        new_op, src_n, dst_n = _JCC_NEAR_FLIP[raw[1]]
+        mut = bytearray(raw)
+        mut[1] = new_op
+        return (file_off, raw.hex(), bytes(mut).hex(), "text_jcc", f"{src_n} -> {dst_n} ({mnemonic} {operands})")
+
+    # AVX VEX-encoded scalar/packed math
+    if mnemonic in _SSE_MNEMONICS:
+        if raw[0] == 0xC5 and len(raw) >= 4 and raw[2] in _SSE_OPCODE_FLIP:
+            new_op, src_n, dst_n = _SSE_OPCODE_FLIP[raw[2]]
+            mut = bytearray(raw)
+            mut[2] = new_op
+            return (file_off, raw.hex(), bytes(mut).hex(), "text_simd", f"{mnemonic} -> flip({src_n}/{dst_n}) {operands}")
+        if raw[0] == 0xC4 and len(raw) >= 5 and (raw[1] & 0x1F) == 1 and raw[3] in _SSE_OPCODE_FLIP:
+            new_op, src_n, dst_n = _SSE_OPCODE_FLIP[raw[3]]
+            mut = bytearray(raw)
+            mut[3] = new_op
+            return (file_off, raw.hex(), bytes(mut).hex(), "text_simd", f"{mnemonic} -> flip({src_n}/{dst_n}) {operands}")
+
+    # Skip segment/lock/rep prefixes for integer/legacy SSE matching below
+    idx = 0
+    while idx < len(raw) and raw[idx] in (0x66, 0x67, 0xF2, 0xF3):
+        idx += 1
+    while idx < len(raw) and 0x40 <= raw[idx] <= 0x4F:
+        idx += 1
+    if idx >= len(raw):
+        return None
+
+    # Legacy SSE/MMX scalar & packed math: [F2/F3/66] [REX] 0x0F <op>
+    if mnemonic in _SSE_MNEMONICS and idx + 1 < len(raw) and raw[idx] == 0x0F and raw[idx + 1] in _SSE_OPCODE_FLIP:
+        new_op, src_n, dst_n = _SSE_OPCODE_FLIP[raw[idx + 1]]
+        mut = bytearray(raw)
+        mut[idx + 1] = new_op
+        return (file_off, raw.hex(), bytes(mut).hex(), "text_simd", f"{mnemonic} -> flip({src_n}/{dst_n}) {operands}")
+
+    # Reject F2/F3 prefixes for general integer arithmetic
+    if any(b in (0xF2, 0xF3, 0xF0) for b in raw[:idx]):
+        return None
+
+    op = raw[idx]
+
+    # Integer reg-reg add<->sub, xor<->or
+    if op in _REG_REG_FLIP and mnemonic in ("add", "addl", "addq", "addw", "sub", "subl", "subq", "subw", "xor", "xorl", "xorq", "xorw", "or", "orl", "orq", "orw"):
+        new_op, src_n, dst_n = _REG_REG_FLIP[op]
+        mut = bytearray(raw)
+        mut[idx] = new_op
+        return (file_off, raw.hex(), bytes(mut).hex(), "text_alu", f"{src_n} -> {dst_n} ({mnemonic} {operands})")
+
+    # 0x83 add/sub imm8 (/0 <-> /5)
+    if op == 0x83 and idx + 2 < len(raw) and mnemonic in ("add", "addl", "addq", "addw", "sub", "subl", "subq", "subw"):
+        modrm = raw[idx + 1]
+        reg = (modrm >> 3) & 7
+        if reg in (0, 5):
+            mut = bytearray(raw)
+            mut[idx + 1] = modrm ^ 0x28
+            src_n, dst_n = ("add", "sub") if reg == 0 else ("sub", "add")
+            return (file_off, raw.hex(), bytes(mut).hex(), "text_imm", f"{src_n} -> {dst_n} ({mnemonic} {operands})")
+
+    # 0xC1 shift imm8 (shl/shr/sar /4 <-> /5 <-> /7 or imm8 +/- 1 in 1..7)
+    if op == 0xC1 and idx + 2 < len(raw):
+        modrm = raw[idx + 1]
+        reg = (modrm >> 3) & 7
+        imm8 = raw[-1]
+        if reg in _SHIFT_NAMES:
+            if 1 <= imm8 <= 7 and (imm8 > 1 or imm8 < 7):
+                new_imm = imm8 + 1 if imm8 < 7 else imm8 - 1
+                mut = bytearray(raw)
+                mut[-1] = new_imm
+                return (file_off, raw.hex(), bytes(mut).hex(), "text_shift", f"shift imm {imm8}->{new_imm} ({mnemonic} {operands})")
+            alt_reg = 5 if reg == 4 else (7 if reg == 5 else 4)
+            mut = bytearray(raw)
+            mut[idx + 1] = (modrm & 0xC7) | (alt_reg << 3)
+            return (file_off, raw.hex(), bytes(mut).hex(), "text_shift", f"{_SHIFT_NAMES[reg]} -> {_SHIFT_NAMES[alt_reg]} ({mnemonic} {operands})")
+
+    return None
+
+
+def index_text_library(lib_path: Path, force: bool = False) -> Path:
+    """Index safe-to-mutate x86_64 instructions in .text via objdump and cache in work/cache/."""
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    cache_path = CACHE_DIR / f"{lib_path.name}.text.json"
+    stat = lib_path.stat()
+
+    if cache_path.exists() and not force:
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            if cached.get("file_size") == stat.st_size:
+                return cache_path
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    sections = read_elf_sections(lib_path, (".text",))
+    text_sec = sections.get(".text")
+    if text_sec is None or text_sec.size == 0:
+        raise ValueError(f"Missing .text section in {lib_path}")
+
+    proc = subprocess.run(
+        ["/usr/bin/objdump", "-d", "-j", ".text", str(lib_path)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    candidates: list[list[object]] = []
+    for line in proc.stdout.splitlines():
+        if "\t" not in line:
+            continue
+        parts = line.split("\t")
+        if len(parts) < 3:
+            continue
+        addr_str = parts[0].strip().rstrip(":")
+        if not addr_str:
+            continue
+        try:
+            vaddr = int(addr_str, 16)
+        except ValueError:
+            continue
+
+        hex_tokens = parts[1].strip().split()
+        if not hex_tokens:
+            continue
+        try:
+            raw = bytes(int(tok, 16) for tok in hex_tokens)
+        except ValueError:
+            continue
+
+        asm_part = parts[2].split("#", 1)[0].strip()
+        if not asm_part:
+            continue
+        asm_tokens = asm_part.split(None, 1)
+        mnemonic = asm_tokens[0]
+        operands = asm_tokens[1].strip() if len(asm_tokens) > 1 else ""
+
+        file_off = text_sec.offset + (vaddr - text_sec.vaddr)
+        if file_off < text_sec.offset or file_off + len(raw) > text_sec.offset + text_sec.size:
+            continue
+
+        cand = _parse_text_candidate(raw, file_off, mnemonic, operands)
+        if cand is not None:
+            candidates.append(list(cand))
+
+    payload = {
+        "library": lib_path.name,
+        "file_size": stat.st_size,
+        "text_offset": text_sec.offset,
+        "text_vaddr": text_sec.vaddr,
+        "count": len(candidates),
+        "candidates": candidates,
+    }
+    cache_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    return cache_path
+
+
+def load_text_candidates(lib_name: str, force: bool = False) -> list[list[object]]:
+    """Load cached .text mutation candidates for lib_name, indexing if needed."""
+    lib_path = BASELINE_DIR / lib_name
+    if not lib_path.exists():
+        raise FileNotFoundError(f"Baseline library not found: {lib_path}")
+    cache_path = index_text_library(lib_path, force=force)
+    data = json.loads(cache_path.read_text(encoding="utf-8"))
+    return data.get("candidates", [])
+
+
+def cmd_index_text(args: argparse.Namespace) -> int:
+    """Index .text instruction candidates for target libraries and cache them."""
+    if not BASELINE_DIR.exists():
+        print(f"Error: baseline directory missing: {BASELINE_DIR}", file=sys.stderr)
+        return 1
+
+    libs = args.lib if args.lib else list(DEFAULT_TEXT_LIBS)
+    for lib_name in libs:
+        lib_path = BASELINE_DIR / lib_name
+        if not lib_path.exists():
+            print(f"Warning: {lib_path} missing, skipping.", file=sys.stderr)
+            continue
+        cache_path = index_text_library(lib_path, force=args.force)
+        data = json.loads(cache_path.read_text(encoding="utf-8"))
+        print(f"Indexed {lib_name:<20} -> {data['count']:>7} candidates ({cache_path.relative_to(REPO_ROOT)})")
+    return 0
 
 
 def _mutate_target(
@@ -579,9 +841,145 @@ def _mutate_target(
         "size": target.size,
         "category": target.category,
         "description": target.description,
+        "orig_hex": before.hex(),
+        "new_hex": after.hex(),
         "before_sample": _format_sample(before),
         "after_sample": _format_sample(after),
     }
+
+
+def _is_printable_ascii(byte_val: int) -> bool:
+    return (0x20 <= byte_val <= 0x7E) or byte_val in (9, 10, 13)
+
+
+def _is_ascii_string_slot(buf: bytearray, off: int, size: int) -> bool:
+    """Return True if [off:off+size] is all-zero or appears to be inside a printable C string."""
+    chunk = buf[off : off + size]
+    if all(b == 0 for b in chunk):
+        return True
+    printable_in_slot = sum(1 for b in chunk if _is_printable_ascii(b))
+    if printable_in_slot >= max(3, size - 1):
+        return True
+
+    # Check if preceded by a printable ASCII run without a NUL terminator
+    run = 0
+    pos = off - 1
+    limit = max(0, off - 32)
+    while pos >= limit:
+        b = buf[pos]
+        if b == 0:
+            break
+        if _is_printable_ascii(b):
+            run += 1
+            pos -= 1
+        else:
+            break
+    return run >= 4
+
+
+def _mutate_raw_rodata_one(
+    buf: bytearray,
+    ro_sec: ElfSection,
+    lib_name: str,
+    intensity: float,
+    rng: random.Random,
+) -> dict[str, object] | None:
+    """Pick a random aligned 4- or 8-byte non-string slot in .rodata and perturb it."""
+    if ro_sec.size < 8:
+        return None
+
+    scale = max(0.15, intensity)
+    for _ in range(128):
+        use_8 = rng.random() < 0.35
+        size = 8 if use_8 else 4
+        start_aligned = (ro_sec.offset + size - 1) & ~(size - 1)
+        end_aligned = (ro_sec.offset + ro_sec.size) & ~(size - 1)
+        if end_aligned <= start_aligned:
+            continue
+        slots = (end_aligned - start_aligned) // size
+        off = start_aligned + rng.randrange(slots) * size
+        if _is_ascii_string_slot(buf, off, size):
+            continue
+
+        before = bytes(buf[off : off + size])
+        if use_8:
+            val, = struct.unpack("<d", before)
+            if math.isfinite(val) and 1e-9 <= abs(val) <= 1e9:
+                factor = 1.0 + rng.uniform(-0.4, 0.4) * scale
+                if abs(factor - 1.0) < 0.02:
+                    factor = 1.0 + rng.choice((-0.15, 0.15)) * scale
+                new_val = val * factor
+                after = struct.pack("<d", new_val)
+                desc = f"raw f64 {val:.6g} -> {new_val:.6g}"
+            else:
+                continue
+        else:
+            fval, = struct.unpack("<f", before)
+            if math.isfinite(fval) and 1e-7 <= abs(fval) <= 1e7:
+                factor = 1.0 + rng.uniform(-0.4, 0.4) * scale
+                if abs(factor - 1.0) < 0.02:
+                    factor = 1.0 + rng.choice((-0.15, 0.15)) * scale
+                new_val = fval * factor
+                after = struct.pack("<f", new_val)
+                desc = f"raw f32 {fval:.6g} -> {new_val:.6g}"
+            else:
+                ival, = struct.unpack("<i", before)
+                delta = int(round(max(1, abs(ival)) * scale * rng.uniform(-0.5, 0.5)))
+                if delta == 0:
+                    delta = rng.choice((-1, 1)) * rng.randint(1, 16)
+                new_ival = max(-0x7FFFFFFF, min(0x7FFFFFFF, ival + delta))
+                after = struct.pack("<i", new_ival)
+                desc = f"raw i32 {ival} -> {new_ival}"
+
+        if after != before:
+            buf[off : off + size] = after
+            return {
+                "library": lib_name,
+                "section": ".rodata",
+                "offset": f"0x{off:08x}",
+                "size": size,
+                "category": "raw_rodata",
+                "description": desc,
+                "orig_hex": before.hex(),
+                "new_hex": after.hex(),
+                "before_sample": _format_sample(before),
+                "after_sample": _format_sample(after),
+            }
+    return None
+
+
+def _mutate_text_nudge_one(
+    buf: bytearray,
+    lib_name: str,
+    candidates: list[list[object]],
+    rng: random.Random,
+) -> dict[str, object] | None:
+    """Pick a random cached .text instruction site and apply a length-preserving mutation."""
+    if not candidates:
+        return None
+    for _ in range(min(64, len(candidates))):
+        off_obj, orig_hex, new_hex, cat, desc = rng.choice(candidates)
+        off = int(off_obj)  # type: ignore[arg-type]
+        orig = bytes.fromhex(str(orig_hex))
+        new_bytes = bytes.fromhex(str(new_hex))
+        if len(orig) != len(new_bytes) or off + len(orig) > len(buf):
+            continue
+        if bytes(buf[off : off + len(orig)]) != orig:
+            continue
+        buf[off : off + len(new_bytes)] = new_bytes
+        return {
+            "library": lib_name,
+            "section": ".text",
+            "offset": f"0x{off:08x}",
+            "size": len(new_bytes),
+            "category": str(cat),
+            "description": str(desc),
+            "orig_hex": str(orig_hex),
+            "new_hex": str(new_hex),
+            "before_sample": _format_sample(orig),
+            "after_sample": _format_sample(new_bytes),
+        }
+    return None
 
 
 def cmd_patch(args: argparse.Namespace) -> int:
@@ -594,37 +992,65 @@ def cmd_patch(args: argparse.Namespace) -> int:
         return 1
 
     PATCHED_DIR.mkdir(parents=True, exist_ok=True)
-    allowed_cats = _MODE_CATEGORIES[args.mode]
     rng = random.Random(args.seed)
 
-    # Always discover targets from baseline so offsets remain authoritative.
-    targets = [
-        t for t in scan_directory(BASELINE_DIR, args.lib) if t.category in allowed_cats
-    ]
-    by_lib: dict[str, list[ScanTarget]] = {}
-    for t in targets:
-        by_lib.setdefault(t.library, []).append(t)
-
-    # Ensure all baseline .so files are present in patched unless --stack is used
     baseline_sos = sorted(BASELINE_DIR.glob("*.so*"))
     if args.lib:
         selected = set(args.lib)
         baseline_sos = [p for p in baseline_sos if p.name in selected]
 
     mutations: list[dict[str, object]] = []
-    for base_path in baseline_sos:
-        patched_path = PATCHED_DIR / base_path.name
-        src_path = patched_path if (args.stack and patched_path.exists()) else base_path
-        data = bytearray(src_path.read_bytes())
+    touched_libs: set[str] = set()
 
-        lib_targets = by_lib.get(base_path.name, [])
-        for t in lib_targets:
-            rec = _mutate_target(data, t, args.intensity, rng)
-            if rec is not None:
-                mutations.append(rec)
+    if args.mode in ("raw-rodata", "text-nudge"):
+        count_per_lib = args.count if args.count is not None else max(1, int(round(1 + args.intensity * 7)))
+        for base_path in baseline_sos:
+            patched_path = PATCHED_DIR / base_path.name
+            src_path = patched_path if (args.stack and patched_path.exists()) else base_path
+            data = bytearray(src_path.read_bytes())
 
-        patched_path.write_bytes(data)
-        shutil.copymode(base_path, patched_path)
+            if args.mode == "raw-rodata":
+                ro_sec = read_elf_sections(base_path, (".rodata",)).get(".rodata")
+                if ro_sec is not None:
+                    for _ in range(count_per_lib):
+                        rec = _mutate_raw_rodata_one(data, ro_sec, base_path.name, args.intensity, rng)
+                        if rec is not None:
+                            mutations.append(rec)
+                            touched_libs.add(base_path.name)
+            else:
+                candidates = load_text_candidates(base_path.name)
+                for _ in range(count_per_lib):
+                    rec = _mutate_text_nudge_one(data, base_path.name, candidates, rng)
+                    if rec is not None:
+                        mutations.append(rec)
+                        touched_libs.add(base_path.name)
+
+            patched_path.write_bytes(data)
+            shutil.copymode(base_path, patched_path)
+    else:
+        allowed_cats = _MODE_CATEGORIES[args.mode]
+        # Always discover targets from baseline so offsets remain authoritative.
+        targets = [
+            t for t in scan_directory(BASELINE_DIR, args.lib) if t.category in allowed_cats
+        ]
+        by_lib: dict[str, list[ScanTarget]] = {}
+        for t in targets:
+            by_lib.setdefault(t.library, []).append(t)
+
+        for base_path in baseline_sos:
+            patched_path = PATCHED_DIR / base_path.name
+            src_path = patched_path if (args.stack and patched_path.exists()) else base_path
+            data = bytearray(src_path.read_bytes())
+
+            lib_targets = by_lib.get(base_path.name, [])
+            for t in lib_targets:
+                rec = _mutate_target(data, t, args.intensity, rng)
+                if rec is not None:
+                    mutations.append(rec)
+                    touched_libs.add(base_path.name)
+
+            patched_path.write_bytes(data)
+            shutil.copymode(base_path, patched_path)
 
     manifest = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -638,10 +1064,80 @@ def cmd_patch(args: argparse.Namespace) -> int:
     MANIFEST_PATH.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
     print(
-        f"Patched {len(mutations)} table(s) across {len(by_lib)} library/libraries "
+        f"Patched {len(mutations)} site(s) across {len(touched_libs)} library/libraries "
         f"(mode={args.mode}, intensity={args.intensity}, seed={args.seed}, stack={args.stack})."
     )
     print(f"Manifest written to {MANIFEST_PATH}")
+    return 0
+
+
+def apply_manifest_file(manifest_path: Path, reset: bool = True) -> list[dict[str, object]]:
+    """Apply an exact list of (library, offset, orig_hex, new_hex, description) patches to work/patched/."""
+    if not BASELINE_DIR.exists():
+        raise FileNotFoundError(f"Baseline directory missing: {BASELINE_DIR}")
+    if not manifest_path.exists():
+        raise FileNotFoundError(f"Manifest file not found: {manifest_path}")
+
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    entries = payload.get("mutations", payload) if isinstance(payload, dict) else payload
+    if not isinstance(entries, list):
+        raise ValueError(f"Invalid manifest format in {manifest_path}")
+
+    if reset:
+        PATCHED_DIR.mkdir(parents=True, exist_ok=True)
+        for src in sorted(BASELINE_DIR.iterdir()):
+            if src.is_file():
+                shutil.copy2(src, PATCHED_DIR / src.name)
+
+    by_lib: dict[str, list[dict[str, object]]] = {}
+    for entry in entries:
+        lib = str(entry["library"])
+        by_lib.setdefault(lib, []).append(entry)
+
+    applied: list[dict[str, object]] = []
+    for lib_name, lib_entries in by_lib.items():
+        target_path = PATCHED_DIR / lib_name
+        if not target_path.exists():
+            raise FileNotFoundError(f"Target library missing in {PATCHED_DIR}: {lib_name}")
+        data = bytearray(target_path.read_bytes())
+
+        for entry in lib_entries:
+            raw_off = entry["offset"]
+            off = int(raw_off, 16) if isinstance(raw_off, str) else int(raw_off)
+            orig = bytes.fromhex(str(entry["orig_hex"]))
+            new_bytes = bytes.fromhex(str(entry["new_hex"]))
+            if len(orig) != len(new_bytes):
+                raise ValueError(f"Length mismatch in {lib_name} at 0x{off:08x}")
+            current = bytes(data[off : off + len(orig)])
+            if current != orig:
+                raise ValueError(
+                    f"Byte mismatch in {lib_name} at 0x{off:08x}: expected {orig.hex()}, found {current.hex()}"
+                )
+            data[off : off + len(new_bytes)] = new_bytes
+            applied.append(entry)
+
+        target_path.write_bytes(data)
+
+    out_manifest = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "mode": "apply-manifest",
+        "source_manifest": str(manifest_path),
+        "mutation_count": len(applied),
+        "mutations": applied,
+    }
+    MANIFEST_PATH.write_text(json.dumps(out_manifest, indent=2) + "\n", encoding="utf-8")
+    return applied
+
+
+def cmd_apply_manifest(args: argparse.Namespace) -> int:
+    """Re-apply a saved mutation manifest onto work/patched/."""
+    manifest_path = Path(args.manifest)
+    try:
+        applied = apply_manifest_file(manifest_path, reset=not args.no_reset)
+    except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+        print(f"Error applying manifest: {exc}", file=sys.stderr)
+        return 1
+    print(f"Applied {len(applied)} mutation(s) from {manifest_path} onto {PATCHED_DIR}.")
     return 0
 
 
@@ -709,8 +1205,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_patch.add_argument("--intensity", type=float, default=0.25, help="Mutation intensity 0.0-1.0 (default: 0.25)")
     p_patch.add_argument("--seed", type=int, default=42, help="PRNG seed (default: 42)")
     p_patch.add_argument("--lib", action="append", help="Restrict patching to specific library filename(s)")
+    p_patch.add_argument("--count", type=int, help="Number of mutations per library for raw-rodata/text-nudge")
     p_patch.add_argument("--stack", action="store_true", help="Stack onto existing work/patched/ instead of baseline")
     p_patch.set_defaults(func=cmd_patch)
+
+    p_idx = sub.add_parser("index-text", help="Index .text instruction mutation candidates and cache in work/cache/")
+    p_idx.add_argument("--lib", action="append", help="Specific library filename(s) to index")
+    p_idx.add_argument("--force", action="store_true", help="Rebuild cache even if already present")
+    p_idx.set_defaults(func=cmd_index_text)
+
+    p_apply = sub.add_parser("apply-manifest", help="Re-apply a saved mutation manifest onto work/patched/")
+    p_apply.add_argument("manifest", help="Path to saved mutation manifest JSON")
+    p_apply.add_argument("--no-reset", action="store_true", help="Apply on top of current work/patched/ without resetting")
+    p_apply.set_defaults(func=cmd_apply_manifest)
 
     p_reset = sub.add_parser("reset", help="Restore work/patched/ from work/baseline/")
     p_reset.set_defaults(func=cmd_reset)

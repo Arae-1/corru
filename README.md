@@ -69,8 +69,9 @@ Available options for `run`:
 - `--preset <name>`: Load a preset from `presets/presets.json`.
 - `--seed <int>`: Set the random seed for ELF mutations and runtime hooks.
 - `--intensity <float>`: Set `CORRU_INTENSITY` between `0.0` and `4.0`.
-- `--elf-mode <mode>`: Set the ELF mutation mode (`quant-skew`, `zigzag-swap`, `rodata-nudge`, `float-drift`, `all`, or a comma-separated list).
+- `--elf-mode <mode>`: Set the ELF mutation mode (`quant-skew`, `zigzag-swap`, `rodata-nudge`, `float-drift`, `raw-rodata`, `text-nudge`, `all`, or a comma-separated list).
 - `--elf-intensity <float>`: Set the ELF mutation intensity between `0.0` and `1.0`.
+- `--manifest <path>`: Apply a saved mutation manifest file to `work/patched/`.
 - `--no-elf`: Disable ELF table mutations.
 - `--no-hooks`: Disable runtime hooks.
 - `--verbose`: Print the resolved configuration and enable `CORRU_VERBOSE`.
@@ -83,6 +84,37 @@ Available options for `run`:
 - `--hook-audio-crush <float>`: Override `CORRU_AUDIO_CRUSH`.
 - `--hook-audio-packet <float>`: Override `CORRU_AUDIO_PACKET`.
 - `--hook-packet-nibble <float>`: Override `CORRU_PACKET_NIBBLE`.
+
+### `mutate`
+
+Test random binary mutations in `.text` and `.rodata` sections to find surviving mutations that alter video or audio output without runtime hooks:
+
+```bash
+./corru mutate --trials 16 --keep 4 --seed 42
+```
+
+The command restores `work/patched/` from `work/baseline/` before the first trial.
+Each trial applies one candidate mutation, runs a 0.8-second transcode with a 5-second timeout, and verifies the output with `ffprobe`.
+The command keeps a candidate mutation if the transcode succeeds and the PSNR is below `60` dB or the audio RMS difference is above `0.0002`.
+The command reverts a candidate mutation if the transcode fails, times out, or produces no measurable change.
+The command writes all kept mutations to a manifest file.
+
+Available options for `mutate`:
+- `--libs <list>`: Set a comma-separated list of target libraries (default: `libswscale.so.9,libswresample.so.6,libavcodec.so.62,libx264.so.165`).
+- `--trials <int>`: Set the maximum number of mutation trials (default: `16`).
+- `--keep <int>`: Stop after the command keeps `<int>` mutations (default: `4`).
+- `--seed <int>`: Set the random seed (default: `42`).
+- `--include-text`: Include `.text` instruction mutations (default).
+- `--text-only`: Mutate only `.text` instructions.
+- `--rodata-only`: Mutate only `.rodata` bytes.
+- `--save <path>`: Set the output manifest file path (default: `work/mutations/latest.json`).
+- `--verbose`: Print details for dropped trials.
+
+Replay a saved manifest with `run`:
+
+```bash
+./corru run --manifest work/mutations/latest.json --no-hooks -- -y -i input.mp4 output.mp4
+```
 
 ### `demo`
 
