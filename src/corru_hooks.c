@@ -29,6 +29,7 @@
 #define AUDIO_STUTTER_CAP 8192u
 #define AUDIO_FB_CAP 2048u
 #define AUDIO_STEREO_CAP 512u
+#define AUDIO_REV_CAP 16384u
 #define AUDIO_MAX_CH 16u
 
 /* -------------------------------------------------------------------------- */
@@ -58,6 +59,16 @@ typedef struct {
     double audio_stereo;
     double audio_pitch;
     double packet_nibble;
+    double chroma_swap;
+    double feedback_trail;
+    double edge_ring;
+    double pixel_melt;
+    double interlace_hell;
+    double audio_robot;
+    double audio_reverse;
+    double audio_clip;
+    double demux_rot;
+    double decode_skip;
     int verbose;
 } CorruConfig;
 
@@ -98,6 +109,16 @@ static CorruConfig g_cfg = {
     .audio_stereo = 0.0,
     .audio_pitch = 0.0,
     .packet_nibble = 0.0,
+    .chroma_swap = 0.0,
+    .feedback_trail = 0.0,
+    .edge_ring = 0.0,
+    .pixel_melt = 0.0,
+    .interlace_hell = 0.0,
+    .audio_robot = 0.0,
+    .audio_reverse = 0.0,
+    .audio_clip = 0.0,
+    .demux_rot = 0.0,
+    .decode_skip = 0.0,
     .verbose = 0,
 };
 
@@ -144,15 +165,21 @@ static void (*real_swr_free)(struct SwrContext **s) = NULL;
 
 static int (*real_avcodec_send_frame)(AVCodecContext *avctx, const AVFrame *frame) = NULL;
 static int (*real_avcodec_receive_packet)(AVCodecContext *avctx, AVPacket *avpkt) = NULL;
+static int (*real_avcodec_receive_frame)(AVCodecContext *avctx, AVFrame *frame) = NULL;
 static int (*real_avformat_write_header)(AVFormatContext *s, AVDictionary **options) = NULL;
+static int (*real_av_read_frame)(AVFormatContext *s, AVPacket *pkt) = NULL;
 
 /* Optional libavutil helpers resolved via dlsym(RTLD_DEFAULT, ...) */
 static int (*fn_av_opt_get_int)(void *obj, const char *name, int search_flags, int64_t *out_val) = NULL;
 static int (*fn_av_opt_get_pixel_fmt)(void *obj, const char *name, int search_flags, enum AVPixelFormat *out_fmt) = NULL;
 static int (*fn_av_opt_get_sample_fmt)(void *obj, const char *name, int search_flags, enum AVSampleFormat *out_fmt) = NULL;
 static int (*fn_av_frame_is_writable)(AVFrame *frame) = NULL;
+static int (*fn_av_frame_make_writable)(AVFrame *frame) = NULL;
 static AVFrame *(*fn_av_frame_clone)(const AVFrame *src) = NULL;
+static int (*fn_av_frame_ref)(AVFrame *dst, const AVFrame *src) = NULL;
+static void (*fn_av_frame_unref)(AVFrame *frame) = NULL;
 static void (*fn_av_frame_free)(AVFrame **frame) = NULL;
+static int (*fn_av_packet_make_writable)(AVPacket *pkt) = NULL;
 static int (*fn_av_dict_set)(AVDictionary **pm, const char *key, const char *value, int flags) = NULL;
 
 /* Context tracking tables */
@@ -165,12 +192,25 @@ static atomic_int g_sws_active = 0;
 static atomic_int g_swr_active = 0;
 static atomic_uint_fast64_t g_frame_seq = 0;
 static atomic_uint_fast64_t g_pkt_seq = 0;
+static atomic_uint_fast64_t g_demux_pkt_seq = 0;
 
 /* Temporal echo state (protected by g_echo_mutex) */
 static pthread_mutex_t g_echo_mutex = PTHREAD_MUTEX_INITIALIZER;
 static uint8_t *g_echo_buf = NULL;
 static size_t g_echo_cap = 0;
 static size_t g_echo_valid_len = 0;
+
+/* Feedback trail state (protected by g_trail_mutex) */
+static pthread_mutex_t g_trail_mutex = PTHREAD_MUTEX_INITIALIZER;
+static uint8_t *g_trail_buf = NULL;
+static size_t g_trail_cap = 0;
+static size_t g_trail_valid_len = 0;
+
+/* Interlace hell state (protected by g_interlace_mutex) */
+static pthread_mutex_t g_interlace_mutex = PTHREAD_MUTEX_INITIALIZER;
+static uint8_t *g_interlace_buf = NULL;
+static size_t g_interlace_cap = 0;
+static size_t g_interlace_valid_len = 0;
 
 /* Audio DSP state (protected by g_audio_mutex) */
 static pthread_mutex_t g_audio_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -208,12 +248,35 @@ static float g_stereo_buf[AUDIO_MAX_CH][AUDIO_STEREO_CAP];
 static size_t g_stereo_pos = 0;
 static double g_stereo_phase = 0.0;
 
+/* Robot ring-mod state */
+static double g_robot_phase = 0.0;
+
+/* Reverse tape & ping-pong state */
+static float g_rev_buf[AUDIO_MAX_CH][AUDIO_REV_CAP];
+static size_t g_rev_write = 0;
+static int g_rev_rem = 0;
+static int g_rev_len = 0;
+static int g_rev_pos = 0;
+static size_t g_rev_origin = 0;
+static int g_rev_cooldown = 0;
+
+/* Sub-harmonic rectifier state */
+static int g_clip_prev_pos[AUDIO_MAX_CH];
+static float g_clip_sub_sign[AUDIO_MAX_CH];
+
 /* Frame chaos state (protected by g_chaos_mutex) */
 static pthread_mutex_t g_chaos_mutex = PTHREAD_MUTEX_INITIALIZER;
 static AVCodecContext *g_chaos_avctx = NULL;
 static AVFrame *g_chaos_frozen = NULL;
 static int g_chaos_freeze_rem = 0;
 static uint64_t g_chaos_rng = 0x517cc1b727220a95ULL;
+
+/* Decode skip state (protected by g_decode_mutex) */
+static pthread_mutex_t g_decode_mutex = PTHREAD_MUTEX_INITIALIZER;
+static AVCodecContext *g_decode_avctx = NULL;
+static AVFrame *g_decode_frozen = NULL;
+static int g_decode_freeze_rem = 0;
+static uint64_t g_decode_rng = 0x9e3779b97f4a7c15ULL;
 
 /* Packet/frame timing state (protected by g_timing_mutex) */
 #define TIMING_TABLE_CAP 16
@@ -300,11 +363,26 @@ static void corru_init_impl(void) {
     g_cfg.audio_stereo = env_double("CORRU_AUDIO_STEREO", 0.0, 0.0, 1.0);
     g_cfg.audio_pitch = env_double("CORRU_AUDIO_PITCH", 0.0, 0.0, 1.0);
     g_cfg.packet_nibble = env_double("CORRU_PACKET_NIBBLE", 0.0, 0.0, 1.0);
+    g_cfg.chroma_swap = env_double("CORRU_CHROMA_SWAP", 0.0, 0.0, 1.0);
+    g_cfg.feedback_trail = env_double("CORRU_FEEDBACK_TRAIL", 0.0, 0.0, 1.0);
+    g_cfg.edge_ring = env_double("CORRU_EDGE_RING", 0.0, 0.0, 1.0);
+    g_cfg.pixel_melt = env_double("CORRU_PIXEL_MELT", 0.0, 0.0, 1.0);
+    g_cfg.interlace_hell = env_double("CORRU_INTERLACE_HELL", 0.0, 0.0, 1.0);
+    g_cfg.audio_robot = env_double("CORRU_AUDIO_ROBOT", 0.0, 0.0, 1.0);
+    g_cfg.audio_reverse = env_double("CORRU_AUDIO_REVERSE", 0.0, 0.0, 1.0);
+    g_cfg.audio_clip = env_double("CORRU_AUDIO_CLIP", 0.0, 0.0, 1.0);
+    g_cfg.demux_rot = env_double("CORRU_DEMUX_ROT", 0.0, 0.0, 1.0);
+    g_cfg.decode_skip = env_double("CORRU_DECODE_SKIP", 0.0, 0.0, 1.0);
     g_cfg.verbose = (int)env_u64("CORRU_VERBOSE", 0);
     g_audio_rng = g_cfg.seed ^ 0x9e3779b97f4a7c15ULL;
     if (g_audio_rng == 0) g_audio_rng = 0x434f525255ULL;
     g_chaos_rng = g_cfg.seed ^ 0x517cc1b727220a95ULL;
     if (g_chaos_rng == 0) g_chaos_rng = 0x434f525255ULL;
+    g_decode_rng = g_cfg.seed ^ 0x9e3779b97f4a7c15ULL;
+    if (g_decode_rng == 0) g_decode_rng = 0x434f525255ULL;
+    for (size_t i = 0; i < AUDIO_MAX_CH; i++) {
+        g_clip_sub_sign[i] = 1.0f;
+    }
 
     for (int i = 0; i < TIMING_TABLE_CAP; i++) {
         g_timing_table[i].prev_dts = AV_NOPTS_VALUE;
@@ -325,14 +403,20 @@ static void corru_init_impl(void) {
 
     real_avcodec_send_frame = dlsym(RTLD_NEXT, "avcodec_send_frame");
     real_avcodec_receive_packet = dlsym(RTLD_NEXT, "avcodec_receive_packet");
+    real_avcodec_receive_frame = dlsym(RTLD_NEXT, "avcodec_receive_frame");
     real_avformat_write_header = dlsym(RTLD_NEXT, "avformat_write_header");
+    real_av_read_frame = dlsym(RTLD_NEXT, "av_read_frame");
 
     fn_av_opt_get_int = dlsym(RTLD_DEFAULT, "av_opt_get_int");
     fn_av_opt_get_pixel_fmt = dlsym(RTLD_DEFAULT, "av_opt_get_pixel_fmt");
     fn_av_opt_get_sample_fmt = dlsym(RTLD_DEFAULT, "av_opt_get_sample_fmt");
     fn_av_frame_is_writable = dlsym(RTLD_DEFAULT, "av_frame_is_writable");
+    fn_av_frame_make_writable = dlsym(RTLD_DEFAULT, "av_frame_make_writable");
     fn_av_frame_clone = dlsym(RTLD_DEFAULT, "av_frame_clone");
+    fn_av_frame_ref = dlsym(RTLD_DEFAULT, "av_frame_ref");
+    fn_av_frame_unref = dlsym(RTLD_DEFAULT, "av_frame_unref");
     fn_av_frame_free = dlsym(RTLD_DEFAULT, "av_frame_free");
+    fn_av_packet_make_writable = dlsym(RTLD_DEFAULT, "av_packet_make_writable");
     fn_av_dict_set = dlsym(RTLD_DEFAULT, "av_dict_set");
 
     if (g_cfg.verbose) {
@@ -340,7 +424,9 @@ static void corru_init_impl(void) {
                 "[corru] init seed=0x%llx intensity=%.2f chroma=%.2f luma=%.2f "
                 "cmatrix=%.2f jitter=%.2f echo=%.2f bprot=%.2f blkscr=%.2f tear=%.2f "
                 "fchaos=%.2f hpts=%.2f hmeta=%.2f audio=%.2f acrush=%.2f apkt=%.2f "
-                "astutter=%.2f afb=%.2f afold=%.2f astereo=%.2f apitch=%.2f pkt=%.2f\n",
+                "astutter=%.2f afb=%.2f afold=%.2f astereo=%.2f apitch=%.2f pkt=%.2f "
+                "cswap=%.2f ftrail=%.2f ering=%.2f pmelt=%.2f ihell=%.2f "
+                "arobot=%.2f arev=%.2f aclip=%.2f drot=%.2f dskip=%.2f\n",
                 (unsigned long long)g_cfg.seed, g_cfg.intensity,
                 g_cfg.chroma_shift, g_cfg.luma_quant, g_cfg.color_matrix,
                 g_cfg.slice_jitter, g_cfg.temporal_echo, g_cfg.bitplane_rot,
@@ -348,7 +434,11 @@ static void corru_init_impl(void) {
                 g_cfg.header_pts, g_cfg.header_meta, g_cfg.audio_drift,
                 g_cfg.audio_crush, g_cfg.audio_packet, g_cfg.audio_stutter,
                 g_cfg.audio_feedback, g_cfg.audio_fold, g_cfg.audio_stereo,
-                g_cfg.audio_pitch, g_cfg.packet_nibble);
+                g_cfg.audio_pitch, g_cfg.packet_nibble,
+                g_cfg.chroma_swap, g_cfg.feedback_trail, g_cfg.edge_ring,
+                g_cfg.pixel_melt, g_cfg.interlace_hell, g_cfg.audio_robot,
+                g_cfg.audio_reverse, g_cfg.audio_clip, g_cfg.demux_rot,
+                g_cfg.decode_skip);
     }
 }
 
@@ -516,7 +606,9 @@ static int video_hooks_enabled(void) {
     return g_cfg.chroma_shift > 0.0 || g_cfg.luma_quant > 0.0 ||
            g_cfg.slice_jitter > 0.0 || g_cfg.temporal_echo > 0.0 ||
            g_cfg.bitplane_rot > 0.0 || g_cfg.block_scramble > 0.0 ||
-           g_cfg.scanline_tear > 0.0;
+           g_cfg.scanline_tear > 0.0 || g_cfg.chroma_swap > 0.0 ||
+           g_cfg.feedback_trail > 0.0 || g_cfg.edge_ring > 0.0 ||
+           g_cfg.pixel_melt > 0.0 || g_cfg.interlace_hell > 0.0;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -873,6 +965,292 @@ static void apply_scanline_tear_plane(uint8_t *plane, int stride, int w, int h,
     }
 }
 
+static void apply_chroma_swap_uv(uint8_t *u_plane, int u_stride, int uw, int uh,
+                                 uint8_t *v_plane, int v_stride, int vw, int vh,
+                                 const uint8_t *y_plane, int y_stride, int yw, int yh,
+                                 double strength, uint64_t frame_id) {
+    if (!u_plane || !v_plane || uw <= 0 || uh <= 0 || vw <= 0 || vh <= 0) return;
+    int w = (uw < vw) ? uw : vw;
+    int h = (uh < vh) ? uh : vh;
+    if (u_stride < w || v_stride < w) return;
+
+    double angle = strength * 2.4 + (double)(frame_id % 360u) * 0.02 * strength;
+    double ca = cos(angle);
+    double sa = sin(angle);
+    double swap_mix = (strength > 0.35) ? clamp_d((strength - 0.35) / 0.65, 0.0, 1.0) : 0.0;
+    double luma_bleed = (strength > 0.25 && y_plane && yw > 0 && yh > 0 && y_stride >= yw)
+                            ? (strength - 0.25) * 0.70
+                            : 0.0;
+
+    for (int y = 0; y < h; y++) {
+        uint8_t *ur = u_plane + (size_t)y * (size_t)u_stride;
+        uint8_t *vr = v_plane + (size_t)y * (size_t)v_stride;
+        const uint8_t *yr = NULL;
+        if (luma_bleed > 0.0) {
+            int sy = (y * yh) / h;
+            if (sy >= yh) sy = yh - 1;
+            yr = y_plane + (size_t)sy * (size_t)y_stride;
+        }
+        for (int x = 0; x < w; x++) {
+            double u = (double)ur[x] - 128.0;
+            double v = (double)vr[x] - 128.0;
+
+            double u_rot = u * ca - v * sa;
+            double v_rot = u * sa + v * ca;
+
+            if (swap_mix > 0.0) {
+                double u_inv = -v_rot;
+                double v_inv = -u_rot;
+                u_rot = u_rot * (1.0 - swap_mix) + u_inv * swap_mix;
+                v_rot = v_rot * (1.0 - swap_mix) + v_inv * swap_mix;
+            }
+
+            if (yr) {
+                int sx = (x * yw) / w;
+                if (sx >= yw) sx = yw - 1;
+                double ln = (double)yr[sx] - 128.0;
+                u_rot += ln * luma_bleed * ca;
+                v_rot -= ln * luma_bleed * sa;
+            }
+
+            ur[x] = clamp_u8((int)lrint(128.0 + u_rot));
+            vr[x] = clamp_u8((int)lrint(128.0 + v_rot));
+        }
+    }
+}
+
+static void apply_chroma_swap_nv(uint8_t *uv_plane, int uv_stride, int uvw, int uvh,
+                                 const uint8_t *y_plane, int y_stride, int yw, int yh,
+                                 double strength, uint64_t frame_id) {
+    if (!uv_plane || uvw < 2 || uvh <= 0 || uv_stride < uvw) return;
+    double angle = strength * 2.4 + (double)(frame_id % 360u) * 0.02 * strength;
+    double ca = cos(angle);
+    double sa = sin(angle);
+    double luma_bleed = (strength > 0.25 && y_plane && yw > 0 && yh > 0 && y_stride >= yw)
+                            ? (strength - 0.25) * 0.70
+                            : 0.0;
+
+    for (int y = 0; y < uvh; y++) {
+        uint8_t *row = uv_plane + (size_t)y * (size_t)uv_stride;
+        const uint8_t *yr = NULL;
+        if (luma_bleed > 0.0) {
+            int sy = (y * yh) / uvh;
+            if (sy >= yh) sy = yh - 1;
+            yr = y_plane + (size_t)sy * (size_t)y_stride;
+        }
+        for (int x = 0; x + 1 < uvw; x += 2) {
+            double u = (double)row[x] - 128.0;
+            double v = (double)row[x + 1] - 128.0;
+            double u_rot = u * ca - v * sa;
+            double v_rot = u * sa + v * ca;
+            if (yr) {
+                int sx = (x * yw) / uvw;
+                if (sx >= yw) sx = yw - 1;
+                double ln = (double)yr[sx] - 128.0;
+                u_rot += ln * luma_bleed * ca;
+                v_rot -= ln * luma_bleed * sa;
+            }
+            row[x] = clamp_u8((int)lrint(128.0 + u_rot));
+            row[x + 1] = clamp_u8((int)lrint(128.0 + v_rot));
+        }
+    }
+}
+
+static void apply_feedback_trail_plane(uint8_t *plane, int stride, int w, int h,
+                                       double strength, uint64_t frame_id) {
+    if (!plane || w <= 0 || h <= 0 || stride < w) return;
+    size_t needed = (size_t)w * (size_t)h;
+    if (needed == 0 || needed > ECHO_MAX_BYTES) return;
+
+    int dx = (int)lrint(strength * 5.0 * cos((double)frame_id * 0.05));
+    int dy = (int)lrint(strength * 4.0 * sin((double)frame_id * 0.04));
+    double decay = 0.50 + 0.45 * strength;
+    double blend = clamp_d(0.25 + 0.55 * strength, 0.0, 0.85);
+
+    pthread_mutex_lock(&g_trail_mutex);
+    if (needed > g_trail_cap) {
+        uint8_t *nb = realloc(g_trail_buf, needed);
+        if (!nb) {
+            pthread_mutex_unlock(&g_trail_mutex);
+            return;
+        }
+        g_trail_buf = nb;
+        g_trail_cap = needed;
+        g_trail_valid_len = 0;
+    }
+
+    if (g_trail_valid_len == needed) {
+        int y_start = (dy >= 0) ? (h - 1) : 0;
+        int y_end = (dy >= 0) ? -1 : h;
+        int y_step = (dy >= 0) ? -1 : 1;
+        int x_start = (dx >= 0) ? (w - 1) : 0;
+        int x_end = (dx >= 0) ? -1 : w;
+        int x_step = (dx >= 0) ? -1 : 1;
+
+        for (int y = y_start; y != y_end; y += y_step) {
+            int py = y - dy;
+            if (py < 0) py = 0;
+            if (py >= h) py = h - 1;
+            uint8_t *row = plane + (size_t)y * (size_t)stride;
+            uint8_t *trow_dst = g_trail_buf + (size_t)y * (size_t)w;
+            const uint8_t *trow_src = g_trail_buf + (size_t)py * (size_t)w;
+
+            for (int x = x_start; x != x_end; x += x_step) {
+                int px = x - dx;
+                if (px < 0) px = 0;
+                if (px >= w) px = w - 1;
+                double cur = (double)row[x];
+                double prev = (double)trow_src[px];
+                double bw = prev / 255.0;
+                bw = bw * bw;
+                double persisted = prev * (0.45 + 0.52 * bw) * decay;
+                double next_t = (cur > persisted) ? cur : persisted;
+                double out_v = cur * (1.0 - blend) + next_t * blend;
+                trow_dst[x] = clamp_u8((int)lrint(next_t));
+                row[x] = clamp_u8((int)lrint(out_v));
+            }
+        }
+    } else {
+        for (int y = 0; y < h; y++) {
+            memcpy(g_trail_buf + (size_t)y * (size_t)w,
+                   plane + (size_t)y * (size_t)stride, (size_t)w);
+        }
+        g_trail_valid_len = needed;
+    }
+    pthread_mutex_unlock(&g_trail_mutex);
+}
+
+static void apply_edge_ring_plane(uint8_t *plane, int stride, int w, int h,
+                                  double strength, uint64_t frame_id) {
+    if (!plane || w < 8 || h < 8 || stride < w) return;
+    if (w > 8192) return;
+
+    uint8_t row_copy[8192];
+    double edge_gain = strength * 0.70;
+    double ring_gain = strength * 0.42;
+    double dc_scale = strength * 26.0;
+
+    for (int y = 0; y < h; y++) {
+        uint8_t *row = plane + (size_t)y * (size_t)stride;
+        memcpy(row_copy, row, (size_t)w);
+        int by = y >> 3;
+        int y_bound = ((y & 7) == 0);
+
+        for (int x = 0; x < w; x++) {
+            int bx = x >> 3;
+            uint64_t bh = ((uint64_t)bx * 73856093ULL) ^ ((uint64_t)by * 19349663ULL) ^
+                          (frame_id * 83492791ULL) ^ g_cfg.seed;
+            bh ^= bh >> 13;
+            int block_dc = (int)(((double)((bh & 0xFFu)) / 127.5 - 1.0) * dc_scale);
+            if (y_bound || (x & 7) == 0) {
+                block_dc += (bh & 0x100u) ? (int)(strength * 18.0) : -(int)(strength * 18.0);
+            }
+
+            int l2 = row_copy[(x >= 2) ? (x - 2) : 0];
+            int r2 = row_copy[(x + 2 < w) ? (x + 2) : (w - 1)];
+            int l4 = row_copy[(x >= 4) ? (x - 4) : 0];
+            int r4 = row_copy[(x + 4 < w) ? (x + 4) : (w - 1)];
+            int c = row_copy[x];
+
+            int edge = 2 * c - l2 - r2;
+            int ring = (l2 + r2) - (l4 + r4);
+            int out = c + (int)(edge * edge_gain) - (int)(ring * ring_gain) + block_dc;
+            row[x] = clamp_u8(out);
+        }
+    }
+}
+
+static void apply_pixel_melt_plane(uint8_t *plane, int stride, int w, int h,
+                                   double strength, uint64_t *rng) {
+    if (!plane || w <= 0 || h < 2 || stride < w) return;
+
+    int thresh = 215 - (int)(strength * 165.0);
+    if (thresh < 24) thresh = 24;
+    double max_drip = clamp_d(0.35 + strength * 0.60, 0.0, 0.95);
+
+    for (int y = 1; y < h; y++) {
+        uint8_t *prev = plane + (size_t)(y - 1) * (size_t)stride;
+        uint8_t *cur = plane + (size_t)y * (size_t)stride;
+        int x_shift = 0;
+        if (strength > 0.30 && (xorshift64(rng) % 100u) < (uint64_t)(strength * 35.0)) {
+            x_shift = (xorshift64(rng) & 1u) ? 1 : -1;
+        }
+        for (int x = 0; x < w; x++) {
+            int sx = x + x_shift;
+            if (sx < 0) sx = 0;
+            if (sx >= w) sx = w - 1;
+            uint8_t p = prev[sx];
+            if ((int)p > thresh && p > cur[x]) {
+                double alpha = max_drip * ((double)p / 255.0);
+                int v = (int)((1.0 - alpha) * (double)cur[x] + alpha * (double)p);
+                cur[x] = clamp_u8(v);
+            }
+        }
+    }
+}
+
+static void apply_interlace_hell_plane(uint8_t *plane, int stride, int w, int h,
+                                       double strength, uint64_t frame_id,
+                                       uint64_t *rng) {
+    if (!plane || w <= 0 || h < 2 || stride < w) return;
+    if (w > 8192) return;
+    size_t needed = (size_t)w * (size_t)h;
+    if (needed == 0 || needed > ECHO_MAX_BYTES) return;
+
+    int max_jit = 1 + (int)(strength * 14.0);
+    if (max_jit >= w) max_jit = w - 1;
+    uint8_t tmp[8192];
+
+    pthread_mutex_lock(&g_interlace_mutex);
+    if (needed > g_interlace_cap) {
+        uint8_t *nb = realloc(g_interlace_buf, needed);
+        if (!nb) {
+            pthread_mutex_unlock(&g_interlace_mutex);
+            return;
+        }
+        g_interlace_buf = nb;
+        g_interlace_cap = needed;
+        g_interlace_valid_len = 0;
+    }
+
+    int have_prev = (g_interlace_valid_len == needed);
+    double comb_mix = clamp_d(0.35 + strength * 0.65, 0.0, 1.0);
+    int target_parity = (int)(frame_id & 1u);
+
+    for (int y = 0; y < h; y++) {
+        uint8_t *row = plane + (size_t)y * (size_t)stride;
+        uint8_t *prow = g_interlace_buf + (size_t)y * (size_t)w;
+
+        if (have_prev && (y & 1) == target_parity) {
+            memcpy(tmp, row, (size_t)w);
+            for (int x = 0; x < w; x++) {
+                int v = (int)((1.0 - comb_mix) * (double)row[x] + comb_mix * (double)prow[x]);
+                row[x] = clamp_u8(v);
+            }
+            memcpy(prow, tmp, (size_t)w);
+        } else {
+            memcpy(prow, row, (size_t)w);
+        }
+
+        if (max_jit > 0 && ((y & 1) != target_parity || strength > 0.5)) {
+            int jit = (int)(xorshift64(rng) % (uint64_t)(max_jit + 1));
+            if (y & 1) jit = -jit;
+            if (jit > 0 && jit < w) {
+                memcpy(tmp, row + w - jit, (size_t)jit);
+                memmove(row + jit, row, (size_t)(w - jit));
+                memcpy(row, tmp, (size_t)jit);
+            } else if (jit < 0 && -jit < w) {
+                int s = -jit;
+                memcpy(tmp, row, (size_t)s);
+                memmove(row, row + s, (size_t)(w - s));
+                memcpy(row + w - s, tmp, (size_t)s);
+            }
+        }
+    }
+    g_interlace_valid_len = needed;
+    pthread_mutex_unlock(&g_interlace_mutex);
+}
+
 static void corru_apply_video_planes(uint8_t *const planes[], const int strides[],
                                      int width, int height, int pix_fmt,
                                      uint64_t frame_id) {
@@ -917,11 +1295,55 @@ static void corru_apply_video_planes(uint8_t *const planes[], const int strides[
                 apply_temporal_echo_plane(planes[0], strides[0], w0, h0,
                                           clamp_d(g_cfg.temporal_echo * intensity, 0.0, 1.0));
             }
+            if (g_cfg.feedback_trail > 0.0) {
+                apply_feedback_trail_plane(planes[0], strides[0], w0, h0,
+                                           clamp_d(g_cfg.feedback_trail * intensity, 0.0, 1.0),
+                                           frame_id);
+            }
+            if (g_cfg.edge_ring > 0.0) {
+                apply_edge_ring_plane(planes[0], strides[0], w0, h0,
+                                      clamp_d(g_cfg.edge_ring * intensity, 0.0, 1.0),
+                                      frame_id);
+            }
+            if (g_cfg.pixel_melt > 0.0) {
+                apply_pixel_melt_plane(planes[0], strides[0], w0, h0,
+                                       clamp_d(g_cfg.pixel_melt * intensity, 0.0, 1.0),
+                                       &rng);
+            }
+            if (g_cfg.interlace_hell > 0.0) {
+                apply_interlace_hell_plane(planes[0], strides[0], w0, h0,
+                                           clamp_d(g_cfg.interlace_hell * intensity, 0.0, 1.0),
+                                           frame_id, &rng);
+            }
+        }
+    }
+
+    if (g_cfg.chroma_swap > 0.0) {
+        double csw = clamp_d(g_cfg.chroma_swap * intensity, 0.0, 1.0);
+        int w0 = 0, h0 = 0;
+        if (planes[0] && strides[0] > 0) {
+            get_plane_dims(pix_fmt, width, height, 0, strides[0], &w0, &h0);
+        }
+        if (pix_fmt == AV_PIX_FMT_NV12 || pix_fmt == AV_PIX_FMT_NV21) {
+            if (planes[1] && strides[1] > 0) {
+                int w1 = 0, h1 = 0;
+                get_plane_dims(pix_fmt, width, height, 1, strides[1], &w1, &h1);
+                apply_chroma_swap_nv(planes[1], strides[1], w1, h1,
+                                     planes[0], strides[0], w0, h0, csw, frame_id);
+            }
+        } else if (planes[1] && planes[2] && strides[1] > 0 && strides[2] > 0) {
+            int w1 = 0, h1 = 0, w2 = 0, h2 = 0;
+            get_plane_dims(pix_fmt, width, height, 1, strides[1], &w1, &h1);
+            get_plane_dims(pix_fmt, width, height, 2, strides[2], &w2, &h2);
+            apply_chroma_swap_uv(planes[1], strides[1], w1, h1,
+                                 planes[2], strides[2], w2, h2,
+                                 planes[0], strides[0], w0, h0, csw, frame_id);
         }
     }
 
     if (g_cfg.chroma_shift > 0.0 || g_cfg.scanline_tear > 0.0 ||
-        g_cfg.block_scramble > 0.0 || g_cfg.bitplane_rot > 0.0) {
+        g_cfg.block_scramble > 0.0 || g_cfg.bitplane_rot > 0.0 ||
+        g_cfg.pixel_melt > 0.0) {
         double cs = g_cfg.chroma_shift * intensity;
         for (int p = 1; p <= 2; p++) {
             if (!planes[p] || strides[p] <= 0) continue;
@@ -951,6 +1373,11 @@ static void corru_apply_video_planes(uint8_t *const planes[], const int strides[
                     apply_bitplane_rot_plane(planes[p], strides[p], wp, hp,
                                              clamp_d(g_cfg.bitplane_rot * intensity * 0.45, 0.0, 1.0),
                                              frame_id + (uint64_t)p, &rng);
+                }
+                if (g_cfg.pixel_melt > 0.0) {
+                    apply_pixel_melt_plane(planes[p], strides[p], wp, hp,
+                                           clamp_d(g_cfg.pixel_melt * intensity * 0.8, 0.0, 1.0),
+                                           &rng);
                 }
             }
         }
@@ -1120,7 +1547,79 @@ static int audio_hooks_enabled(void) {
            (g_cfg.audio_drift > 0.0 || g_cfg.audio_crush > 0.0 ||
             g_cfg.audio_stutter > 0.0 || g_cfg.audio_feedback > 0.0 ||
             g_cfg.audio_fold > 0.0 || g_cfg.audio_stereo > 0.0 ||
-            g_cfg.audio_pitch > 0.0);
+            g_cfg.audio_pitch > 0.0 || g_cfg.audio_robot > 0.0 ||
+            g_cfg.audio_reverse > 0.0 || g_cfg.audio_clip > 0.0);
+}
+
+static void audio_update_reverse_state(double rev_strength) {
+    if (g_rev_rem > 0) {
+        g_rev_rem--;
+        g_rev_pos++;
+        return;
+    }
+    if (g_rev_cooldown > 0) {
+        g_rev_cooldown--;
+        return;
+    }
+    uint64_t r = xorshift64(&g_audio_rng);
+    double prob = (double)(r & 0xFFFFu) / 65536.0;
+    if (prob < rev_strength * 0.0012) {
+        int len = 2048 + (int)((r >> 16) % (uint64_t)(2048 + (int)(rev_strength * 6144.0)));
+        if (len > (int)(AUDIO_REV_CAP / 2u)) len = (int)(AUDIO_REV_CAP / 2u);
+        g_rev_len = len;
+        g_rev_rem = len;
+        g_rev_pos = 0;
+        g_rev_origin = (g_rev_write + AUDIO_REV_CAP - 1u) % AUDIO_REV_CAP;
+        g_rev_cooldown = 1024 + (int)((1.0 - rev_strength) * 4096.0);
+    }
+}
+
+static float audio_step_reverse(int c, float y, int channels, double rev_strength) {
+    if (c >= (int)AUDIO_MAX_CH) return y;
+    g_rev_buf[c][g_rev_write] = y;
+    float out_v = y;
+
+    if (g_rev_rem > 0 && g_rev_len > 0) {
+        size_t rev_idx = (g_rev_origin + AUDIO_REV_CAP - (size_t)g_rev_pos) % AUDIO_REV_CAP;
+        float rev_s = g_rev_buf[c][rev_idx];
+        float mix = (float)clamp_d(0.45 + 0.55 * rev_strength, 0.0, 1.0);
+        out_v = y * (1.0f - mix) + rev_s * mix;
+    }
+
+    if (channels >= 2) {
+        int other = (c ^ 1) % channels;
+        size_t pp_delay = (c & 1) ? 5120u : 3072u;
+        size_t pp_idx = (g_rev_write + AUDIO_REV_CAP - pp_delay) % AUDIO_REV_CAP;
+        out_v += g_rev_buf[other][pp_idx] * (float)(rev_strength * 0.38);
+    }
+    return clamp_f(out_v, -1.0f, 1.0f);
+}
+
+static float audio_apply_clip(int c, float y, double clip_strength) {
+    float cs = (float)clamp_d(clip_strength, 0.0, 1.0);
+    float drive = 1.0f + cs * 10.0f;
+    float bias = cs * 0.22f;
+    float d = y * drive + bias;
+
+    float clipped;
+    if (d >= 0.0f) {
+        clipped = tanhf(d);
+    } else {
+        float neg_lim = -0.82f + cs * 0.35f;
+        clipped = (d < neg_lim) ? neg_lim : d;
+    }
+    clipped -= tanhf(bias) * 0.5f;
+
+    if (c < (int)AUDIO_MAX_CH) {
+        int is_pos = (y >= 0.0f);
+        if (is_pos && !g_clip_prev_pos[c]) {
+            g_clip_sub_sign[c] = -g_clip_sub_sign[c];
+        }
+        g_clip_prev_pos[c] = is_pos;
+        float sub = fabsf(y) * g_clip_sub_sign[c];
+        clipped = clipped * (1.0f - cs * 0.25f) + sub * (cs * 0.38f);
+    }
+    return clamp_f(clipped, -1.0f, 1.0f);
 }
 
 static void corru_apply_audio_buffers(uint8_t *const *out, int nb_samples,
@@ -1135,11 +1634,15 @@ static void corru_apply_audio_buffers(uint8_t *const *out, int nb_samples,
     double fold_strength = clamp_d(g_cfg.audio_fold * g_cfg.intensity, 0.0, 1.0);
     double stereo_strength = clamp_d(g_cfg.audio_stereo * g_cfg.intensity, 0.0, 1.0);
     double pitch_strength = clamp_d(g_cfg.audio_pitch * g_cfg.intensity, 0.0, 1.0);
+    double robot_strength = clamp_d(g_cfg.audio_robot * g_cfg.intensity, 0.0, 1.0);
+    double reverse_strength = clamp_d(g_cfg.audio_reverse * g_cfg.intensity, 0.0, 1.0);
+    double clip_strength = clamp_d(g_cfg.audio_clip * g_cfg.intensity, 0.0, 1.0);
 
     if (drift_strength <= 0.0 && crush_strength <= 0.0 &&
         stutter_strength <= 0.0 && feedback_strength <= 0.0 &&
         fold_strength <= 0.0 && stereo_strength <= 0.0 &&
-        pitch_strength <= 0.0) {
+        pitch_strength <= 0.0 && robot_strength <= 0.0 &&
+        reverse_strength <= 0.0 && clip_strength <= 0.0) {
         return;
     }
 
@@ -1158,6 +1661,7 @@ static void corru_apply_audio_buffers(uint8_t *const *out, int nb_samples,
 
     double pitch_lfo_step = (2.0 * M_PI * (2.4 + (double)(g_cfg.seed % 7) * 0.45)) / 48000.0;
     double stereo_step = (2.0 * M_PI * (1.7 + (double)(g_cfg.seed % 5) * 0.35)) / 48000.0;
+    double robot_step = (2.0 * M_PI * (85.0 + (double)(g_cfg.seed % 89))) / 48000.0;
 
     pthread_mutex_lock(&g_audio_mutex);
 
@@ -1180,6 +1684,20 @@ static void corru_apply_audio_buffers(uint8_t *const *out, int nb_samples,
 
         if (stutter_strength > 0.0) {
             audio_update_stutter_state(stutter_strength);
+        }
+
+        if (reverse_strength > 0.0) {
+            audio_update_reverse_state(reverse_strength);
+        }
+
+        float robot_mod = 1.0f;
+        if (robot_strength > 0.0) {
+            float car = sinf((float)g_robot_phase);
+            float gate = (sinf((float)(g_robot_phase * 0.25)) >= 0.0f)
+                             ? 1.0f
+                             : (1.0f - 0.85f * (float)robot_strength);
+            robot_mod = car * gate;
+            g_robot_phase += robot_step;
         }
 
         float lfo = 0.0f;
@@ -1206,6 +1724,15 @@ static void corru_apply_audio_buffers(uint8_t *const *out, int nb_samples,
                 y = audio_step_stutter(c, y);
             }
 
+            if (reverse_strength > 0.0) {
+                y = audio_step_reverse(c, y, channels, reverse_strength);
+            }
+
+            if (robot_strength > 0.0) {
+                float rmix = (float)clamp_d(robot_strength * 0.90, 0.0, 0.95);
+                y = y * (1.0f - rmix) + (y * robot_mod) * rmix;
+            }
+
             if (drift_strength > 0.0) {
                 if (c == 0) {
                     g_audio_ring[g_audio_ring_pos] = x;
@@ -1223,6 +1750,10 @@ static void corru_apply_audio_buffers(uint8_t *const *out, int nb_samples,
 
             if (fold_strength > 0.0) {
                 y = audio_apply_fold(y, fold_strength);
+            }
+
+            if (clip_strength > 0.0) {
+                y = audio_apply_clip(c, y, clip_strength);
             }
 
             if (crush_strength > 0.0) {
@@ -1277,6 +1808,9 @@ static void corru_apply_audio_buffers(uint8_t *const *out, int nb_samples,
         if (stutter_strength > 0.0) {
             g_stutter_write = (g_stutter_write + 1u) % AUDIO_STUTTER_CAP;
         }
+        if (reverse_strength > 0.0) {
+            g_rev_write = (g_rev_write + 1u) % AUDIO_REV_CAP;
+        }
         if (drift_strength > 0.0) {
             g_audio_ring_pos = (g_audio_ring_pos + 1u) % AUDIO_RING_CAP;
         }
@@ -1296,6 +1830,9 @@ static void corru_apply_audio_buffers(uint8_t *const *out, int nb_samples,
     }
     if (g_stereo_phase > 2.0 * M_PI * 1000.0) {
         g_stereo_phase = fmod(g_stereo_phase, 2.0 * M_PI);
+    }
+    if (g_robot_phase > 2.0 * M_PI * 1000.0) {
+        g_robot_phase = fmod(g_robot_phase, 2.0 * M_PI);
     }
 
     pthread_mutex_unlock(&g_audio_mutex);
@@ -1712,6 +2249,148 @@ int avcodec_receive_packet(AVCodecContext *avctx, AVPacket *avpkt) {
                 int pos = start + (int)(xorshift64(&rng) % (uint64_t)span);
                 int delta = (xorshift64(&rng) & 1u) ? 1 : -1;
                 avpkt->data[pos] = (uint8_t)(avpkt->data[pos] + delta);
+            }
+        }
+    }
+    return ret;
+}
+
+int av_read_frame(AVFormatContext *s, AVPacket *pkt) {
+    corru_ensure_init();
+    if (!real_av_read_frame) return -1;
+
+    int ret = real_av_read_frame(s, pkt);
+    if (ret == 0 && s && pkt && pkt->data && pkt->size > 64 &&
+        g_cfg.demux_rot > 0.0 && g_cfg.intensity > 0.0) {
+        if ((pkt->flags & AV_PKT_FLAG_KEY) == 0 &&
+            pkt->stream_index >= 0 &&
+            (unsigned int)pkt->stream_index < s->nb_streams &&
+            s->streams && s->streams[pkt->stream_index] &&
+            s->streams[pkt->stream_index]->codecpar &&
+            s->streams[pkt->stream_index]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
+            double strength = clamp_d(g_cfg.demux_rot * g_cfg.intensity, 0.0, 1.0);
+            uint64_t did = atomic_fetch_add(&g_demux_pkt_seq, 1);
+            uint64_t rng = g_cfg.seed ^ (did * 0x9e3779b97f4a7c15ULL) ^ 0x44454d5558ULL;
+
+            if ((xorshift64(&rng) % 1000u) < (uint64_t)(strength * 750.0)) {
+                int writable_ok = 1;
+                if (fn_av_packet_make_writable) {
+                    writable_ok = (fn_av_packet_make_writable(pkt) >= 0);
+                }
+                if (writable_ok && pkt->data && pkt->size > 64) {
+                    int start = pkt->size / 6;
+                    if (start < 64) start = 64;
+                    int end = pkt->size - 8;
+                    if (end > start + 8) {
+                        int span = end - start;
+                        int n_bytes = 1 + (int)(strength * 6.0);
+                        for (int i = 0; i < n_bytes; i++) {
+                            int pos = start + (int)(xorshift64(&rng) % (uint64_t)span);
+                            if (pos >= 2 && pkt->data[pos - 2] == 0 && pkt->data[pos - 1] == 0) {
+                                continue;
+                            }
+                            uint8_t bit = (uint8_t)(1u << (xorshift64(&rng) % 5u));
+                            pkt->data[pos] ^= bit;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return ret;
+}
+
+int avcodec_receive_frame(AVCodecContext *avctx, AVFrame *frame) {
+    corru_ensure_init();
+    if (!real_avcodec_receive_frame) return -1;
+
+    int ret = real_avcodec_receive_frame(avctx, frame);
+    if (ret != 0) {
+        if (avctx && g_cfg.decode_skip > 0.0) {
+            pthread_mutex_lock(&g_decode_mutex);
+            if (g_decode_avctx == avctx && g_decode_frozen && fn_av_frame_free) {
+                fn_av_frame_free(&g_decode_frozen);
+                g_decode_freeze_rem = 0;
+                g_decode_avctx = NULL;
+            }
+            pthread_mutex_unlock(&g_decode_mutex);
+        }
+        return ret;
+    }
+
+    if (!avctx || avctx->codec_type != AVMEDIA_TYPE_VIDEO ||
+        !frame || frame->width <= 0 || frame->height <= 0 ||
+        g_cfg.decode_skip <= 0.0 || g_cfg.intensity <= 0.0) {
+        return ret;
+    }
+
+    double ds = clamp_d(g_cfg.decode_skip * g_cfg.intensity, 0.0, 1.0);
+
+    pthread_mutex_lock(&g_decode_mutex);
+    if (g_decode_freeze_rem > 0 && g_decode_frozen && g_decode_avctx == avctx &&
+        g_decode_frozen->width == frame->width &&
+        g_decode_frozen->height == frame->height &&
+        g_decode_frozen->format == frame->format &&
+        fn_av_frame_unref && fn_av_frame_ref) {
+        int64_t orig_pts = frame->pts;
+        int64_t orig_dts = frame->pkt_dts;
+        fn_av_frame_unref(frame);
+        if (fn_av_frame_ref(frame, g_decode_frozen) >= 0) {
+            frame->pts = orig_pts;
+            frame->pkt_dts = orig_dts;
+        }
+        g_decode_freeze_rem--;
+        pthread_mutex_unlock(&g_decode_mutex);
+        return ret;
+    }
+
+    uint64_t r = xorshift64(&g_decode_rng);
+    if (fn_av_frame_clone && fn_av_frame_free &&
+        (r % 1000u) < (uint64_t)(ds * 180.0)) {
+        if (g_decode_frozen) {
+            fn_av_frame_free(&g_decode_frozen);
+        }
+        g_decode_frozen = fn_av_frame_clone(frame);
+        g_decode_avctx = avctx;
+        g_decode_freeze_rem = 1 + (int)((r >> 16) % (uint64_t)(1 + (int)(ds * 3.0)));
+    }
+    pthread_mutex_unlock(&g_decode_mutex);
+
+    if (is_supported_8bit_pixfmt(frame->format) &&
+        frame->data[0] && frame->linesize[0] > 0) {
+        int writable = 1;
+        if (fn_av_frame_make_writable) {
+            writable = (fn_av_frame_make_writable(frame) >= 0);
+        } else if (fn_av_frame_is_writable) {
+            writable = fn_av_frame_is_writable(frame);
+        }
+        if (writable && (xorshift64(&r) % 1000u) < (uint64_t)(ds * 650.0)) {
+            int w0 = 0, h0 = 0;
+            get_plane_dims(frame->format, frame->width, frame->height, 0,
+                           frame->linesize[0], &w0, &h0);
+            if (w0 > 32 && h0 >= 16 && w0 <= 8192) {
+                uint8_t tmp[8192];
+                int n_slices = 1 + (int)(ds * 5.0);
+                int max_shift = 8 + (int)(ds * 40.0);
+                if (max_shift >= w0) max_shift = w0 - 1;
+                for (int i = 0; i < n_slices; i++) {
+                    int by = (int)(xorshift64(&r) % (uint64_t)(h0 / 16)) * 16;
+                    int shift = 1 + (int)(xorshift64(&r) % (uint64_t)max_shift);
+                    if (xorshift64(&r) & 1u) shift = -shift;
+                    for (int dy = 0; dy < 16 && by + dy < h0; dy++) {
+                        uint8_t *row = frame->data[0] + (size_t)(by + dy) * (size_t)frame->linesize[0];
+                        if (shift > 0) {
+                            memcpy(tmp, row + w0 - shift, (size_t)shift);
+                            memmove(row + shift, row, (size_t)(w0 - shift));
+                            memcpy(row, tmp, (size_t)shift);
+                        } else {
+                            int s = -shift;
+                            memcpy(tmp, row, (size_t)s);
+                            memmove(row, row + s, (size_t)(w0 - s));
+                            memcpy(row + w0 - s, tmp, (size_t)s);
+                        }
+                    }
+                }
             }
         }
     }

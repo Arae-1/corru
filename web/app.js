@@ -20,6 +20,16 @@
     { key: "audio_stereo", env: "CORRU_AUDIO_STEREO", max: 1.0 },
     { key: "audio_pitch", env: "CORRU_AUDIO_PITCH", max: 1.0 },
     { key: "packet_nibble", env: "CORRU_PACKET_NIBBLE", max: 1.0 },
+    { key: "chroma_swap", env: "CORRU_CHROMA_SWAP", max: 1.0 },
+    { key: "feedback_trail", env: "CORRU_FEEDBACK_TRAIL", max: 1.0 },
+    { key: "edge_ring", env: "CORRU_EDGE_RING", max: 1.0 },
+    { key: "pixel_melt", env: "CORRU_PIXEL_MELT", max: 1.0 },
+    { key: "interlace_hell", env: "CORRU_INTERLACE_HELL", max: 1.0 },
+    { key: "audio_robot", env: "CORRU_AUDIO_ROBOT", max: 1.0 },
+    { key: "audio_reverse", env: "CORRU_AUDIO_REVERSE", max: 1.0 },
+    { key: "audio_clip", env: "CORRU_AUDIO_CLIP", max: 1.0 },
+    { key: "demux_rot", env: "CORRU_DEMUX_ROT", max: 1.0 },
+    { key: "decode_skip", env: "CORRU_DECODE_SKIP", max: 1.0 },
   ];
 
   const state = {

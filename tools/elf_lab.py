@@ -600,6 +600,7 @@ _MODE_CATEGORIES: dict[str, set[str]] = {
     "float-drift": {"float"},
     "raw-rodata": {"raw_rodata"},
     "text-nudge": {"text_nudge"},
+    "simd-warp": {"text_simd"},
     "all": {"quant", "zigzag", "int_coeff", "float"},
 }
 
@@ -1089,7 +1090,7 @@ def cmd_patch(args: argparse.Namespace) -> int:
     mutations: list[dict[str, object]] = []
     touched_libs: set[str] = set()
 
-    if args.mode in ("raw-rodata", "text-nudge"):
+    if args.mode in ("raw-rodata", "text-nudge", "simd-warp"):
         count_per_lib = args.count if args.count is not None else max(1, int(round(1 + args.intensity * 7)))
         for base_path in baseline_sos:
             patched_path = PATCHED_DIR / base_path.name
@@ -1106,6 +1107,8 @@ def cmd_patch(args: argparse.Namespace) -> int:
                             touched_libs.add(base_path.name)
             else:
                 candidates = load_text_candidates(base_path.name)
+                if args.mode == "simd-warp":
+                    candidates = [c for c in candidates if len(c) >= 4 and c[3] == "text_simd"]
                 for _ in range(count_per_lib):
                     rec = _mutate_text_nudge_one(data, base_path.name, candidates, rng)
                     if rec is not None:
@@ -1290,7 +1293,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_patch.add_argument("--intensity", type=float, default=0.25, help="Mutation intensity 0.0-1.0 (default: 0.25)")
     p_patch.add_argument("--seed", type=int, default=42, help="PRNG seed (default: 42)")
     p_patch.add_argument("--lib", action="append", help="Restrict patching to specific library filename(s)")
-    p_patch.add_argument("--count", type=int, help="Number of mutations per library for raw-rodata/text-nudge")
+    p_patch.add_argument("--count", type=int, help="Number of mutations per library for raw-rodata/text-nudge/simd-warp")
     p_patch.add_argument("--stack", action="store_true", help="Stack onto existing work/patched/ instead of baseline")
     p_patch.set_defaults(func=cmd_patch)
 

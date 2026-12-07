@@ -210,5 +210,91 @@
       "CORRU_AUDIO_STUTTER": 0.35,
       "CORRU_AUDIO_PACKET": 0.25
     }
+  },
+  "datamosh-rot": {
+    "description": "Demux payload rot, decoder slice skip/hold, frame chaos, packet nibble flips, and granular audio stutter.",
+    "elf_mode": ["quant-skew", "zigzag-swap"],
+    "elf_intensity": 0.22,
+    "elf_libs": ["libavcodec.so.62", "libx264.so.165"],
+    "use_hooks": true,
+    "hooks": {
+      "CORRU_INTENSITY": 1.0,
+      "CORRU_DEMUX_ROT": 0.55,
+      "CORRU_DECODE_SKIP": 0.50,
+      "CORRU_FRAME_CHAOS": 0.35,
+      "CORRU_PACKET_NIBBLE": 0.25,
+      "CORRU_AUDIO_STUTTER": 0.40
+    }
+  },
+  "acid-melt": {
+    "description": "Gravity pixel melt, bright feedback trails, false-color chroma swap, edge ringing, reverse tape, and pitch drift.",
+    "elf_mode": "simd-warp",
+    "elf_intensity": 0.25,
+    "elf_libs": ["libswscale.so.9", "libswresample.so.6"],
+    "use_hooks": true,
+    "hooks": {
+      "CORRU_INTENSITY": 1.0,
+      "CORRU_PIXEL_MELT": 0.60,
+      "CORRU_FEEDBACK_TRAIL": 0.65,
+      "CORRU_CHROMA_SWAP": 0.70,
+      "CORRU_EDGE_RING": 0.45,
+      "CORRU_AUDIO_REVERSE": 0.55,
+      "CORRU_AUDIO_PITCH": 0.50
+    }
+  },
+  "interlace-cursed": {
+    "description": "Temporal comb-tearing interlace hell, scanline tear, macroblock scramble, robotic ring-mod, and asymmetric audio clipping.",
+    "elf_mode": "rodata-nudge",
+    "elf_intensity": 0.25,
+    "elf_libs": ["libswscale.so.9", "libavcodec.so.62"],
+    "use_hooks": true,
+    "hooks": {
+      "CORRU_INTENSITY": 1.0,
+      "CORRU_INTERLACE_HELL": 0.65,
+      "CORRU_SCANLINE_TEAR": 0.50,
+      "CORRU_BLOCK_SCRAMBLE": 0.35,
+      "CORRU_AUDIO_ROBOT": 0.60,
+      "CORRU_AUDIO_CLIP": 0.55
+    }
+  },
+  "nuclear": {
+    "description": "All 30 runtime corruption hooks active at balanced-heavy levels paired with full ELF binary-table mutation.",
+    "elf_mode": "all",
+    "elf_intensity": 0.35,
+    "elf_libs": [],
+    "use_hooks": true,
+    "hooks": {
+      "CORRU_INTENSITY": 1.0,
+      "CORRU_CHROMA_SHIFT": 0.45,
+      "CORRU_LUMA_QUANT": 0.40,
+      "CORRU_COLOR_MATRIX": 0.45,
+      "CORRU_SLICE_JITTER": 0.40,
+      "CORRU_TEMPORAL_ECHO": 0.45,
+      "CORRU_BITPLANE_ROT": 0.25,
+      "CORRU_BLOCK_SCRAMBLE": 0.25,
+      "CORRU_SCANLINE_TEAR": 0.35,
+      "CORRU_FRAME_CHAOS": 0.25,
+      "CORRU_HEADER_PTS": 0.25,
+      "CORRU_HEADER_META": 0.35,
+      "CORRU_AUDIO_DRIFT": 0.45,
+      "CORRU_AUDIO_CRUSH": 0.40,
+      "CORRU_AUDIO_PACKET": 0.25,
+      "CORRU_AUDIO_STUTTER": 0.45,
+      "CORRU_AUDIO_FEEDBACK": 0.40,
+      "CORRU_AUDIO_FOLD": 0.35,
+      "CORRU_AUDIO_STEREO": 0.45,
+      "CORRU_AUDIO_PITCH": 0.40,
+      "CORRU_PACKET_NIBBLE": 0.25,
+      "CORRU_CHROMA_SWAP": 0.45,
+      "CORRU_FEEDBACK_TRAIL": 0.45,
+      "CORRU_EDGE_RING": 0.40,
+      "CORRU_PIXEL_MELT": 0.40,
+      "CORRU_INTERLACE_HELL": 0.45,
+      "CORRU_AUDIO_ROBOT": 0.45,
+      "CORRU_AUDIO_REVERSE": 0.45,
+      "CORRU_AUDIO_CLIP": 0.40,
+      "CORRU_DEMUX_ROT": 0.35,
+      "CORRU_DECODE_SKIP": 0.30
+    }
   }
 }

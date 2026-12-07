@@ -41,6 +41,7 @@ ELF_MODES = [
     "rodata-nudge",
     "raw-rodata",
     "text-nudge",
+    "simd-warp",
     "all",
 ]
 
@@ -86,6 +87,16 @@ HOOK_FIELDS = [
     "audio_stereo",
     "audio_pitch",
     "packet_nibble",
+    "chroma_swap",
+    "feedback_trail",
+    "edge_ring",
+    "pixel_melt",
+    "interlace_hell",
+    "audio_robot",
+    "audio_reverse",
+    "audio_clip",
+    "demux_rot",
+    "decode_skip",
 ]
 
 MEDIA_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi"}

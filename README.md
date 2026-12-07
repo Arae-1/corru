@@ -69,7 +69,7 @@ Available options for `run`:
 - `--preset <name>`: Load a preset from `presets/presets.json`.
 - `--seed <int>`: Set the random seed for ELF mutations and runtime hooks.
 - `--intensity <float>`: Set `CORRU_INTENSITY` between `0.0` and `4.0`.
-- `--elf-mode <mode>`: Set the ELF mutation mode (`quant-skew`, `zigzag-swap`, `rodata-nudge`, `float-drift`, `raw-rodata`, `text-nudge`, `all`, or a comma-separated list).
+- `--elf-mode <mode>`: Set the ELF mutation mode (`quant-skew`, `zigzag-swap`, `rodata-nudge`, `float-drift`, `raw-rodata`, `text-nudge`, `simd-warp`, `all`, or a comma-separated list).
 - `--elf-intensity <float>`: Set the ELF mutation intensity between `0.0` and `1.0`.
 - `--manifest <path>`: Apply a saved mutation manifest file to `work/patched/`.
 - `--no-elf`: Disable ELF table mutations.
@@ -95,6 +95,16 @@ Available options for `run`:
 - `--hook-audio-stereo <float>`: Override `CORRU_AUDIO_STEREO`.
 - `--hook-audio-pitch <float>`: Override `CORRU_AUDIO_PITCH`.
 - `--hook-packet-nibble <float>`: Override `CORRU_PACKET_NIBBLE`.
+- `--hook-chroma-swap <float>`: Override `CORRU_CHROMA_SWAP`.
+- `--hook-feedback-trail <float>`: Override `CORRU_FEEDBACK_TRAIL`.
+- `--hook-edge-ring <float>`: Override `CORRU_EDGE_RING`.
+- `--hook-pixel-melt <float>`: Override `CORRU_PIXEL_MELT`.
+- `--hook-interlace-hell <float>`: Override `CORRU_INTERLACE_HELL`.
+- `--hook-audio-robot <float>`: Override `CORRU_AUDIO_ROBOT`.
+- `--hook-audio-reverse <float>`: Override `CORRU_AUDIO_REVERSE`.
+- `--hook-audio-clip <float>`: Override `CORRU_AUDIO_CLIP`.
+- `--hook-demux-rot <float>`: Override `CORRU_DEMUX_ROT`.
+- `--hook-decode-skip <float>`: Override `CORRU_DECODE_SKIP`.
 
 ### `mutate`
 
@@ -158,7 +168,7 @@ Click `Randomize` to set random hook sliders, ELF modes, ELF intensity, and seed
 
 ## Presets
 
-`presets/presets.json` defines 11 presets:
+`presets/presets.json` defines 15 presets:
 - `subtle-rot`: Combines light `quant-skew` and `float-drift` with mild `temporal_echo`, `chroma_shift`, `luma_quant`, `audio_drift`, and `audio_crush`.
 - `chroma-bleed`: Combines `libswscale.so.9` `rodata-nudge` with `color_matrix`, `chroma_shift`, and light `audio_drift`.
 - `quant-melt`: Combines `quant-skew` and `zigzag-swap` with `luma_quant`, `audio_crush`, `audio_packet`, and `packet_nibble`.
@@ -170,6 +180,10 @@ Click `Randomize` to set random hook sliders, ELF modes, ELF intensity, and seed
 - `vhs-tear`: Combines `rodata-nudge` with `scanline_tear`, `chroma_shift`, `temporal_echo`, `audio_pitch`, and `audio_drift`.
 - `bit-rot`: Combines `quant-skew` and `zigzag-swap` with `bitplane_rot`, `block_scramble`, `luma_quant`, `audio_fold`, and `packet_nibble`.
 - `header-crime`: Combines `float-drift` with `header_pts`, `header_meta`, `frame_chaos`, `audio_stutter`, and `audio_packet`.
+- `datamosh-rot`: Combines `quant-skew` and `zigzag-swap` with `demux_rot`, `decode_skip`, `frame_chaos`, `packet_nibble`, and `audio_stutter`.
+- `acid-melt`: Combines `simd-warp` with `pixel_melt`, `feedback_trail`, `chroma_swap`, `edge_ring`, `audio_reverse`, and `audio_pitch`.
+- `interlace-cursed`: Combines `rodata-nudge` with `interlace_hell`, `scanline_tear`, `block_scramble`, `audio_robot`, and `audio_clip`.
+- `nuclear`: Combines `all` ELF table mutations at `0.35` intensity with all 30 runtime hooks.
 
 ## Environment Variables
 
@@ -196,4 +210,14 @@ Click `Randomize` to set random hook sliders, ELF modes, ELF intensity, and seed
 - `CORRU_AUDIO_STEREO`: Audio stereo phase wobble, cross-bleed, and delay skew strength from `0.0` to `1.0`.
 - `CORRU_AUDIO_PITCH`: Audio varispeed pitch wobble strength from `0.0` to `1.0`.
 - `CORRU_PACKET_NIBBLE`: Encoded packet nibble flip strength from `0.0` to `1.0`.
+- `CORRU_CHROMA_SWAP`: Chroma plane swap, rotation, and luma bleed strength from `0.0` to `1.0`.
+- `CORRU_FEEDBACK_TRAIL`: Nonlinear bright-pixel feedback persistence and smear strength from `0.0` to `1.0`.
+- `CORRU_EDGE_RING`: 8x8 block boundary discontinuity and edge ringing strength from `0.0` to `1.0`.
+- `CORRU_PIXEL_MELT`: Luma-driven pixel gravity drip strength from `0.0` to `1.0`.
+- `CORRU_INTERLACE_HELL`: Alternating row temporal mixing and field jitter strength from `0.0` to `1.0`.
+- `CORRU_AUDIO_ROBOT`: Periodic ring modulation and square-wave gating strength from `0.0` to `1.0`.
+- `CORRU_AUDIO_REVERSE`: Intermittent reverse-tape burst and stereo ping-pong echo strength from `0.0` to `1.0`.
+- `CORRU_AUDIO_CLIP`: Asymmetric clipping and sub-harmonic rectifier strength from `0.0` to `1.0`.
+- `CORRU_DEMUX_ROT`: Incoming non-keyframe video packet payload corruption strength from `0.0` to `1.0`.
+- `CORRU_DECODE_SKIP`: Decoded video frame slice shift and frame hold strength from `0.0` to `1.0`.
 - `CORRU_VERBOSE`: Set to `1` to print hook initialization details to `stderr`.
