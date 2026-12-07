@@ -1,0 +1,20 @@
+# Local copies of system .so files and patched variants
+work/
+
+# Build artifacts
+build/
+*.so
+*.o
+
+# Test media and samples
+samples/
+*.mp4
+*.mkv
+*.webm
+*.avi
+*.mov
+*.yuv
+
+# Python cache
+__pycache__/
+*.pyc
