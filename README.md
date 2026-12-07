@@ -95,8 +95,10 @@ Test random binary mutations in `.text` and `.rodata` sections to find surviving
 
 The command restores `work/patched/` from `work/baseline/` before the first trial.
 Each trial applies one candidate mutation, runs a 0.8-second transcode with a 5-second timeout, and verifies the output with `ffprobe`.
-The command keeps a candidate mutation if the transcode succeeds and the PSNR is below `60` dB or the audio RMS difference is above `0.0002`.
-The command reverts a candidate mutation if the transcode fails, times out, or produces no measurable change.
+The command keeps a candidate mutation if the transcode succeeds and the output meets the `--target`, threshold, and step rules.
+For a video hit, the PSNR must be at or below `--max-psnr` and must drop by at least `--min-step` dB from the previous kept state.
+For an audio hit, the audio RMS difference must be at or above `--min-aud-rms` and must increase by at least `0.001` from the previous kept state.
+The command reverts a candidate mutation if the transcode fails, times out, or does not meet the filter rules.
 The command writes all kept mutations to a manifest file.
 
 Available options for `mutate`:
@@ -104,6 +106,10 @@ Available options for `mutate`:
 - `--trials <int>`: Set the maximum number of mutation trials (default: `16`).
 - `--keep <int>`: Stop after the command keeps `<int>` mutations (default: `4`).
 - `--seed <int>`: Set the random seed (default: `42`).
+- `--max-psnr <float>`: Set the maximum PSNR in dB against the clean output for a video hit (default: `42.0`).
+- `--min-aud-rms <float>`: Set the minimum audio RMS difference against the clean output for an audio hit (default: `0.002`).
+- `--min-step <float>`: Set the minimum additional PSNR drop in dB relative to the previous kept state (default: `0.5`).
+- `--target <mode>`: Select the required hit target: `any`, `video`, `audio`, or `both` (default: `any`).
 - `--include-text`: Include `.text` instruction mutations (default).
 - `--text-only`: Mutate only `.text` instructions.
 - `--rodata-only`: Mutate only `.rodata` bytes.

@@ -628,9 +628,14 @@ def cmd_mutate(args: argparse.Namespace) -> int:
     ]
 
     surviving: list[dict[str, Any]] = []
+    prev_psnr: float | None = None
+    prev_aud_rms: float | None = None
+    min_aud_step = 0.001
     print(
         f"[mutate] Starting survival-fuzzing: trials={args.trials}, keep={args.keep}, "
-        f"seed={args.seed}, modes={','.join(allowed_modes)}, libs={','.join(libs)}"
+        f"seed={args.seed}, target={args.target}, max_psnr={args.max_psnr}, "
+        f"min_aud_rms={args.min_aud_rms}, min_step={args.min_step}, "
+        f"modes={','.join(allowed_modes)}, libs={','.join(libs)}"
     )
 
     for trial in range(1, args.trials + 1):
@@ -689,12 +694,33 @@ def cmd_mutate(args: argparse.Namespace) -> int:
             except (subprocess.SubprocessError, ValueError, json.JSONDecodeError):
                 status = "probe-error"
 
-        altered = status == "ok" and (
-            (math.isfinite(psnr_db) and psnr_db < 60.0)
-            or (math.isfinite(aud_rms) and aud_rms > 0.0002)
+        video_hit = (
+            math.isfinite(psnr_db)
+            and psnr_db <= args.max_psnr
+            and (prev_psnr is None or (prev_psnr - psnr_db) >= args.min_step)
+        )
+        audio_hit = (
+            math.isfinite(aud_rms)
+            and aud_rms >= args.min_aud_rms
+            and (prev_aud_rms is None or (aud_rms - prev_aud_rms) >= min_aud_step)
         )
 
+        if args.target == "video":
+            target_hit = video_hit
+        elif args.target == "audio":
+            target_hit = audio_hit
+        elif args.target == "both":
+            target_hit = video_hit and audio_hit
+        else:
+            target_hit = video_hit or audio_hit
+
+        altered = status == "ok" and target_hit
+
         if altered:
+            if math.isfinite(psnr_db):
+                prev_psnr = psnr_db if prev_psnr is None else min(prev_psnr, psnr_db)
+            if math.isfinite(aud_rms):
+                prev_aud_rms = aud_rms if prev_aud_rms is None else max(prev_aud_rms, aud_rms)
             rec["trial"] = trial
             rec["psnr_db"] = round(psnr_db, 3) if math.isfinite(psnr_db) else None
             rec["ssim"] = round(ssim_all, 5) if math.isfinite(ssim_all) else None
@@ -708,7 +734,11 @@ def cmd_mutate(args: argparse.Namespace) -> int:
         else:
             _revert_binary_patch(patched_lib, rec)
             if args.verbose or status != "ok":
-                reason = status if status != "ok" else f"no-op(PSNR={psnr_db:.2f}dB AudRMS={aud_rms:.5f})"
+                reason = (
+                    status
+                    if status != "ok"
+                    else f"filtered(target={args.target} PSNR={psnr_db:.2f}dB AudRMS={aud_rms:.5f})"
+                )
                 print(
                     f"[drop] trial={trial} {lib_name} {rec['offset']} ({rec['category']}) -> {reason}"
                 )
@@ -780,6 +810,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_mutate.add_argument("--trials", type=int, default=16, help="Maximum mutation trials (default: 16)")
     p_mutate.add_argument("--keep", type=int, default=4, help="Stop after keeping K mutations (default: 4)")
     p_mutate.add_argument("--seed", type=int, default=42, help="PRNG seed (default: 42)")
+    p_mutate.add_argument("--max-psnr", type=float, default=42.0, help="Maximum allowed PSNR (dB) vs clean for a video hit (default: 42.0)")
+    p_mutate.add_argument("--min-aud-rms", type=float, default=0.002, help="Minimum required AudRMS vs clean for an audio hit (default: 0.002)")
+    p_mutate.add_argument("--min-step", type=float, default=0.5, help="Minimum additional PSNR drop (dB) relative to previous surviving state (default: 0.5)")
+    p_mutate.add_argument("--target", choices=("any", "video", "audio", "both"), default="any", help="Required hit target: any, video, audio, or both (default: any)")
     p_mutate.add_argument("--include-text", action="store_true", help="Include .text instruction mutations (default)")
     p_mutate.add_argument("--text-only", action="store_true", help="Only mutate .text instructions")
     p_mutate.add_argument("--rodata-only", action="store_true", help="Only mutate .rodata slots")
