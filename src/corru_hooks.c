@@ -24,6 +24,7 @@
 #define CTX_TABLE_CAP 64
 #define ECHO_MAX_BYTES (16u * 1024u * 1024u)
 #define AUDIO_RING_CAP 4096u
+#define AUDIO_MAX_CH 16u
 
 /* -------------------------------------------------------------------------- */
 /* Configuration & Runtime State                                              */
@@ -38,6 +39,8 @@ typedef struct {
     double slice_jitter;
     double temporal_echo;
     double audio_drift;
+    double audio_crush;
+    double audio_packet;
     double packet_nibble;
     int verbose;
 } CorruConfig;
@@ -65,6 +68,8 @@ static CorruConfig g_cfg = {
     .slice_jitter = 0.0,
     .temporal_echo = 0.0,
     .audio_drift = 0.0,
+    .audio_crush = 0.0,
+    .audio_packet = 0.0,
     .packet_nibble = 0.0,
     .verbose = 0,
 };
@@ -97,6 +102,9 @@ static void (*real_sws_free_context)(SwsContext **ctx) = NULL;
 
 static int (*real_swr_convert)(struct SwrContext *s, uint8_t *const *out, int out_count,
                                const uint8_t *const *in, int in_count) = NULL;
+
+static int (*real_swr_convert_frame)(struct SwrContext *swr, AVFrame *output,
+                                     const AVFrame *input) = NULL;
 
 static int (*real_swr_alloc_set_opts2)(struct SwrContext **ps,
                                        const AVChannelLayout *out_ch_layout,
@@ -133,11 +141,13 @@ static uint8_t *g_echo_buf = NULL;
 static size_t g_echo_cap = 0;
 static size_t g_echo_valid_len = 0;
 
-/* Audio drift state (protected by g_audio_mutex) */
+/* Audio drift / crush state (protected by g_audio_mutex) */
 static pthread_mutex_t g_audio_mutex = PTHREAD_MUTEX_INITIALIZER;
 static float g_audio_ring[AUDIO_RING_CAP];
 static size_t g_audio_ring_pos = 0;
 static double g_audio_phase = 0.0;
+static float g_audio_hold[AUDIO_MAX_CH];
+static int g_audio_hold_pos = 0;
 
 /* -------------------------------------------------------------------------- */
 /* Helpers                                                                    */
@@ -198,6 +208,8 @@ static void corru_init_impl(void) {
     g_cfg.slice_jitter = env_double("CORRU_SLICE_JITTER", 0.0, 0.0, 2.0);
     g_cfg.temporal_echo = env_double("CORRU_TEMPORAL_ECHO", 0.0, 0.0, 1.0);
     g_cfg.audio_drift = env_double("CORRU_AUDIO_DRIFT", 0.0, 0.0, 2.0);
+    g_cfg.audio_crush = env_double("CORRU_AUDIO_CRUSH", 0.0, 0.0, 1.0);
+    g_cfg.audio_packet = env_double("CORRU_AUDIO_PACKET", 0.0, 0.0, 1.0);
     g_cfg.packet_nibble = env_double("CORRU_PACKET_NIBBLE", 0.0, 0.0, 1.0);
     g_cfg.verbose = (int)env_u64("CORRU_VERBOSE", 0);
 
@@ -209,6 +221,7 @@ static void corru_init_impl(void) {
     real_sws_free_context = dlsym(RTLD_NEXT, "sws_free_context");
 
     real_swr_convert = dlsym(RTLD_NEXT, "swr_convert");
+    real_swr_convert_frame = dlsym(RTLD_NEXT, "swr_convert_frame");
     real_swr_alloc_set_opts2 = dlsym(RTLD_NEXT, "swr_alloc_set_opts2");
     real_swr_free = dlsym(RTLD_NEXT, "swr_free");
 
@@ -223,11 +236,11 @@ static void corru_init_impl(void) {
     if (g_cfg.verbose) {
         fprintf(stderr,
                 "[corru] init seed=0x%llx intensity=%.2f chroma=%.2f luma=%.2f "
-                "cmatrix=%.2f jitter=%.2f echo=%.2f audio=%.2f pkt=%.2f\n",
+                "cmatrix=%.2f jitter=%.2f echo=%.2f audio=%.2f acrush=%.2f apkt=%.2f pkt=%.2f\n",
                 (unsigned long long)g_cfg.seed, g_cfg.intensity,
                 g_cfg.chroma_shift, g_cfg.luma_quant, g_cfg.color_matrix,
                 g_cfg.slice_jitter, g_cfg.temporal_echo, g_cfg.audio_drift,
-                g_cfg.packet_nibble);
+                g_cfg.audio_crush, g_cfg.audio_packet, g_cfg.packet_nibble);
     }
 }
 
@@ -643,100 +656,127 @@ static void corru_apply_video_planes(uint8_t *const planes[], const int strides[
 /* Audio Effects                                                              */
 /* -------------------------------------------------------------------------- */
 
+static int audio_format_supported(enum AVSampleFormat fmt) {
+    return fmt == AV_SAMPLE_FMT_FLTP || fmt == AV_SAMPLE_FMT_FLT ||
+           fmt == AV_SAMPLE_FMT_S16P || fmt == AV_SAMPLE_FMT_S16 ||
+           fmt == AV_SAMPLE_FMT_S32P || fmt == AV_SAMPLE_FMT_S32;
+}
+
+static float audio_read_sample(uint8_t *const *out, enum AVSampleFormat fmt,
+                               int channels, int s, int c) {
+    switch (fmt) {
+    case AV_SAMPLE_FMT_FLTP:
+        return out[c] ? ((const float *)out[c])[s] : 0.0f;
+    case AV_SAMPLE_FMT_FLT:
+        return out[0] ? ((const float *)out[0])[s * channels + c] : 0.0f;
+    case AV_SAMPLE_FMT_S16P:
+        return out[c] ? (float)((const int16_t *)out[c])[s] / 32768.0f : 0.0f;
+    case AV_SAMPLE_FMT_S16:
+        return out[0] ? (float)((const int16_t *)out[0])[s * channels + c] / 32768.0f : 0.0f;
+    case AV_SAMPLE_FMT_S32P:
+        return out[c] ? (float)((double)((const int32_t *)out[c])[s] / 2147483648.0) : 0.0f;
+    case AV_SAMPLE_FMT_S32:
+        return out[0] ? (float)((double)((const int32_t *)out[0])[s * channels + c] / 2147483648.0) : 0.0f;
+    default:
+        return 0.0f;
+    }
+}
+
+static void audio_write_sample(uint8_t *const *out, enum AVSampleFormat fmt,
+                               int channels, int s, int c, float val) {
+    float clamped = clamp_f(val, -1.0f, 1.0f);
+    switch (fmt) {
+    case AV_SAMPLE_FMT_FLTP:
+        if (out[c]) ((float *)out[c])[s] = clamped;
+        break;
+    case AV_SAMPLE_FMT_FLT:
+        if (out[0]) ((float *)out[0])[s * channels + c] = clamped;
+        break;
+    case AV_SAMPLE_FMT_S16P:
+        if (out[c]) ((int16_t *)out[c])[s] = (int16_t)lrintf(clamped * 32767.0f);
+        break;
+    case AV_SAMPLE_FMT_S16:
+        if (out[0]) ((int16_t *)out[0])[s * channels + c] = (int16_t)lrintf(clamped * 32767.0f);
+        break;
+    case AV_SAMPLE_FMT_S32P:
+        if (out[c]) ((int32_t *)out[c])[s] = (int32_t)llrint((double)clamped * 2147483647.0);
+        break;
+    case AV_SAMPLE_FMT_S32:
+        if (out[0]) ((int32_t *)out[0])[s * channels + c] = (int32_t)llrint((double)clamped * 2147483647.0);
+        break;
+    default:
+        break;
+    }
+}
+
 static void corru_apply_audio_buffers(uint8_t *const *out, int nb_samples,
                                       enum AVSampleFormat fmt, int channels) {
     if (!out || nb_samples <= 0 || channels <= 0) return;
-    double strength = g_cfg.audio_drift * g_cfg.intensity;
-    if (strength <= 0.0) return;
+    if (!audio_format_supported(fmt)) return;
 
-    double mod_depth = clamp_d(strength * 0.25, 0.0, 0.5);
-    double echo_mix = clamp_d(strength * 0.22, 0.0, 0.45);
-    double crush_levels = (strength > 0.4) ? (256.0 / (1.0 + strength * 3.0)) : 0.0;
+    double drift_strength = g_cfg.audio_drift * g_cfg.intensity;
+    double crush_strength = clamp_d(g_cfg.audio_crush * g_cfg.intensity, 0.0, 1.0);
+    if (drift_strength <= 0.0 && crush_strength <= 0.0) return;
+
+    double mod_depth = clamp_d(drift_strength * 0.25, 0.0, 0.5);
+    double echo_mix = clamp_d(drift_strength * 0.22, 0.0, 0.45);
+    double drift_crush_levels = (drift_strength > 0.4) ? (256.0 / (1.0 + drift_strength * 3.0)) : 0.0;
     double phase_step = (2.0 * M_PI * (37.0 + (double)(g_cfg.seed % 83))) / 48000.0;
+
+    int hold_n = (crush_strength > 0.0) ? (1 + (int)floor(crush_strength * 10.0)) : 1;
+    double crush_bits = 12.0 - crush_strength * 8.0;
+    float crush_q_levels = (crush_strength > 0.0) ? (float)pow(2.0, crush_bits - 1.0) : 0.0f;
 
     pthread_mutex_lock(&g_audio_mutex);
 
-    if (fmt == AV_SAMPLE_FMT_FLTP) {
-        for (int s = 0; s < nb_samples; s++) {
-            float lfo = (float)sin(g_audio_phase);
+    for (int s = 0; s < nb_samples; s++) {
+        float lfo = 0.0f;
+        float delayed = 0.0f;
+        if (drift_strength > 0.0) {
+            lfo = (float)sin(g_audio_phase);
             g_audio_phase += phase_step;
             size_t tap = (g_audio_ring_pos + AUDIO_RING_CAP - 1024u) % AUDIO_RING_CAP;
-            float delayed = g_audio_ring[tap];
+            delayed = g_audio_ring[tap];
+        }
 
-            for (int c = 0; c < channels; c++) {
-                float *buf = (float *)out[c];
-                if (!buf) continue;
-                float x = buf[s];
-                float y = x * (1.0f - (float)mod_depth + (float)mod_depth * lfo);
+        int hold_update = (hold_n <= 1) || (g_audio_hold_pos == 0);
+
+        for (int c = 0; c < channels; c++) {
+            float x = audio_read_sample(out, fmt, channels, s, c);
+            float y = x;
+
+            if (drift_strength > 0.0) {
                 if (c == 0) {
                     g_audio_ring[g_audio_ring_pos] = x;
                 }
-                y += (float)echo_mix * delayed;
-                if (crush_levels > 1.0) {
-                    y = roundf(y * (float)crush_levels) / (float)crush_levels;
+                y = x * (1.0f - (float)mod_depth + (float)mod_depth * lfo) +
+                    (float)echo_mix * delayed;
+                if (drift_crush_levels > 1.0) {
+                    y = roundf(y * (float)drift_crush_levels) / (float)drift_crush_levels;
                 }
-                buf[s] = clamp_f(y, -1.0f, 1.0f);
             }
-            g_audio_ring_pos = (g_audio_ring_pos + 1u) % AUDIO_RING_CAP;
-        }
-    } else if (fmt == AV_SAMPLE_FMT_FLT && out[0]) {
-        float *buf = (float *)out[0];
-        for (int s = 0; s < nb_samples; s++) {
-            float lfo = (float)sin(g_audio_phase);
-            g_audio_phase += phase_step;
-            size_t tap = (g_audio_ring_pos + AUDIO_RING_CAP - 1024u) % AUDIO_RING_CAP;
-            float delayed = g_audio_ring[tap];
 
-            for (int c = 0; c < channels; c++) {
-                int idx = s * channels + c;
-                float x = buf[idx];
-                if (c == 0) g_audio_ring[g_audio_ring_pos] = x;
-                float y = x * (1.0f - (float)mod_depth + (float)mod_depth * lfo);
-                y += (float)echo_mix * delayed;
-                if (crush_levels > 1.0) {
-                    y = roundf(y * (float)crush_levels) / (float)crush_levels;
+            if (crush_strength > 0.0) {
+                if (c < (int)AUDIO_MAX_CH) {
+                    if (hold_update) {
+                        g_audio_hold[c] = y;
+                    } else if (hold_n > 1) {
+                        y = g_audio_hold[c];
+                    }
                 }
-                buf[idx] = clamp_f(y, -1.0f, 1.0f);
+                if (crush_q_levels > 1.0f) {
+                    y = roundf(y * crush_q_levels) / crush_q_levels;
+                }
             }
+
+            audio_write_sample(out, fmt, channels, s, c, y);
+        }
+
+        if (drift_strength > 0.0) {
             g_audio_ring_pos = (g_audio_ring_pos + 1u) % AUDIO_RING_CAP;
         }
-    } else if (fmt == AV_SAMPLE_FMT_S16P) {
-        for (int s = 0; s < nb_samples; s++) {
-            float lfo = (float)sin(g_audio_phase);
-            g_audio_phase += phase_step;
-            size_t tap = (g_audio_ring_pos + AUDIO_RING_CAP - 1024u) % AUDIO_RING_CAP;
-            float delayed = g_audio_ring[tap];
-
-            for (int c = 0; c < channels; c++) {
-                int16_t *buf = (int16_t *)out[c];
-                if (!buf) continue;
-                float x = (float)buf[s] / 32768.0f;
-                if (c == 0) g_audio_ring[g_audio_ring_pos] = x;
-                float y = x * (1.0f - (float)mod_depth + (float)mod_depth * lfo) +
-                          (float)echo_mix * delayed;
-                int v = (int)lrintf(clamp_f(y, -1.0f, 1.0f) * 32767.0f);
-                buf[s] = (int16_t)v;
-            }
-            g_audio_ring_pos = (g_audio_ring_pos + 1u) % AUDIO_RING_CAP;
-        }
-    } else if (fmt == AV_SAMPLE_FMT_S16 && out[0]) {
-        int16_t *buf = (int16_t *)out[0];
-        for (int s = 0; s < nb_samples; s++) {
-            float lfo = (float)sin(g_audio_phase);
-            g_audio_phase += phase_step;
-            size_t tap = (g_audio_ring_pos + AUDIO_RING_CAP - 1024u) % AUDIO_RING_CAP;
-            float delayed = g_audio_ring[tap];
-
-            for (int c = 0; c < channels; c++) {
-                int idx = s * channels + c;
-                float x = (float)buf[idx] / 32768.0f;
-                if (c == 0) g_audio_ring[g_audio_ring_pos] = x;
-                float y = x * (1.0f - (float)mod_depth + (float)mod_depth * lfo) +
-                          (float)echo_mix * delayed;
-                int v = (int)lrintf(clamp_f(y, -1.0f, 1.0f) * 32767.0f);
-                buf[idx] = (int16_t)v;
-            }
-            g_audio_ring_pos = (g_audio_ring_pos + 1u) % AUDIO_RING_CAP;
+        if (hold_n > 1) {
+            g_audio_hold_pos = (g_audio_hold_pos + 1) % hold_n;
         }
     }
 
@@ -875,13 +915,30 @@ int swr_convert(struct SwrContext *s, uint8_t *const *out, int out_count,
     if (!real_swr_convert) return -1;
 
     int ret = real_swr_convert(s, out, out_count, in, in_count);
-    if (ret > 0 && out && g_cfg.audio_drift > 0.0) {
+    if (ret > 0 && out && (g_cfg.audio_drift > 0.0 || g_cfg.audio_crush > 0.0)) {
         atomic_store(&g_swr_active, 1);
         enum AVSampleFormat fmt = AV_SAMPLE_FMT_NONE;
         int channels = 0;
         if (lookup_swr(s, &fmt, &channels)) {
             corru_apply_audio_buffers(out, ret, fmt, channels);
         }
+    }
+    return ret;
+}
+
+int swr_convert_frame(struct SwrContext *swr, AVFrame *output, const AVFrame *input) {
+    corru_ensure_init();
+    if (!real_swr_convert_frame) return -1;
+
+    int ret = real_swr_convert_frame(swr, output, input);
+    if (ret >= 0 && output && output->nb_samples > 0 &&
+        (g_cfg.audio_drift > 0.0 || g_cfg.audio_crush > 0.0) &&
+        output->ch_layout.nb_channels > 0) {
+        atomic_store(&g_swr_active, 1);
+        uint8_t *const *adata = output->extended_data ? output->extended_data : output->data;
+        corru_apply_audio_buffers(adata, output->nb_samples,
+                                  (enum AVSampleFormat)output->format,
+                                  output->ch_layout.nb_channels);
     }
     return ret;
 }
@@ -906,7 +963,8 @@ int avcodec_send_frame(AVCodecContext *avctx, const AVFrame *frame) {
                                              frame->format, fid);
                 }
             } else if (frame->nb_samples > 0 && frame->width == 0 && !atomic_load(&g_swr_active)) {
-                if (g_cfg.audio_drift > 0.0 && frame->ch_layout.nb_channels > 0) {
+                if ((g_cfg.audio_drift > 0.0 || g_cfg.audio_crush > 0.0) &&
+                    frame->ch_layout.nb_channels > 0) {
                     uint8_t *const *adata = frame->extended_data ? frame->extended_data : frame->data;
                     corru_apply_audio_buffers(adata, frame->nb_samples,
                                               (enum AVSampleFormat)frame->format,
@@ -946,6 +1004,25 @@ int avcodec_receive_packet(AVCodecContext *avctx, AVPacket *avpkt) {
                     uint8_t bit = (uint8_t)(1u << (xorshift64(&rng) % 4u));
                     avpkt->data[pos] ^= bit;
                 }
+            }
+        }
+    }
+    if (ret == 0 && avctx && avctx->codec_type == AVMEDIA_TYPE_AUDIO &&
+        avpkt && avpkt->data && avpkt->size > 40 && g_cfg.audio_packet > 0.0) {
+        double strength = clamp_d(g_cfg.audio_packet * g_cfg.intensity, 0.0, 1.0);
+        uint64_t pid = atomic_fetch_add(&g_pkt_seq, 1);
+        uint64_t rng = g_cfg.seed ^ (pid * 0x9e3779b97f4a7c15ULL);
+
+        int start = avpkt->size / 2;
+        if (start < 24) start = 24;
+        int end = avpkt->size - 4;
+        if (end > start + 4) {
+            int span = end - start;
+            int n_bytes = 1 + (int)(strength * 3.0);
+            for (int i = 0; i < n_bytes; i++) {
+                int pos = start + (int)(xorshift64(&rng) % (uint64_t)span);
+                int delta = (xorshift64(&rng) & 1u) ? 1 : -1;
+                avpkt->data[pos] = (uint8_t)(avpkt->data[pos] + delta);
             }
         }
     }

@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+from array import array
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -29,6 +31,8 @@ HOOK_FIELDS: dict[str, str] = {
     "slice_jitter": "CORRU_SLICE_JITTER",
     "temporal_echo": "CORRU_TEMPORAL_ECHO",
     "audio_drift": "CORRU_AUDIO_DRIFT",
+    "audio_crush": "CORRU_AUDIO_CRUSH",
+    "audio_packet": "CORRU_AUDIO_PACKET",
     "packet_nibble": "CORRU_PACKET_NIBBLE",
 }
 
@@ -299,6 +303,54 @@ def measure_psnr_ssim(distorted: Path, reference: Path) -> tuple[float, float]:
     return psnr_val, ssim_val
 
 
+def _decode_pcm_s16le(path: Path) -> array:
+    """Decode audio stream to mono 48 kHz signed 16-bit PCM samples."""
+    cmd = [
+        str(SYSTEM_FFMPEG),
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(path),
+        "-vn",
+        "-f",
+        "s16le",
+        "-acodec",
+        "pcm_s16le",
+        "-ar",
+        "48000",
+        "-ac",
+        "1",
+        "pipe:1",
+    ]
+    res = subprocess.run(cmd, check=True, capture_output=True)
+    pcm = array("h")
+    usable = len(res.stdout) - (len(res.stdout) % 2)
+    pcm.frombytes(res.stdout[:usable])
+    return pcm
+
+
+def measure_audio_diff(distorted: Path, reference: Path) -> tuple[float, float]:
+    """Measure normalized PCM s16le RMS and peak difference vs reference."""
+    a = _decode_pcm_s16le(distorted)
+    b = _decode_pcm_s16le(reference)
+    n = min(len(a), len(b))
+    if n == 0:
+        return float("nan"), float("nan")
+
+    sq_sum = 0.0
+    peak = 0
+    for i in range(n):
+        diff = abs(a[i] - b[i])
+        sq_sum += diff * diff
+        if diff > peak:
+            peak = diff
+
+    rms_norm = math.sqrt(sq_sum / n) / 32768.0
+    peak_norm = peak / 32768.0
+    return rms_norm, peak_norm
+
+
 def cmd_demo(args: argparse.Namespace) -> int:
     """Generate synthetic source, transcode with 3 presets, probe, and measure PSNR/SSIM."""
     SAMPLES_DIR.mkdir(parents=True, exist_ok=True)
@@ -372,6 +424,7 @@ def cmd_demo(args: argparse.Namespace) -> int:
 
         probe = probe_media(out_path)
         psnr_db, ssim_all = measure_psnr_ssim(out_path, clean_path)
+        aud_rms, aud_peak = measure_audio_diff(out_path, clean_path)
         streams = probe.get("streams", [])
         fmt = probe.get("format", {})
         v_stream = next((s for s in streams if s.get("codec_type") == "video"), {})
@@ -387,17 +440,23 @@ def cmd_demo(args: argparse.Namespace) -> int:
                 "audio": f"{a_stream.get('codec_name', '?')} {a_stream.get('sample_rate', '?')}Hz",
                 "psnr": psnr_db,
                 "ssim": ssim_all,
+                "aud_rms": aud_rms,
+                "aud_peak": aud_peak,
             }
         )
 
     print("\n=== Demo Verification Summary (vs samples/clean.mp4) ===")
-    header = f"{'Preset':<15} {'Duration':>8} {'Bytes':>9} {'Video':<16} {'Audio':<14} {'PSNR(dB)':>9} {'SSIM':>8}"
+    header = (
+        f"{'Preset':<15} {'Duration':>8} {'Bytes':>9} {'Video':<16} {'Audio':<14} "
+        f"{'PSNR(dB)':>9} {'SSIM':>8} {'AudRMS':>8} {'AudPeak':>8}"
+    )
     print(header)
     print("-" * len(header))
     for r in results:
         print(
             f"{r['preset']:<15} {float(r['duration']):>8.3f} {int(r['size']):>9d} "
-            f"{r['video']:<16} {r['audio']:<14} {r['psnr']:>9.2f} {r['ssim']:>8.5f}"
+            f"{r['video']:<16} {r['audio']:<14} {r['psnr']:>9.2f} {r['ssim']:>8.5f} "
+            f"{r['aud_rms']:>8.4f} {r['aud_peak']:>8.4f}"
         )
     return 0
 

@@ -80,11 +80,13 @@ Available options for `run`:
 - `--hook-slice-jitter <float>`: Override `CORRU_SLICE_JITTER`.
 - `--hook-temporal-echo <float>`: Override `CORRU_TEMPORAL_ECHO`.
 - `--hook-audio-drift <float>`: Override `CORRU_AUDIO_DRIFT`.
+- `--hook-audio-crush <float>`: Override `CORRU_AUDIO_CRUSH`.
+- `--hook-audio-packet <float>`: Override `CORRU_AUDIO_PACKET`.
 - `--hook-packet-nibble <float>`: Override `CORRU_PACKET_NIBBLE`.
 
 ### `demo`
 
-Generate a 3-second test video, transcode 3 presets, verify containers with `ffprobe`, and measure PSNR and SSIM against a clean transcode:
+Generate a 3-second test video, transcode 3 presets, verify containers with `ffprobe`, and measure PSNR, SSIM, and audio PCM difference against a clean transcode:
 
 ```bash
 ./corru demo
@@ -93,13 +95,13 @@ Generate a 3-second test video, transcode 3 presets, verify containers with `ffp
 ## Presets
 
 `presets/presets.json` defines 7 presets:
-- `subtle-rot`: Combines light `quant-skew` and `float-drift` with mild `temporal_echo`, `chroma_shift`, and `luma_quant`.
-- `chroma-bleed`: Combines `libswscale.so.9` `rodata-nudge` with `color_matrix` and `chroma_shift`.
-- `quant-melt`: Combines `quant-skew` and `zigzag-swap` with `luma_quant` and `packet_nibble`.
-- `tape-ghost`: Combines `float-drift` with `temporal_echo`, `slice_jitter`, `audio_drift`, and `chroma_shift`.
+- `subtle-rot`: Combines light `quant-skew` and `float-drift` with mild `temporal_echo`, `chroma_shift`, `luma_quant`, `audio_drift`, and `audio_crush`.
+- `chroma-bleed`: Combines `libswscale.so.9` `rodata-nudge` with `color_matrix`, `chroma_shift`, and light `audio_drift`.
+- `quant-melt`: Combines `quant-skew` and `zigzag-swap` with `luma_quant`, `audio_crush`, `audio_packet`, and `packet_nibble`.
+- `tape-ghost`: Combines `float-drift` with `temporal_echo`, `slice_jitter`, `audio_drift`, `audio_crush`, and `chroma_shift`.
 - `codec-bruise`: Applies `all` ELF table mutations at `0.20` intensity with no runtime hooks.
-- `audio-warp`: Combines `libswresample.so.6` `float-drift` with `audio_drift`.
-- `full-spectrum`: Combines `all` ELF table mutations at `0.25` intensity with all 7 runtime hooks.
+- `audio-warp`: Combines `libswresample.so.6` `float-drift` with `audio_drift`, `audio_crush`, and `audio_packet`.
+- `full-spectrum`: Combines `all` ELF table mutations at `0.25` intensity with all 9 runtime hooks.
 
 ## Environment Variables
 
@@ -112,5 +114,7 @@ Generate a 3-second test video, transcode 3 presets, verify containers with `ffp
 - `CORRU_SLICE_JITTER`: Horizontal slice jitter strength from `0.0` to `2.0`.
 - `CORRU_TEMPORAL_ECHO`: Frame echo blend strength from `0.0` to `1.0`.
 - `CORRU_AUDIO_DRIFT`: Audio sample drift strength from `0.0` to `2.0`.
+- `CORRU_AUDIO_CRUSH`: Audio sample-hold and bit-depth crush strength from `0.0` to `1.0`.
+- `CORRU_AUDIO_PACKET`: Audio packet payload nudge strength from `0.0` to `1.0`.
 - `CORRU_PACKET_NIBBLE`: Encoded packet nibble flip strength from `0.0` to `1.0`.
 - `CORRU_VERBOSE`: Set to `1` to print hook initialization details to `stderr`.

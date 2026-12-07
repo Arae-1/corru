@@ -286,14 +286,27 @@ _INT_COEFF_SIGNATURES: tuple[tuple[str, tuple[int, ...]], ...] = (
     ("swscale 0x4000 fixed-point identity tuple", (16384, 0, 0, 16384)),
 )
 
-# Known IEEE-754 float/double math constants
+# Known IEEE-754 float/double math and audio/DCT constants
 _FLOAT_SIGNATURES: tuple[tuple[str, float], ...] = (
     ("sqrt(2)/2 (DCT/FFT scale)", math.sqrt(2.0) / 2.0),
     ("1/(2*sqrt(2)) (DCT scale)", 1.0 / (2.0 * math.sqrt(2.0))),
+    ("sqrt(2) (resampler/FFT)", math.sqrt(2.0)),
     ("pi", math.pi),
+    ("2*pi (filter/window)", 2.0 * math.pi),
+    ("pi/2 (MDCT/window)", math.pi / 2.0),
+    ("pi/4 (MDCT/window)", math.pi / 4.0),
+    ("ln(2) (psychoacoustic)", math.log(2.0)),
+    ("ln(10) (dB/resampler)", math.log(10.0)),
     ("cos(pi/16) (DCT)", math.cos(math.pi / 16.0)),
     ("cos(pi/8) (DCT)", math.cos(math.pi / 8.0)),
     ("cos(3*pi/16) (DCT)", math.cos(3.0 * math.pi / 16.0)),
+    ("AAC scalefactor 2^(1/4)", 2.0 ** 0.25),
+    ("AAC inv scalefactor 2^(-1/4)", 2.0 ** -0.25),
+    ("MP3 pow43 2^(3/4)", 2.0 ** 0.75),
+    ("Hamming window 0.54", 0.54),
+    ("Hamming window 0.46", 0.46),
+    ("Blackman window 0.42", 0.42),
+    ("PCM s16 norm 1/32767", 1.0 / 32767.0),
 )
 
 
@@ -548,7 +561,8 @@ def _mutate_target(
         if not math.isfinite(val):
             return None
         drift = 1.0 + rng.uniform(-intensity, intensity) * 0.5
-        new_val = val * drift + rng.uniform(-intensity, intensity) * 0.05
+        offset = rng.uniform(-intensity, intensity) * 0.05 if abs(val) >= 0.1 else 0.0
+        new_val = val * drift + offset
         after = struct.pack(fmt, new_val)
 
     else:
