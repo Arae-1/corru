@@ -80,6 +80,12 @@ Available options for `run`:
 - `--hook-color-matrix <float>`: Override `CORRU_COLOR_MATRIX`.
 - `--hook-slice-jitter <float>`: Override `CORRU_SLICE_JITTER`.
 - `--hook-temporal-echo <float>`: Override `CORRU_TEMPORAL_ECHO`.
+- `--hook-bitplane-rot <float>`: Override `CORRU_BITPLANE_ROT`.
+- `--hook-block-scramble <float>`: Override `CORRU_BLOCK_SCRAMBLE`.
+- `--hook-scanline-tear <float>`: Override `CORRU_SCANLINE_TEAR`.
+- `--hook-frame-chaos <float>`: Override `CORRU_FRAME_CHAOS`.
+- `--hook-header-pts <float>`: Override `CORRU_HEADER_PTS`.
+- `--hook-header-meta <float>`: Override `CORRU_HEADER_META`.
 - `--hook-audio-drift <float>`: Override `CORRU_AUDIO_DRIFT`.
 - `--hook-audio-crush <float>`: Override `CORRU_AUDIO_CRUSH`.
 - `--hook-audio-packet <float>`: Override `CORRU_AUDIO_PACKET`.
@@ -148,18 +154,22 @@ Available options for `ui`:
 - `--port <int>`: Set the bind TCP port (default: `8765`).
 
 Open `http://127.0.0.1:8765` in a browser to use the interface.
+Click `Randomize` to set random hook sliders, ELF modes, ELF intensity, and seed values.
 
 ## Presets
 
-`presets/presets.json` defines 8 presets:
+`presets/presets.json` defines 11 presets:
 - `subtle-rot`: Combines light `quant-skew` and `float-drift` with mild `temporal_echo`, `chroma_shift`, `luma_quant`, `audio_drift`, and `audio_crush`.
 - `chroma-bleed`: Combines `libswscale.so.9` `rodata-nudge` with `color_matrix`, `chroma_shift`, and light `audio_drift`.
 - `quant-melt`: Combines `quant-skew` and `zigzag-swap` with `luma_quant`, `audio_crush`, `audio_packet`, and `packet_nibble`.
 - `tape-ghost`: Combines `float-drift` with `temporal_echo`, `slice_jitter`, `chroma_shift`, and audio hooks.
 - `codec-bruise`: Applies `all` ELF table mutations at `0.20` intensity with no runtime hooks.
 - `audio-warp`: Combines `libswresample.so.6` `float-drift` with all 8 audio runtime hooks.
-- `full-spectrum`: Combines `all` ELF table mutations at `0.25` intensity with all 14 runtime hooks.
+- `full-spectrum`: Combines `all` ELF table mutations at `0.25` intensity with all 20 runtime hooks.
 - `tape-chew`: Combines `libswresample.so.6` `float-drift` with heavy `audio_pitch`, `audio_stutter`, `audio_feedback`, `audio_fold`, `audio_stereo`, and light `temporal_echo` and `slice_jitter`.
+- `vhs-tear`: Combines `rodata-nudge` with `scanline_tear`, `chroma_shift`, `temporal_echo`, `audio_pitch`, and `audio_drift`.
+- `bit-rot`: Combines `quant-skew` and `zigzag-swap` with `bitplane_rot`, `block_scramble`, `luma_quant`, `audio_fold`, and `packet_nibble`.
+- `header-crime`: Combines `float-drift` with `header_pts`, `header_meta`, `frame_chaos`, `audio_stutter`, and `audio_packet`.
 
 ## Environment Variables
 
@@ -171,6 +181,12 @@ Open `http://127.0.0.1:8765` in a browser to use the interface.
 - `CORRU_COLOR_MATRIX`: YUV color matrix warp strength from `0.0` to `2.0`.
 - `CORRU_SLICE_JITTER`: Horizontal slice jitter strength from `0.0` to `2.0`.
 - `CORRU_TEMPORAL_ECHO`: Frame echo blend strength from `0.0` to `1.0`.
+- `CORRU_BITPLANE_ROT`: Bitplane XOR and mask corruption strength from `0.0` to `1.0`.
+- `CORRU_BLOCK_SCRAMBLE`: Macroblock swap strength from `0.0` to `1.0`.
+- `CORRU_SCANLINE_TEAR`: Horizontal scanline wave and tear strength from `0.0` to `1.0`.
+- `CORRU_FRAME_CHAOS`: Video frame freeze and skip strength from `0.0` to `1.0`.
+- `CORRU_HEADER_PTS`: Packet and frame timestamp jitter strength from `0.0` to `1.0`.
+- `CORRU_HEADER_META`: Frame color metadata, container metadata, and keyframe flag skew strength from `0.0` to `1.0`.
 - `CORRU_AUDIO_DRIFT`: Audio sample drift strength from `0.0` to `2.0`.
 - `CORRU_AUDIO_CRUSH`: Audio sample-hold and bit-depth crush strength from `0.0` to `1.0`.
 - `CORRU_AUDIO_PACKET`: Audio packet payload nudge strength from `0.0` to `1.0`.

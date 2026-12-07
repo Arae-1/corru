@@ -8,12 +8,14 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
 import math
+import os
 from pathlib import Path
 import random
 import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 from typing import Iterable
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -171,6 +173,40 @@ def _resolve_ldd_paths(ffmpeg_path: Path) -> dict[str, Path]:
     return resolved
 
 
+def _atomic_copy(src: Path, dst: Path) -> None:
+    """Copy src to dst via a temporary file + os.replace to avoid ETXTBSY."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", dir=str(dst.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        os.close(fd)
+        shutil.copy2(src, tmp_path)
+        os.replace(tmp_path, dst)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink()
+        raise
+
+
+def _atomic_write_bytes(dst: Path, data: bytes | bytearray, mode_src: Path | None = None) -> None:
+    """Write bytes to dst via a temporary file + os.replace to avoid ETXTBSY."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", dir=str(dst.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        os.close(fd)
+        tmp_path.write_bytes(data)
+        if mode_src is not None:
+            shutil.copymode(mode_src, tmp_path)
+        elif dst.exists():
+            shutil.copymode(dst, tmp_path)
+        os.replace(tmp_path, dst)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink()
+        raise
+
+
 def cmd_copy_libs(_args: argparse.Namespace) -> int:
     """Copy ffmpeg binary and target shared libraries to baseline and patched dirs."""
     ffmpeg_bin = shutil.which("ffmpeg")
@@ -198,7 +234,7 @@ def cmd_copy_libs(_args: argparse.Namespace) -> int:
         real_src = src.resolve()
         for dst_dir in (BASELINE_DIR, PATCHED_DIR):
             dst = dst_dir / name
-            shutil.copy2(real_src, dst)
+            _atomic_copy(real_src, dst)
         size_kb = real_src.stat().st_size / 1024.0
         print(f"Copied {name:<20} <- {real_src} ({size_kb:,.1f} KiB)")
 
@@ -1025,8 +1061,7 @@ def cmd_patch(args: argparse.Namespace) -> int:
                         mutations.append(rec)
                         touched_libs.add(base_path.name)
 
-            patched_path.write_bytes(data)
-            shutil.copymode(base_path, patched_path)
+            _atomic_write_bytes(patched_path, data, mode_src=base_path)
     else:
         allowed_cats = _MODE_CATEGORIES[args.mode]
         # Always discover targets from baseline so offsets remain authoritative.
@@ -1049,8 +1084,7 @@ def cmd_patch(args: argparse.Namespace) -> int:
                     mutations.append(rec)
                     touched_libs.add(base_path.name)
 
-            patched_path.write_bytes(data)
-            shutil.copymode(base_path, patched_path)
+            _atomic_write_bytes(patched_path, data, mode_src=base_path)
 
     manifest = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -1087,7 +1121,7 @@ def apply_manifest_file(manifest_path: Path, reset: bool = True) -> list[dict[st
         PATCHED_DIR.mkdir(parents=True, exist_ok=True)
         for src in sorted(BASELINE_DIR.iterdir()):
             if src.is_file():
-                shutil.copy2(src, PATCHED_DIR / src.name)
+                _atomic_copy(src, PATCHED_DIR / src.name)
 
     by_lib: dict[str, list[dict[str, object]]] = {}
     for entry in entries:
@@ -1116,7 +1150,7 @@ def apply_manifest_file(manifest_path: Path, reset: bool = True) -> list[dict[st
             data[off : off + len(new_bytes)] = new_bytes
             applied.append(entry)
 
-        target_path.write_bytes(data)
+        _atomic_write_bytes(target_path, data)
 
     out_manifest = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -1151,7 +1185,7 @@ def cmd_reset(_args: argparse.Namespace) -> int:
     restored = 0
     for src in sorted(BASELINE_DIR.iterdir()):
         if src.is_file():
-            shutil.copy2(src, PATCHED_DIR / src.name)
+            _atomic_copy(src, PATCHED_DIR / src.name)
             restored += 1
 
     if MANIFEST_PATH.exists():
