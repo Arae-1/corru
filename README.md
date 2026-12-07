@@ -1,0 +1,116 @@
+# corru
+
+`corru` is a toolkit for controlled corruption of video and audio during FFmpeg transcoding.
+The toolkit combines two mechanisms:
+- Binary table mutations in FFmpeg and x264 shared libraries.
+- Runtime hooks in `build/libcorru.so` loaded with `LD_PRELOAD`.
+
+## Prerequisites
+
+Install these tools on your Linux system before you run `corru`:
+- `gcc` and `make`
+- `python3`
+- `ffmpeg` and `ffprobe`
+- FFmpeg development headers in `/usr/include/ffmpeg`
+
+## Setup
+
+1. Build `build/libcorru.so` with `make`:
+
+```bash
+make
+```
+
+2. Copy the baseline FFmpeg binary and shared libraries into `work/baseline/` and `work/patched/`:
+
+```bash
+python3 tools/elf_lab.py copy-libs
+```
+
+The `./corru run` command runs both setup steps automatically when `work/baseline/ffmpeg` or `build/libcorru.so` is absent.
+
+## Subcommands
+
+### `list`
+
+List all presets, descriptions, ELF settings, and hook settings:
+
+```bash
+./corru list
+```
+
+### `scan`
+
+Scan `.rodata` sections in `work/baseline/` for codec tables and math constants:
+
+```bash
+./corru scan
+```
+
+### `reset`
+
+Restore all files in `work/patched/` from `work/baseline/`:
+
+```bash
+./corru reset
+```
+
+### `run`
+
+Run FFmpeg with a preset or custom options:
+
+```bash
+./corru run --preset subtle-rot -- -i input.mp4 -c:v libx264 -c:a aac output.mp4
+```
+
+Pass `--` before all FFmpeg arguments.
+
+Available options for `run`:
+- `--preset <name>`: Load a preset from `presets/presets.json`.
+- `--seed <int>`: Set the random seed for ELF mutations and runtime hooks.
+- `--intensity <float>`: Set `CORRU_INTENSITY` between `0.0` and `4.0`.
+- `--elf-mode <mode>`: Set the ELF mutation mode (`quant-skew`, `zigzag-swap`, `rodata-nudge`, `float-drift`, `all`, or a comma-separated list).
+- `--elf-intensity <float>`: Set the ELF mutation intensity between `0.0` and `1.0`.
+- `--no-elf`: Disable ELF table mutations.
+- `--no-hooks`: Disable runtime hooks.
+- `--verbose`: Print the resolved configuration and enable `CORRU_VERBOSE`.
+- `--hook-chroma-shift <float>`: Override `CORRU_CHROMA_SHIFT`.
+- `--hook-luma-quant <float>`: Override `CORRU_LUMA_QUANT`.
+- `--hook-color-matrix <float>`: Override `CORRU_COLOR_MATRIX`.
+- `--hook-slice-jitter <float>`: Override `CORRU_SLICE_JITTER`.
+- `--hook-temporal-echo <float>`: Override `CORRU_TEMPORAL_ECHO`.
+- `--hook-audio-drift <float>`: Override `CORRU_AUDIO_DRIFT`.
+- `--hook-packet-nibble <float>`: Override `CORRU_PACKET_NIBBLE`.
+
+### `demo`
+
+Generate a 3-second test video, transcode 3 presets, verify containers with `ffprobe`, and measure PSNR and SSIM against a clean transcode:
+
+```bash
+./corru demo
+```
+
+## Presets
+
+`presets/presets.json` defines 7 presets:
+- `subtle-rot`: Combines light `quant-skew` and `float-drift` with mild `temporal_echo`, `chroma_shift`, and `luma_quant`.
+- `chroma-bleed`: Combines `libswscale.so.9` `rodata-nudge` with `color_matrix` and `chroma_shift`.
+- `quant-melt`: Combines `quant-skew` and `zigzag-swap` with `luma_quant` and `packet_nibble`.
+- `tape-ghost`: Combines `float-drift` with `temporal_echo`, `slice_jitter`, `audio_drift`, and `chroma_shift`.
+- `codec-bruise`: Applies `all` ELF table mutations at `0.20` intensity with no runtime hooks.
+- `audio-warp`: Combines `libswresample.so.6` `float-drift` with `audio_drift`.
+- `full-spectrum`: Combines `all` ELF table mutations at `0.25` intensity with all 7 runtime hooks.
+
+## Environment Variables
+
+`build/libcorru.so` reads these environment variables:
+- `CORRU_SEED`: Integer seed for the runtime PRNG.
+- `CORRU_INTENSITY`: Global multiplier from `0.0` to `4.0`.
+- `CORRU_CHROMA_SHIFT`: Chroma plane shift strength from `0.0` to `2.0`.
+- `CORRU_LUMA_QUANT`: Luma quantization bitcrush strength from `0.0` to `1.0`.
+- `CORRU_COLOR_MATRIX`: YUV color matrix warp strength from `0.0` to `2.0`.
+- `CORRU_SLICE_JITTER`: Horizontal slice jitter strength from `0.0` to `2.0`.
+- `CORRU_TEMPORAL_ECHO`: Frame echo blend strength from `0.0` to `1.0`.
+- `CORRU_AUDIO_DRIFT`: Audio sample drift strength from `0.0` to `2.0`.
+- `CORRU_PACKET_NIBBLE`: Encoded packet nibble flip strength from `0.0` to `1.0`.
+- `CORRU_VERBOSE`: Set to `1` to print hook initialization details to `stderr`.

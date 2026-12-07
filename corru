@@ -1,0 +1,453 @@
+#!/usr/bin/env python3
+"""Unified CLI runner for the corru video/audio corruption toolkit."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent
+PRESETS_PATH = REPO_ROOT / "presets" / "presets.json"
+ELF_LAB_PATH = REPO_ROOT / "tools" / "elf_lab.py"
+WORK_BASELINE = REPO_ROOT / "work" / "baseline"
+WORK_PATCHED = REPO_ROOT / "work" / "patched"
+LIBCORRU_PATH = REPO_ROOT / "build" / "libcorru.so"
+SAMPLES_DIR = REPO_ROOT / "samples"
+SYSTEM_FFMPEG = Path("/usr/bin/ffmpeg")
+SYSTEM_FFPROBE = Path("/usr/bin/ffprobe")
+
+HOOK_FIELDS: dict[str, str] = {
+    "chroma_shift": "CORRU_CHROMA_SHIFT",
+    "luma_quant": "CORRU_LUMA_QUANT",
+    "color_matrix": "CORRU_COLOR_MATRIX",
+    "slice_jitter": "CORRU_SLICE_JITTER",
+    "temporal_echo": "CORRU_TEMPORAL_ECHO",
+    "audio_drift": "CORRU_AUDIO_DRIFT",
+    "packet_nibble": "CORRU_PACKET_NIBBLE",
+}
+
+
+def load_presets() -> dict[str, dict[str, Any]]:
+    """Load preset definitions from presets/presets.json."""
+    if not PRESETS_PATH.exists():
+        raise FileNotFoundError(f"Presets file not found: {PRESETS_PATH}")
+    return json.loads(PRESETS_PATH.read_text(encoding="utf-8"))
+
+
+def run_checked(cmd: list[str], cwd: Path = REPO_ROOT, quiet: bool = False) -> subprocess.CompletedProcess[str]:
+    """Run a subprocess command and raise on non-zero exit."""
+    stdout = subprocess.DEVNULL if quiet else None
+    stderr = subprocess.DEVNULL if quiet else None
+    return subprocess.run(cmd, cwd=cwd, check=True, text=True, stdout=stdout, stderr=stderr)
+
+
+def ensure_prerequisites(verbose: bool = False) -> None:
+    """Ensure work/baseline/ and build/libcorru.so exist."""
+    if not (WORK_BASELINE / "ffmpeg").exists():
+        if verbose:
+            print("[corru] Copying baseline FFmpeg and shared libraries...", file=sys.stderr)
+        run_checked([sys.executable, str(ELF_LAB_PATH), "copy-libs"], quiet=not verbose)
+
+    if not LIBCORRU_PATH.exists():
+        if verbose:
+            print("[corru] Building build/libcorru.so...", file=sys.stderr)
+        run_checked(["make"], quiet=not verbose)
+
+
+def normalize_elf_modes(raw: Any) -> list[str]:
+    """Normalize elf_mode from string, comma-separated string, or list into a list of modes."""
+    if not raw:
+        return []
+    if isinstance(raw, str):
+        return [m.strip() for m in raw.split(",") if m.strip()]
+    if isinstance(raw, list):
+        return [str(m).strip() for m in raw if str(m).strip()]
+    return []
+
+
+def apply_elf_configuration(
+    modes: list[str],
+    intensity: float,
+    seed: int,
+    libs: list[str],
+    verbose: bool = False,
+) -> None:
+    """Reset work/patched/ and apply ELF table mutations if modes are non-empty."""
+    run_checked([sys.executable, str(ELF_LAB_PATH), "reset"], quiet=not verbose)
+    if not modes or intensity <= 0.0:
+        return
+
+    for idx, mode in enumerate(modes):
+        cmd = [
+            sys.executable,
+            str(ELF_LAB_PATH),
+            "patch",
+            "--mode",
+            mode,
+            "--intensity",
+            str(intensity),
+            "--seed",
+            str(seed + idx),
+        ]
+        if idx > 0:
+            cmd.append("--stack")
+        for lib in libs:
+            cmd.extend(["--lib", lib])
+        run_checked(cmd, quiet=not verbose)
+
+
+def build_runtime_env(
+    use_hooks: bool,
+    hooks_env: dict[str, str],
+    verbose: bool = False,
+) -> dict[str, str]:
+    """Build subprocess environment with LD_LIBRARY_PATH, LD_PRELOAD, and CORRU_* vars."""
+    env = os.environ.copy()
+    existing_ld_path = env.get("LD_LIBRARY_PATH", "")
+    env["LD_LIBRARY_PATH"] = (
+        f"{WORK_PATCHED}:{existing_ld_path}" if existing_ld_path else str(WORK_PATCHED)
+    )
+
+    if use_hooks:
+        existing_preload = env.get("LD_PRELOAD", "")
+        env["LD_PRELOAD"] = (
+            f"{LIBCORRU_PATH}:{existing_preload}" if existing_preload else str(LIBCORRU_PATH)
+        )
+        env.update(hooks_env)
+        if verbose:
+            env["CORRU_VERBOSE"] = "1"
+    else:
+        env.pop("LD_PRELOAD", None)
+
+    return env
+
+
+def execute_corru_run(
+    ffmpeg_args: list[str],
+    preset_name: str | None = None,
+    seed: int = 42,
+    intensity: float | None = None,
+    elf_mode: str | None = None,
+    elf_intensity: float | None = None,
+    no_elf: bool = False,
+    no_hooks: bool = False,
+    verbose: bool = False,
+    hook_overrides: dict[str, float | None] | None = None,
+) -> int:
+    """Resolve configuration, prepare binaries/libs, and run ffmpeg."""
+    presets = load_presets()
+    preset: dict[str, Any] = {}
+    if preset_name:
+        if preset_name not in presets:
+            print(f"Error: unknown preset '{preset_name}'. Run './corru list' to see presets.", file=sys.stderr)
+            return 1
+        preset = presets[preset_name]
+
+    ensure_prerequisites(verbose=verbose)
+
+    modes = [] if no_elf else normalize_elf_modes(elf_mode if elf_mode is not None else preset.get("elf_mode"))
+    resolved_elf_intensity = (
+        elf_intensity if elf_intensity is not None else float(preset.get("elf_intensity", 0.25))
+    )
+    resolved_libs = list(preset.get("elf_libs", []))
+
+    apply_elf_configuration(
+        modes=modes,
+        intensity=resolved_elf_intensity,
+        seed=seed,
+        libs=resolved_libs,
+        verbose=verbose,
+    )
+
+    preset_use_hooks = bool(preset.get("use_hooks", True)) if preset else True
+    has_explicit_hook = bool(hook_overrides and any(v is not None for v in hook_overrides.values())) or (
+        intensity is not None
+    )
+    use_hooks = (not no_hooks) and (preset_use_hooks or has_explicit_hook)
+
+    hooks_env: dict[str, str] = {"CORRU_SEED": str(seed)}
+    preset_hooks = preset.get("hooks", {})
+    for env_key, val in preset_hooks.items():
+        hooks_env[env_key] = str(val)
+
+    if intensity is not None:
+        hooks_env["CORRU_INTENSITY"] = str(intensity)
+
+    if hook_overrides:
+        for field_name, val in hook_overrides.items():
+            if val is not None:
+                hooks_env[HOOK_FIELDS[field_name]] = str(val)
+
+    env = build_runtime_env(use_hooks=use_hooks, hooks_env=hooks_env, verbose=verbose)
+    ffmpeg_bin = WORK_PATCHED / "ffmpeg"
+    if not ffmpeg_bin.exists():
+        ffmpeg_bin = SYSTEM_FFMPEG
+
+    cmd = [str(ffmpeg_bin), *ffmpeg_args]
+    if verbose:
+        print(f"[corru] ELF modes={modes or ['none']} intensity={resolved_elf_intensity} seed={seed}", file=sys.stderr)
+        print(f"[corru] Hooks enabled={use_hooks} env={hooks_env if use_hooks else {}}", file=sys.stderr)
+        print(f"[corru] Exec: {' '.join(cmd)}", file=sys.stderr)
+
+    proc = subprocess.run(cmd, env=env)
+    return proc.returncode
+
+
+def cmd_list(_args: argparse.Namespace) -> int:
+    """List all presets with descriptions and ELF/hook settings."""
+    presets = load_presets()
+    for name, cfg in presets.items():
+        modes = normalize_elf_modes(cfg.get("elf_mode"))
+        mode_str = ",".join(modes) if modes else "none"
+        elf_i = cfg.get("elf_intensity", 0.0)
+        libs = cfg.get("elf_libs", [])
+        libs_str = ",".join(libs) if libs else "all"
+        hooks = {
+            k.removeprefix("CORRU_").lower(): v
+            for k, v in cfg.get("hooks", {}).items()
+            if float(v) > 0.0 or k == "CORRU_INTENSITY"
+        }
+        hooks_str = ", ".join(f"{k}={v}" for k, v in hooks.items()) if cfg.get("use_hooks", True) and hooks else "disabled"
+        print(f"{name}")
+        print(f"  desc : {cfg.get('description', '')}")
+        print(f"  elf  : mode={mode_str} intensity={elf_i} libs={libs_str}")
+        print(f"  hooks: {hooks_str}")
+    return 0
+
+
+def cmd_scan(args: argparse.Namespace) -> int:
+    """Run tools/elf_lab.py scan."""
+    cmd = [sys.executable, str(ELF_LAB_PATH), "scan", *args.extra]
+    return subprocess.run(cmd, cwd=REPO_ROOT).returncode
+
+
+def cmd_reset(_args: argparse.Namespace) -> int:
+    """Run tools/elf_lab.py reset."""
+    cmd = [sys.executable, str(ELF_LAB_PATH), "reset"]
+    return subprocess.run(cmd, cwd=REPO_ROOT).returncode
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    """Run ffmpeg with a preset or custom ELF/hook flags."""
+    ffmpeg_args = list(args.ffmpeg_args)
+    if ffmpeg_args and ffmpeg_args[0] == "--":
+        ffmpeg_args = ffmpeg_args[1:]
+    if not ffmpeg_args:
+        print("Error: missing ffmpeg arguments after '--'.", file=sys.stderr)
+        return 1
+
+    hook_overrides = {field: getattr(args, f"hook_{field}") for field in HOOK_FIELDS}
+    return execute_corru_run(
+        ffmpeg_args=ffmpeg_args,
+        preset_name=args.preset,
+        seed=args.seed,
+        intensity=args.intensity,
+        elf_mode=args.elf_mode,
+        elf_intensity=args.elf_intensity,
+        no_elf=args.no_elf,
+        no_hooks=args.no_hooks,
+        verbose=args.verbose,
+        hook_overrides=hook_overrides,
+    )
+
+
+def probe_media(path: Path) -> dict[str, Any]:
+    """Run ffprobe on a media file and return parsed JSON."""
+    cmd = [
+        str(SYSTEM_FFPROBE),
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration,size:stream=index,codec_type,codec_name,width,height,sample_rate",
+        "-of",
+        "json",
+        str(path),
+    ]
+    res = subprocess.run(cmd, check=True, capture_output=True, text=True)
+    return json.loads(res.stdout)
+
+
+def measure_psnr_ssim(distorted: Path, reference: Path) -> tuple[float, float]:
+    """Measure average PSNR (dB) and SSIM (All) using system ffmpeg."""
+    cmd = [
+        str(SYSTEM_FFMPEG),
+        "-hide_banner",
+        "-i",
+        str(distorted),
+        "-i",
+        str(reference),
+        "-lavfi",
+        "[0:v][1:v]psnr;[0:v][1:v]ssim",
+        "-f",
+        "null",
+        "-",
+    ]
+    res = subprocess.run(cmd, check=True, capture_output=True, text=True)
+    stderr = res.stderr
+
+    psnr_match = re.search(r"PSNR\s+y:[0-9.]+\s+u:[0-9.]+\s+v:[0-9.]+\s+average:([0-9.]+|inf)", stderr)
+    ssim_match = re.search(r"SSIM\s+Y:[0-9.]+\s+\([^)]+\)\s+U:[0-9.]+\s+\([^)]+\)\s+V:[0-9.]+\s+\([^)]+\)\s+All:([0-9.]+)", stderr)
+
+    psnr_val = float(psnr_match.group(1)) if psnr_match else float("nan")
+    ssim_val = float(ssim_match.group(1)) if ssim_match else float("nan")
+    return psnr_val, ssim_val
+
+
+def cmd_demo(args: argparse.Namespace) -> int:
+    """Generate synthetic source, transcode with 3 presets, probe, and measure PSNR/SSIM."""
+    SAMPLES_DIR.mkdir(parents=True, exist_ok=True)
+    source_path = SAMPLES_DIR / "source.mp4"
+    clean_path = SAMPLES_DIR / "clean.mp4"
+
+    print("[demo] Generating 3-second synthetic test video (samples/source.mp4)...")
+    run_checked(
+        [
+            str(SYSTEM_FFMPEG),
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=640x360:rate=30:duration=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=3",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            str(source_path),
+        ]
+    )
+
+    encode_flags = [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+        str(source_path),
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-b:v",
+        "1200k",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+    ]
+
+    print("[demo] Creating clean reference transcode (samples/clean.mp4)...")
+    run_checked([str(SYSTEM_FFMPEG), *encode_flags, str(clean_path)])
+
+    demo_presets = ["subtle-rot", "chroma-bleed", "codec-bruise"]
+    results: list[dict[str, Any]] = []
+
+    for preset_name in demo_presets:
+        out_path = SAMPLES_DIR / f"out_{preset_name}.mp4"
+        print(f"[demo] Transcoding preset '{preset_name}' -> {out_path.relative_to(REPO_ROOT)}...")
+        rc = execute_corru_run(
+            ffmpeg_args=[*encode_flags, str(out_path)],
+            preset_name=preset_name,
+            seed=args.seed,
+            verbose=args.verbose,
+        )
+        if rc != 0:
+            print(f"Error: ffmpeg failed for preset '{preset_name}' (exit {rc}).", file=sys.stderr)
+            return rc
+
+        probe = probe_media(out_path)
+        psnr_db, ssim_all = measure_psnr_ssim(out_path, clean_path)
+        streams = probe.get("streams", [])
+        fmt = probe.get("format", {})
+        v_stream = next((s for s in streams if s.get("codec_type") == "video"), {})
+        a_stream = next((s for s in streams if s.get("codec_type") == "audio"), {})
+
+        results.append(
+            {
+                "preset": preset_name,
+                "file": str(out_path.relative_to(REPO_ROOT)),
+                "duration": fmt.get("duration", "?"),
+                "size": fmt.get("size", "?"),
+                "video": f"{v_stream.get('codec_name', '?')} {v_stream.get('width', '?')}x{v_stream.get('height', '?')}",
+                "audio": f"{a_stream.get('codec_name', '?')} {a_stream.get('sample_rate', '?')}Hz",
+                "psnr": psnr_db,
+                "ssim": ssim_all,
+            }
+        )
+
+    print("\n=== Demo Verification Summary (vs samples/clean.mp4) ===")
+    header = f"{'Preset':<15} {'Duration':>8} {'Bytes':>9} {'Video':<16} {'Audio':<14} {'PSNR(dB)':>9} {'SSIM':>8}"
+    print(header)
+    print("-" * len(header))
+    for r in results:
+        print(
+            f"{r['preset']:<15} {float(r['duration']):>8.3f} {int(r['size']):>9d} "
+            f"{r['video']:<16} {r['audio']:<14} {r['psnr']:>9.2f} {r['ssim']:>8.5f}"
+        )
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the CLI argument parser."""
+    parser = argparse.ArgumentParser(
+        prog="corru",
+        description="Unified CLI runner for corru ELF table mutations and FFmpeg runtime hooks.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_list = sub.add_parser("list", help="List all presets and their ELF/hook settings")
+    p_list.set_defaults(func=cmd_list)
+
+    p_scan = sub.add_parser("scan", help="Run elf_lab.py scan on baseline libraries")
+    p_scan.add_argument("extra", nargs=argparse.REMAINDER, help="Extra arguments passed to elf_lab.py scan")
+    p_scan.set_defaults(func=cmd_scan)
+
+    p_reset = sub.add_parser("reset", help="Restore work/patched/ from work/baseline/")
+    p_reset.set_defaults(func=cmd_reset)
+
+    p_run = sub.add_parser("run", help="Run ffmpeg with a preset or custom corruption flags")
+    p_run.add_argument("--preset", help="Preset name from presets/presets.json")
+    p_run.add_argument("--seed", type=int, default=42, help="PRNG seed (default: 42)")
+    p_run.add_argument("--intensity", type=float, help="Global runtime hook intensity (CORRU_INTENSITY)")
+    p_run.add_argument("--elf-mode", help="ELF mutation mode or comma-separated modes")
+    p_run.add_argument("--elf-intensity", type=float, help="ELF mutation intensity (0.0-1.0)")
+    p_run.add_argument("--no-elf", action="store_true", help="Disable ELF table mutations")
+    p_run.add_argument("--no-hooks", action="store_true", help="Disable LD_PRELOAD runtime hooks")
+    p_run.add_argument("--verbose", action="store_true", help="Enable verbose logging")
+    for field in HOOK_FIELDS:
+        flag = f"--hook-{field.replace('_', '-')}"
+        p_run.add_argument(flag, type=float, dest=f"hook_{field}", help=f"Override {HOOK_FIELDS[field]}")
+    p_run.add_argument("ffmpeg_args", nargs=argparse.REMAINDER, help="FFmpeg arguments after '--'")
+    p_run.set_defaults(func=cmd_run)
+
+    p_demo = sub.add_parser("demo", help="Generate synthetic sample, transcode 3 presets, and measure PSNR/SSIM")
+    p_demo.add_argument("--seed", type=int, default=42, help="PRNG seed (default: 42)")
+    p_demo.add_argument("--verbose", action="store_true", help="Enable verbose logging")
+    p_demo.set_defaults(func=cmd_demo)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

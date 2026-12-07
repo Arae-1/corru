@@ -1,0 +1,112 @@
+{
+  "subtle-rot": {
+    "description": "Light quantization skew, float drift, and mild temporal echo with chroma shift.",
+    "elf_mode": ["quant-skew", "float-drift"],
+    "elf_intensity": 0.15,
+    "elf_libs": ["libavcodec.so.62", "libx264.so.165"],
+    "use_hooks": true,
+    "hooks": {
+      "CORRU_INTENSITY": 0.85,
+      "CORRU_CHROMA_SHIFT": 0.22,
+      "CORRU_LUMA_QUANT": 0.08,
+      "CORRU_COLOR_MATRIX": 0.0,
+      "CORRU_SLICE_JITTER": 0.0,
+      "CORRU_TEMPORAL_ECHO": 0.18,
+      "CORRU_AUDIO_DRIFT": 0.0,
+      "CORRU_PACKET_NIBBLE": 0.0
+    }
+  },
+  "chroma-bleed": {
+    "description": "Color matrix warp and chroma plane drift paired with swscale rodata coefficient nudges.",
+    "elf_mode": "rodata-nudge",
+    "elf_intensity": 0.25,
+    "elf_libs": ["libswscale.so.9"],
+    "use_hooks": true,
+    "hooks": {
+      "CORRU_INTENSITY": 1.0,
+      "CORRU_CHROMA_SHIFT": 0.55,
+      "CORRU_LUMA_QUANT": 0.0,
+      "CORRU_COLOR_MATRIX": 0.45,
+      "CORRU_SLICE_JITTER": 0.0,
+      "CORRU_TEMPORAL_ECHO": 0.0,
+      "CORRU_AUDIO_DRIFT": 0.0,
+      "CORRU_PACKET_NIBBLE": 0.0
+    }
+  },
+  "quant-melt": {
+    "description": "Quantization table skew, zigzag scan swaps, luma bitcrush, and packet nibble flips.",
+    "elf_mode": ["quant-skew", "zigzag-swap"],
+    "elf_intensity": 0.30,
+    "elf_libs": ["libavcodec.so.62", "libx264.so.165"],
+    "use_hooks": true,
+    "hooks": {
+      "CORRU_INTENSITY": 1.0,
+      "CORRU_CHROMA_SHIFT": 0.0,
+      "CORRU_LUMA_QUANT": 0.35,
+      "CORRU_COLOR_MATRIX": 0.0,
+      "CORRU_SLICE_JITTER": 0.0,
+      "CORRU_TEMPORAL_ECHO": 0.0,
+      "CORRU_AUDIO_DRIFT": 0.0,
+      "CORRU_PACKET_NIBBLE": 0.20
+    }
+  },
+  "tape-ghost": {
+    "description": "Analog tape-style temporal echo, horizontal slice jitter, and audio sample drift.",
+    "elf_mode": "float-drift",
+    "elf_intensity": 0.15,
+    "elf_libs": ["libavcodec.so.62", "libswresample.so.6"],
+    "use_hooks": true,
+    "hooks": {
+      "CORRU_INTENSITY": 1.0,
+      "CORRU_CHROMA_SHIFT": 0.20,
+      "CORRU_LUMA_QUANT": 0.0,
+      "CORRU_COLOR_MATRIX": 0.0,
+      "CORRU_SLICE_JITTER": 0.35,
+      "CORRU_TEMPORAL_ECHO": 0.45,
+      "CORRU_AUDIO_DRIFT": 0.25,
+      "CORRU_PACKET_NIBBLE": 0.0
+    }
+  },
+  "codec-bruise": {
+    "description": "Pure ELF binary-table math corruption across all target libraries with no runtime hooks.",
+    "elf_mode": "all",
+    "elf_intensity": 0.20,
+    "elf_libs": [],
+    "use_hooks": false,
+    "hooks": {}
+  },
+  "audio-warp": {
+    "description": "Audio resampling float constant drift paired with runtime audio sample drift.",
+    "elf_mode": "float-drift",
+    "elf_intensity": 0.25,
+    "elf_libs": ["libswresample.so.6"],
+    "use_hooks": true,
+    "hooks": {
+      "CORRU_INTENSITY": 1.0,
+      "CORRU_CHROMA_SHIFT": 0.0,
+      "CORRU_LUMA_QUANT": 0.0,
+      "CORRU_COLOR_MATRIX": 0.0,
+      "CORRU_SLICE_JITTER": 0.0,
+      "CORRU_TEMPORAL_ECHO": 0.0,
+      "CORRU_AUDIO_DRIFT": 0.65,
+      "CORRU_PACKET_NIBBLE": 0.0
+    }
+  },
+  "full-spectrum": {
+    "description": "Balanced experimental preset combining all ELF table mutations and all runtime hooks.",
+    "elf_mode": "all",
+    "elf_intensity": 0.25,
+    "elf_libs": [],
+    "use_hooks": true,
+    "hooks": {
+      "CORRU_INTENSITY": 1.0,
+      "CORRU_CHROMA_SHIFT": 0.35,
+      "CORRU_LUMA_QUANT": 0.25,
+      "CORRU_COLOR_MATRIX": 0.30,
+      "CORRU_SLICE_JITTER": 0.25,
+      "CORRU_TEMPORAL_ECHO": 0.30,
+      "CORRU_AUDIO_DRIFT": 0.30,
+      "CORRU_PACKET_NIBBLE": 0.15
+    }
+  }
+}
