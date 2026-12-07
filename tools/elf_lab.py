@@ -26,21 +26,21 @@ CACHE_DIR = WORK_DIR / "cache"
 MANIFEST_PATH = PATCHED_DIR / "manifest.json"
 
 DEFAULT_TEXT_LIBS = (
-    "libswscale.so.9",
-    "libswresample.so.6",
-    "libavcodec.so.62",
-    "libx264.so.165",
-    "libavfilter.so.11",
+    "libswscale",
+    "libswresample",
+    "libavcodec",
+    "libx264",
+    "libavfilter",
 )
 
-TARGET_LIBS = (
-    "libavcodec.so.62",
-    "libavfilter.so.11",
-    "libavformat.so.62",
-    "libswscale.so.9",
-    "libswresample.so.6",
-    "libavutil.so.60",
-    "libx264.so.165",
+TARGET_LIB_PREFIXES = (
+    "libavcodec.so",
+    "libavfilter.so",
+    "libavformat.so",
+    "libswscale.so",
+    "libswresample.so",
+    "libavutil.so",
+    "libx264.so",
 )
 
 TARGET_SECTIONS = (".rodata", ".data", ".data.rel.ro", ".text")
@@ -207,6 +207,46 @@ def _atomic_write_bytes(dst: Path, data: bytes | bytearray, mode_src: Path | Non
         raise
 
 
+def discover_baseline_libs(base_dir: Path = BASELINE_DIR) -> list[str]:
+    """Return sorted shared library filenames present in base_dir."""
+    if not base_dir.exists():
+        return []
+    return sorted(p.name for p in base_dir.glob("*.so*") if p.is_file())
+
+
+def _resolve_lib_names(
+    requested_libs: Iterable[str],
+    available_libs: Iterable[str],
+) -> list[str]:
+    """Resolve requested library names against available .so filenames.
+
+    Exact matches are kept as-is. Otherwise, names are matched by base prefix
+    (``name.split('.so', 1)[0]``) so e.g. ``libavcodec.so.62`` or ``libavcodec``
+    resolves to ``libavcodec.so.61`` on another distro.
+    """
+    avail_list = list(available_libs)
+    avail_set = set(avail_list)
+    resolved: list[str] = []
+    seen: set[str] = set()
+
+    for req in requested_libs:
+        req_clean = req.strip()
+        if not req_clean:
+            continue
+        if req_clean in avail_set:
+            matches = [req_clean]
+        else:
+            req_prefix = req_clean.split(".so", 1)[0]
+            matches = [a for a in avail_list if a.split(".so", 1)[0] == req_prefix]
+            if not matches:
+                matches = [req_clean]
+        for match in matches:
+            if match not in seen:
+                seen.add(match)
+                resolved.append(match)
+    return resolved
+
+
 def cmd_copy_libs(_args: argparse.Namespace) -> int:
     """Copy ffmpeg binary and target shared libraries to baseline and patched dirs."""
     ffmpeg_bin = shutil.which("ffmpeg")
@@ -219,16 +259,19 @@ def cmd_copy_libs(_args: argparse.Namespace) -> int:
     PATCHED_DIR.mkdir(parents=True, exist_ok=True)
 
     ldd_map = _resolve_ldd_paths(ffmpeg_path)
-    sources: list[tuple[str, Path]] = [("ffmpeg", ffmpeg_path)]
+    matched_libs = sorted(
+        (lib_name, path)
+        for lib_name, path in ldd_map.items()
+        if lib_name.startswith(TARGET_LIB_PREFIXES) and path.exists()
+    )
+    if not matched_libs:
+        print(
+            f"Error: no target FFmpeg/x264 shared libraries found via ldd {ffmpeg_path}",
+            file=sys.stderr,
+        )
+        return 1
 
-    for lib in TARGET_LIBS:
-        candidate = Path("/lib64") / lib
-        if not candidate.exists() and lib in ldd_map:
-            candidate = ldd_map[lib]
-        if not candidate.exists():
-            print(f"Error: required library {lib} not found in /lib64 or ldd", file=sys.stderr)
-            return 1
-        sources.append((lib, candidate))
+    sources: list[tuple[str, Path]] = [("ffmpeg", ffmpeg_path), *matched_libs]
 
     for name, src in sources:
         real_src = src.resolve()
@@ -505,10 +548,12 @@ def scan_library(path: Path) -> list[ScanTarget]:
 
 def scan_directory(base_dir: Path, libs: list[str] | None = None) -> list[ScanTarget]:
     """Scan all .so files (or selected libs) in base_dir."""
+    available = discover_baseline_libs(base_dir)
     if libs:
-        paths = [base_dir / name for name in libs]
+        resolved = _resolve_lib_names(libs, available)
+        paths = [base_dir / name for name in resolved]
     else:
-        paths = sorted(base_dir.glob("*.so*"))
+        paths = [base_dir / name for name in available]
 
     all_targets: list[ScanTarget] = []
     for p in paths:
@@ -784,7 +829,9 @@ def index_text_library(lib_path: Path, force: bool = False) -> Path:
 
 def load_text_candidates(lib_name: str, force: bool = False) -> list[list[object]]:
     """Load cached .text mutation candidates for lib_name, indexing if needed."""
-    lib_path = BASELINE_DIR / lib_name
+    resolved_names = _resolve_lib_names([lib_name], discover_baseline_libs(BASELINE_DIR))
+    resolved_name = resolved_names[0] if resolved_names else lib_name
+    lib_path = BASELINE_DIR / resolved_name
     if not lib_path.exists():
         raise FileNotFoundError(f"Baseline library not found: {lib_path}")
     cache_path = index_text_library(lib_path, force=force)
@@ -798,7 +845,9 @@ def cmd_index_text(args: argparse.Namespace) -> int:
         print(f"Error: baseline directory missing: {BASELINE_DIR}", file=sys.stderr)
         return 1
 
-    libs = args.lib if args.lib else list(DEFAULT_TEXT_LIBS)
+    available = discover_baseline_libs(BASELINE_DIR)
+    requested = args.lib if args.lib else list(DEFAULT_TEXT_LIBS)
+    libs = _resolve_lib_names(requested, available)
     for lib_name in libs:
         lib_path = BASELINE_DIR / lib_name
         if not lib_path.exists():
@@ -1030,10 +1079,12 @@ def cmd_patch(args: argparse.Namespace) -> int:
     PATCHED_DIR.mkdir(parents=True, exist_ok=True)
     rng = random.Random(args.seed)
 
-    baseline_sos = sorted(BASELINE_DIR.glob("*.so*"))
+    available = discover_baseline_libs(BASELINE_DIR)
     if args.lib:
-        selected = set(args.lib)
-        baseline_sos = [p for p in baseline_sos if p.name in selected]
+        selected = set(_resolve_lib_names(args.lib, available))
+        baseline_sos = [BASELINE_DIR / name for name in available if name in selected]
+    else:
+        baseline_sos = [BASELINE_DIR / name for name in available]
 
     mutations: list[dict[str, object]] = []
     touched_libs: set[str] = set()

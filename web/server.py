@@ -51,6 +51,20 @@ TARGET_LIBS = [
     "libx264.so.165",
 ]
 
+
+def _resolve_target_libs(requested: list[str] | None = None) -> list[str]:
+    """Resolve library names against work/baseline/*.so* on the host machine."""
+    tools_dir = str(REPO_ROOT / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import elf_lab  # type: ignore[import-not-found]
+
+    available = elf_lab.discover_baseline_libs()
+    target = requested if requested is not None else TARGET_LIBS
+    if not available:
+        return list(target)
+    return elf_lab._resolve_lib_names(target, available)
+
 HOOK_FIELDS = [
     "chroma_shift",
     "luma_quant",
@@ -383,7 +397,7 @@ class CorruHandler(BaseHTTPRequestHandler):
                     "inputs": _list_inputs(),
                     "manifests": _list_manifests(),
                     "elf_modes": ELF_MODES,
-                    "libs": TARGET_LIBS,
+                    "libs": _resolve_target_libs(),
                     "hooks": HOOK_FIELDS,
                 },
             )
@@ -608,7 +622,7 @@ class CorruHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid JSON: {exc}"})
             return
 
-        libs = body.get("libs") or TARGET_LIBS
+        libs = _resolve_target_libs(body.get("libs") or None)
         trials = int(body.get("trials", 16))
         keep = int(body.get("keep", 4))
         max_psnr = float(body.get("max_psnr", 42.0))

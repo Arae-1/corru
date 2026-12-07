@@ -33,6 +33,24 @@ DEFAULT_MUTATE_LIBS = (
     "libx264.so.165",
 )
 
+
+def _import_elf_lab() -> Any:
+    """Import tools/elf_lab.py lazily."""
+    tools_dir = str(REPO_ROOT / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import elf_lab  # type: ignore[import-not-found]
+    return elf_lab
+
+
+def _resolve_default_mutate_libs() -> list[str]:
+    """Resolve DEFAULT_MUTATE_LIBS against work/baseline/*.so* if available."""
+    elf_lab = _import_elf_lab()
+    available = elf_lab.discover_baseline_libs(WORK_BASELINE)
+    if not available:
+        return list(DEFAULT_MUTATE_LIBS)
+    return elf_lab._resolve_lib_names(DEFAULT_MUTATE_LIBS, available)
+
 HOOK_FIELDS: dict[str, str] = {
     "chroma_shift": "CORRU_CHROMA_SHIFT",
     "luma_quant": "CORRU_LUMA_QUANT",
@@ -595,8 +613,8 @@ def cmd_mutate(args: argparse.Namespace) -> int:
     probe_path, probe_clean_path = _ensure_probe_samples(verbose=args.verbose)
     trial_path = SAMPLES_DIR / "probe_trial.mp4"
 
-    libs = [lib.strip() for lib in args.libs.split(",") if lib.strip()]
-    if not libs:
+    raw_libs = [lib.strip() for lib in args.libs.split(",") if lib.strip()]
+    if not raw_libs:
         print("Error: --libs must specify at least one library.", file=sys.stderr)
         return 1
 
@@ -607,8 +625,9 @@ def cmd_mutate(args: argparse.Namespace) -> int:
     else:
         allowed_modes = ["text-nudge", "raw-rodata"]
 
-    sys.path.insert(0, str(REPO_ROOT / "tools"))
-    import elf_lab  # type: ignore[import-not-found]
+    elf_lab = _import_elf_lab()
+    available_libs = elf_lab.discover_baseline_libs(WORK_BASELINE)
+    libs = elf_lab._resolve_lib_names(raw_libs, available_libs) if available_libs else raw_libs
 
     # Reset work/patched/ from baseline before starting
     run_checked([sys.executable, str(ELF_LAB_PATH), "reset"], quiet=not args.verbose)
@@ -829,11 +848,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("ffmpeg_args", nargs=argparse.REMAINDER, help="FFmpeg arguments after '--'")
     p_run.set_defaults(func=cmd_run)
 
+    default_mutate_libs = _resolve_default_mutate_libs()
     p_mutate = sub.add_parser("mutate", help="Discover surviving .text/.rodata binary mutations via fuzzing")
     p_mutate.add_argument(
         "--libs",
-        default=",".join(DEFAULT_MUTATE_LIBS),
-        help=f"Comma-separated libraries (default: {','.join(DEFAULT_MUTATE_LIBS)})",
+        default=",".join(default_mutate_libs),
+        help=f"Comma-separated libraries (default: {','.join(default_mutate_libs)})",
     )
     p_mutate.add_argument("--trials", type=int, default=16, help="Maximum mutation trials (default: 16)")
     p_mutate.add_argument("--keep", type=int, default=4, help="Stop after keeping K mutations (default: 4)")
