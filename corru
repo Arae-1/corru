@@ -42,6 +42,11 @@ HOOK_FIELDS: dict[str, str] = {
     "audio_drift": "CORRU_AUDIO_DRIFT",
     "audio_crush": "CORRU_AUDIO_CRUSH",
     "audio_packet": "CORRU_AUDIO_PACKET",
+    "audio_stutter": "CORRU_AUDIO_STUTTER",
+    "audio_feedback": "CORRU_AUDIO_FEEDBACK",
+    "audio_fold": "CORRU_AUDIO_FOLD",
+    "audio_stereo": "CORRU_AUDIO_STEREO",
+    "audio_pitch": "CORRU_AUDIO_PITCH",
     "packet_nibble": "CORRU_PACKET_NIBBLE",
 }
 

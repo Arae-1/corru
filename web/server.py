@@ -60,6 +60,11 @@ HOOK_FIELDS = [
     "audio_drift",
     "audio_crush",
     "audio_packet",
+    "audio_stutter",
+    "audio_feedback",
+    "audio_fold",
+    "audio_stereo",
+    "audio_pitch",
     "packet_nibble",
 ]
 

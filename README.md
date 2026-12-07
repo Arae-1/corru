@@ -83,6 +83,11 @@ Available options for `run`:
 - `--hook-audio-drift <float>`: Override `CORRU_AUDIO_DRIFT`.
 - `--hook-audio-crush <float>`: Override `CORRU_AUDIO_CRUSH`.
 - `--hook-audio-packet <float>`: Override `CORRU_AUDIO_PACKET`.
+- `--hook-audio-stutter <float>`: Override `CORRU_AUDIO_STUTTER`.
+- `--hook-audio-feedback <float>`: Override `CORRU_AUDIO_FEEDBACK`.
+- `--hook-audio-fold <float>`: Override `CORRU_AUDIO_FOLD`.
+- `--hook-audio-stereo <float>`: Override `CORRU_AUDIO_STEREO`.
+- `--hook-audio-pitch <float>`: Override `CORRU_AUDIO_PITCH`.
 - `--hook-packet-nibble <float>`: Override `CORRU_PACKET_NIBBLE`.
 
 ### `mutate`
@@ -146,14 +151,15 @@ Open `http://127.0.0.1:8765` in a browser to use the interface.
 
 ## Presets
 
-`presets/presets.json` defines 7 presets:
+`presets/presets.json` defines 8 presets:
 - `subtle-rot`: Combines light `quant-skew` and `float-drift` with mild `temporal_echo`, `chroma_shift`, `luma_quant`, `audio_drift`, and `audio_crush`.
 - `chroma-bleed`: Combines `libswscale.so.9` `rodata-nudge` with `color_matrix`, `chroma_shift`, and light `audio_drift`.
 - `quant-melt`: Combines `quant-skew` and `zigzag-swap` with `luma_quant`, `audio_crush`, `audio_packet`, and `packet_nibble`.
-- `tape-ghost`: Combines `float-drift` with `temporal_echo`, `slice_jitter`, `audio_drift`, `audio_crush`, and `chroma_shift`.
+- `tape-ghost`: Combines `float-drift` with `temporal_echo`, `slice_jitter`, `chroma_shift`, and audio hooks.
 - `codec-bruise`: Applies `all` ELF table mutations at `0.20` intensity with no runtime hooks.
-- `audio-warp`: Combines `libswresample.so.6` `float-drift` with `audio_drift`, `audio_crush`, and `audio_packet`.
-- `full-spectrum`: Combines `all` ELF table mutations at `0.25` intensity with all 9 runtime hooks.
+- `audio-warp`: Combines `libswresample.so.6` `float-drift` with all 8 audio runtime hooks.
+- `full-spectrum`: Combines `all` ELF table mutations at `0.25` intensity with all 14 runtime hooks.
+- `tape-chew`: Combines `libswresample.so.6` `float-drift` with heavy `audio_pitch`, `audio_stutter`, `audio_feedback`, `audio_fold`, `audio_stereo`, and light `temporal_echo` and `slice_jitter`.
 
 ## Environment Variables
 
@@ -168,5 +174,10 @@ Open `http://127.0.0.1:8765` in a browser to use the interface.
 - `CORRU_AUDIO_DRIFT`: Audio sample drift strength from `0.0` to `2.0`.
 - `CORRU_AUDIO_CRUSH`: Audio sample-hold and bit-depth crush strength from `0.0` to `1.0`.
 - `CORRU_AUDIO_PACKET`: Audio packet payload nudge strength from `0.0` to `1.0`.
+- `CORRU_AUDIO_STUTTER`: Audio micro-buffer stutter, skip, and reverse-grain strength from `0.0` to `1.0`.
+- `CORRU_AUDIO_FEEDBACK`: Audio comb-filter feedback delay strength from `0.0` to `1.0`.
+- `CORRU_AUDIO_FOLD`: Audio wavefolder, asymmetric overdrive, and bit-XOR strength from `0.0` to `1.0`.
+- `CORRU_AUDIO_STEREO`: Audio stereo phase wobble, cross-bleed, and delay skew strength from `0.0` to `1.0`.
+- `CORRU_AUDIO_PITCH`: Audio varispeed pitch wobble strength from `0.0` to `1.0`.
 - `CORRU_PACKET_NIBBLE`: Encoded packet nibble flip strength from `0.0` to `1.0`.
 - `CORRU_VERBOSE`: Set to `1` to print hook initialization details to `stderr`.

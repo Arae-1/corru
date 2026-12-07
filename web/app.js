@@ -8,6 +8,11 @@
     { key: "audio_drift", env: "CORRU_AUDIO_DRIFT", max: 1.0 },
     { key: "audio_crush", env: "CORRU_AUDIO_CRUSH", max: 1.0 },
     { key: "audio_packet", env: "CORRU_AUDIO_PACKET", max: 1.0 },
+    { key: "audio_stutter", env: "CORRU_AUDIO_STUTTER", max: 1.0 },
+    { key: "audio_feedback", env: "CORRU_AUDIO_FEEDBACK", max: 1.0 },
+    { key: "audio_fold", env: "CORRU_AUDIO_FOLD", max: 1.0 },
+    { key: "audio_stereo", env: "CORRU_AUDIO_STEREO", max: 1.0 },
+    { key: "audio_pitch", env: "CORRU_AUDIO_PITCH", max: 1.0 },
     { key: "packet_nibble", env: "CORRU_PACKET_NIBBLE", max: 1.0 },
   ];
 

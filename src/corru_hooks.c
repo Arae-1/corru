@@ -24,6 +24,9 @@
 #define CTX_TABLE_CAP 64
 #define ECHO_MAX_BYTES (16u * 1024u * 1024u)
 #define AUDIO_RING_CAP 4096u
+#define AUDIO_STUTTER_CAP 8192u
+#define AUDIO_FB_CAP 2048u
+#define AUDIO_STEREO_CAP 512u
 #define AUDIO_MAX_CH 16u
 
 /* -------------------------------------------------------------------------- */
@@ -41,6 +44,11 @@ typedef struct {
     double audio_drift;
     double audio_crush;
     double audio_packet;
+    double audio_stutter;
+    double audio_feedback;
+    double audio_fold;
+    double audio_stereo;
+    double audio_pitch;
     double packet_nibble;
     int verbose;
 } CorruConfig;
@@ -70,6 +78,11 @@ static CorruConfig g_cfg = {
     .audio_drift = 0.0,
     .audio_crush = 0.0,
     .audio_packet = 0.0,
+    .audio_stutter = 0.0,
+    .audio_feedback = 0.0,
+    .audio_fold = 0.0,
+    .audio_stereo = 0.0,
+    .audio_pitch = 0.0,
     .packet_nibble = 0.0,
     .verbose = 0,
 };
@@ -141,13 +154,41 @@ static uint8_t *g_echo_buf = NULL;
 static size_t g_echo_cap = 0;
 static size_t g_echo_valid_len = 0;
 
-/* Audio drift / crush state (protected by g_audio_mutex) */
+/* Audio DSP state (protected by g_audio_mutex) */
 static pthread_mutex_t g_audio_mutex = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t g_audio_rng = 0x434f525255ULL;
 static float g_audio_ring[AUDIO_RING_CAP];
 static size_t g_audio_ring_pos = 0;
 static double g_audio_phase = 0.0;
 static float g_audio_hold[AUDIO_MAX_CH];
 static int g_audio_hold_pos = 0;
+
+/* Pitch / varispeed state */
+static float g_pitch_buf[AUDIO_MAX_CH][AUDIO_RING_CAP];
+static size_t g_pitch_write = 0;
+static double g_pitch_lag = 1.0;
+static double g_pitch_lfo = 0.0;
+static double g_pitch_noise = 0.0;
+static int g_pitch_noise_cnt = 0;
+
+/* Granular stutter state */
+static float g_stutter_buf[AUDIO_MAX_CH][AUDIO_STUTTER_CAP];
+static size_t g_stutter_write = 0;
+static int g_stutter_mode = 0;
+static int g_stutter_rem = 0;
+static int g_stutter_grain_len = 512;
+static int g_stutter_grain_pos = 0;
+static size_t g_stutter_origin = 0;
+static int g_stutter_cooldown = 0;
+
+/* Comb feedback state */
+static float g_fb_buf[AUDIO_MAX_CH][AUDIO_FB_CAP];
+static size_t g_fb_pos = 0;
+
+/* Stereo skew / phase wobble state */
+static float g_stereo_buf[AUDIO_MAX_CH][AUDIO_STEREO_CAP];
+static size_t g_stereo_pos = 0;
+static double g_stereo_phase = 0.0;
 
 /* -------------------------------------------------------------------------- */
 /* Helpers                                                                    */
@@ -210,8 +251,15 @@ static void corru_init_impl(void) {
     g_cfg.audio_drift = env_double("CORRU_AUDIO_DRIFT", 0.0, 0.0, 2.0);
     g_cfg.audio_crush = env_double("CORRU_AUDIO_CRUSH", 0.0, 0.0, 1.0);
     g_cfg.audio_packet = env_double("CORRU_AUDIO_PACKET", 0.0, 0.0, 1.0);
+    g_cfg.audio_stutter = env_double("CORRU_AUDIO_STUTTER", 0.0, 0.0, 1.0);
+    g_cfg.audio_feedback = env_double("CORRU_AUDIO_FEEDBACK", 0.0, 0.0, 1.0);
+    g_cfg.audio_fold = env_double("CORRU_AUDIO_FOLD", 0.0, 0.0, 1.0);
+    g_cfg.audio_stereo = env_double("CORRU_AUDIO_STEREO", 0.0, 0.0, 1.0);
+    g_cfg.audio_pitch = env_double("CORRU_AUDIO_PITCH", 0.0, 0.0, 1.0);
     g_cfg.packet_nibble = env_double("CORRU_PACKET_NIBBLE", 0.0, 0.0, 1.0);
     g_cfg.verbose = (int)env_u64("CORRU_VERBOSE", 0);
+    g_audio_rng = g_cfg.seed ^ 0x9e3779b97f4a7c15ULL;
+    if (g_audio_rng == 0) g_audio_rng = 0x434f525255ULL;
 
     real_sws_scale = dlsym(RTLD_NEXT, "sws_scale");
     real_sws_setColorspaceDetails = dlsym(RTLD_NEXT, "sws_setColorspaceDetails");
@@ -236,11 +284,14 @@ static void corru_init_impl(void) {
     if (g_cfg.verbose) {
         fprintf(stderr,
                 "[corru] init seed=0x%llx intensity=%.2f chroma=%.2f luma=%.2f "
-                "cmatrix=%.2f jitter=%.2f echo=%.2f audio=%.2f acrush=%.2f apkt=%.2f pkt=%.2f\n",
+                "cmatrix=%.2f jitter=%.2f echo=%.2f audio=%.2f acrush=%.2f apkt=%.2f "
+                "astutter=%.2f afb=%.2f afold=%.2f astereo=%.2f apitch=%.2f pkt=%.2f\n",
                 (unsigned long long)g_cfg.seed, g_cfg.intensity,
                 g_cfg.chroma_shift, g_cfg.luma_quant, g_cfg.color_matrix,
                 g_cfg.slice_jitter, g_cfg.temporal_echo, g_cfg.audio_drift,
-                g_cfg.audio_crush, g_cfg.audio_packet, g_cfg.packet_nibble);
+                g_cfg.audio_crush, g_cfg.audio_packet, g_cfg.audio_stutter,
+                g_cfg.audio_feedback, g_cfg.audio_fold, g_cfg.audio_stereo,
+                g_cfg.audio_pitch, g_cfg.packet_nibble);
     }
 }
 
@@ -709,6 +760,115 @@ static void audio_write_sample(uint8_t *const *out, enum AVSampleFormat fmt,
     }
 }
 
+static float audio_step_pitch(int c, float x, double lag) {
+    if (c >= (int)AUDIO_MAX_CH) return x;
+    g_pitch_buf[c][g_pitch_write] = x;
+    double read_pos = (double)g_pitch_write - lag;
+    while (read_pos < 0.0) read_pos += (double)AUDIO_RING_CAP;
+    size_t idx0 = ((size_t)read_pos) % AUDIO_RING_CAP;
+    size_t idx1 = (idx0 + 1u) % AUDIO_RING_CAP;
+    float frac = (float)(read_pos - floor(read_pos));
+    return g_pitch_buf[c][idx0] * (1.0f - frac) + g_pitch_buf[c][idx1] * frac;
+}
+
+static void audio_update_stutter_state(double stutter_strength) {
+    if (g_stutter_rem > 0) {
+        g_stutter_rem--;
+        g_stutter_grain_pos++;
+        if (g_stutter_grain_pos >= g_stutter_grain_len) {
+            g_stutter_grain_pos = 0;
+        }
+        return;
+    }
+
+    if (g_stutter_cooldown > 0) {
+        g_stutter_cooldown--;
+        g_stutter_mode = 0;
+        return;
+    }
+
+    uint64_t r = xorshift64(&g_audio_rng);
+    double prob = (double)(r & 0xFFFFu) / 65536.0;
+    if (prob < stutter_strength * 0.45) {
+        uint64_t r2 = xorshift64(&g_audio_rng);
+        int max_span = 512 + (int)(stutter_strength * 2048.0);
+        int glen = 192 + (int)(r2 % (uint64_t)max_span);
+        if (glen > (int)(AUDIO_STUTTER_CAP / 2u)) {
+            glen = (int)(AUDIO_STUTTER_CAP / 2u);
+        }
+        int repeats = 1 + (int)((r2 >> 16) % 3u);
+        int pick = (int)((r2 >> 24) % 100u);
+        g_stutter_grain_len = glen;
+        g_stutter_grain_pos = 0;
+        g_stutter_rem = glen * repeats;
+
+        if (pick < 45) {
+            g_stutter_mode = 1;
+            g_stutter_origin = (g_stutter_write + AUDIO_STUTTER_CAP - (size_t)glen) % AUDIO_STUTTER_CAP;
+        } else if (pick < 80) {
+            g_stutter_mode = 2;
+            g_stutter_origin = (g_stutter_write + AUDIO_STUTTER_CAP - 1u) % AUDIO_STUTTER_CAP;
+        } else {
+            size_t jump = 256u + (size_t)((r2 >> 32) % 3072u);
+            g_stutter_mode = 3;
+            g_stutter_origin = (g_stutter_write + AUDIO_STUTTER_CAP - jump) % AUDIO_STUTTER_CAP;
+        }
+    } else {
+        g_stutter_mode = 0;
+        g_stutter_cooldown = 256 + (int)((r >> 16) % 512u);
+    }
+}
+
+static float audio_step_stutter(int c, float y) {
+    if (c >= (int)AUDIO_MAX_CH) return y;
+    g_stutter_buf[c][g_stutter_write] = y;
+    if (g_stutter_rem <= 0 || g_stutter_mode == 0) return y;
+
+    size_t idx = g_stutter_origin;
+    if (g_stutter_mode == 1) {
+        idx = (g_stutter_origin + (size_t)g_stutter_grain_pos) % AUDIO_STUTTER_CAP;
+    } else if (g_stutter_mode == 2) {
+        idx = (g_stutter_origin + AUDIO_STUTTER_CAP - (size_t)g_stutter_grain_pos) % AUDIO_STUTTER_CAP;
+    } else {
+        idx = (g_stutter_origin + (size_t)g_stutter_grain_pos) % AUDIO_STUTTER_CAP;
+    }
+    return g_stutter_buf[c][idx];
+}
+
+static float audio_step_feedback(int c, float y, size_t delay_len,
+                                 float fb_gain, float wet_mix) {
+    if (c >= (int)AUDIO_MAX_CH) return y;
+    size_t tap1 = (g_fb_pos + AUDIO_FB_CAP - delay_len) % AUDIO_FB_CAP;
+    size_t tap2 = (g_fb_pos + AUDIO_FB_CAP - ((delay_len * 3u) / 2u)) % AUDIO_FB_CAP;
+    float delayed = g_fb_buf[c][tap1] * 0.72f + g_fb_buf[c][tap2] * 0.28f;
+    float fb_in = y + delayed * fb_gain;
+    g_fb_buf[c][g_fb_pos] = tanhf(fb_in);
+    return y * (1.0f - wet_mix * 0.45f) + delayed * wet_mix;
+}
+
+static float audio_apply_fold(float y, double fold_strength) {
+    float fs = (float)fold_strength;
+    float drive = 1.0f + fs * 5.0f;
+    float driven = y * drive + fs * 0.14f;
+    float asym = (driven >= 0.0f) ? tanhf(driven) : tanhf(driven * 1.25f) * 0.85f;
+    float fold_gain = 1.0f + fs * 3.5f;
+    float folded = sinf(asym * fold_gain * (float)(M_PI * 0.5));
+
+    int16_t q = (int16_t)lrintf(clamp_f(folded, -1.0f, 1.0f) * 32767.0f);
+    uint16_t xor_mask = (uint16_t)((int)(fold_strength * 48.0)) & 0x00FFu;
+    int16_t q_xor = (int16_t)(((uint16_t)q) ^ xor_mask);
+    float fx = (float)q_xor / 32768.0f;
+    return y * (1.0f - fs) + fx * fs;
+}
+
+static int audio_hooks_enabled(void) {
+    return g_cfg.intensity > 0.0 &&
+           (g_cfg.audio_drift > 0.0 || g_cfg.audio_crush > 0.0 ||
+            g_cfg.audio_stutter > 0.0 || g_cfg.audio_feedback > 0.0 ||
+            g_cfg.audio_fold > 0.0 || g_cfg.audio_stereo > 0.0 ||
+            g_cfg.audio_pitch > 0.0);
+}
+
 static void corru_apply_audio_buffers(uint8_t *const *out, int nb_samples,
                                       enum AVSampleFormat fmt, int channels) {
     if (!out || nb_samples <= 0 || channels <= 0) return;
@@ -716,7 +876,18 @@ static void corru_apply_audio_buffers(uint8_t *const *out, int nb_samples,
 
     double drift_strength = g_cfg.audio_drift * g_cfg.intensity;
     double crush_strength = clamp_d(g_cfg.audio_crush * g_cfg.intensity, 0.0, 1.0);
-    if (drift_strength <= 0.0 && crush_strength <= 0.0) return;
+    double stutter_strength = clamp_d(g_cfg.audio_stutter * g_cfg.intensity, 0.0, 1.0);
+    double feedback_strength = clamp_d(g_cfg.audio_feedback * g_cfg.intensity, 0.0, 1.0);
+    double fold_strength = clamp_d(g_cfg.audio_fold * g_cfg.intensity, 0.0, 1.0);
+    double stereo_strength = clamp_d(g_cfg.audio_stereo * g_cfg.intensity, 0.0, 1.0);
+    double pitch_strength = clamp_d(g_cfg.audio_pitch * g_cfg.intensity, 0.0, 1.0);
+
+    if (drift_strength <= 0.0 && crush_strength <= 0.0 &&
+        stutter_strength <= 0.0 && feedback_strength <= 0.0 &&
+        fold_strength <= 0.0 && stereo_strength <= 0.0 &&
+        pitch_strength <= 0.0) {
+        return;
+    }
 
     double mod_depth = clamp_d(drift_strength * 0.25, 0.0, 0.5);
     double echo_mix = clamp_d(drift_strength * 0.22, 0.0, 0.45);
@@ -727,9 +898,36 @@ static void corru_apply_audio_buffers(uint8_t *const *out, int nb_samples,
     double crush_bits = 12.0 - crush_strength * 8.0;
     float crush_q_levels = (crush_strength > 0.0) ? (float)pow(2.0, crush_bits - 1.0) : 0.0f;
 
+    size_t fb_delay = 56u + (size_t)((g_cfg.seed % 19u) * 11u);
+    float fb_gain = (float)clamp_d(0.35 + feedback_strength * 0.60, 0.0, 0.94);
+    float fb_wet = (float)clamp_d(feedback_strength * 0.85, 0.0, 0.90);
+
+    double pitch_lfo_step = (2.0 * M_PI * (2.4 + (double)(g_cfg.seed % 7) * 0.45)) / 48000.0;
+    double stereo_step = (2.0 * M_PI * (1.7 + (double)(g_cfg.seed % 5) * 0.35)) / 48000.0;
+
     pthread_mutex_lock(&g_audio_mutex);
 
     for (int s = 0; s < nb_samples; s++) {
+        if (pitch_strength > 0.0) {
+            if (g_pitch_noise_cnt <= 0) {
+                uint64_t rn = xorshift64(&g_audio_rng);
+                double target_n = ((double)(rn & 0xFFFFu) / 32768.0) - 1.0;
+                g_pitch_noise = g_pitch_noise * 0.65 + target_n * 0.35;
+                g_pitch_noise_cnt = 128;
+            } else {
+                g_pitch_noise_cnt--;
+            }
+            double mod = 0.7 * sin(g_pitch_lfo) + 0.3 * g_pitch_noise;
+            g_pitch_lfo += pitch_lfo_step;
+            double rate_delta = pitch_strength * 0.18 * mod;
+            g_pitch_lag = g_pitch_lag - rate_delta + (256.0 - g_pitch_lag) * 0.002;
+            g_pitch_lag = clamp_d(g_pitch_lag, 1.0, (double)(AUDIO_RING_CAP - 4u));
+        }
+
+        if (stutter_strength > 0.0) {
+            audio_update_stutter_state(stutter_strength);
+        }
+
         float lfo = 0.0f;
         float delayed = 0.0f;
         if (drift_strength > 0.0) {
@@ -740,20 +938,37 @@ static void corru_apply_audio_buffers(uint8_t *const *out, int nb_samples,
         }
 
         int hold_update = (hold_n <= 1) || (g_audio_hold_pos == 0);
+        float ch_buf[AUDIO_MAX_CH];
 
         for (int c = 0; c < channels; c++) {
             float x = audio_read_sample(out, fmt, channels, s, c);
             float y = x;
 
+            if (pitch_strength > 0.0) {
+                y = audio_step_pitch(c, y, g_pitch_lag);
+            }
+
+            if (stutter_strength > 0.0) {
+                y = audio_step_stutter(c, y);
+            }
+
             if (drift_strength > 0.0) {
                 if (c == 0) {
                     g_audio_ring[g_audio_ring_pos] = x;
                 }
-                y = x * (1.0f - (float)mod_depth + (float)mod_depth * lfo) +
+                y = y * (1.0f - (float)mod_depth + (float)mod_depth * lfo) +
                     (float)echo_mix * delayed;
                 if (drift_crush_levels > 1.0) {
                     y = roundf(y * (float)drift_crush_levels) / (float)drift_crush_levels;
                 }
+            }
+
+            if (feedback_strength > 0.0) {
+                y = audio_step_feedback(c, y, fb_delay, fb_gain, fb_wet);
+            }
+
+            if (fold_strength > 0.0) {
+                y = audio_apply_fold(y, fold_strength);
             }
 
             if (crush_strength > 0.0) {
@@ -769,11 +984,50 @@ static void corru_apply_audio_buffers(uint8_t *const *out, int nb_samples,
                 }
             }
 
-            audio_write_sample(out, fmt, channels, s, c, y);
+            if (c < (int)AUDIO_MAX_CH) {
+                ch_buf[c] = y;
+            } else {
+                audio_write_sample(out, fmt, channels, s, c, y);
+            }
         }
 
+        if (stereo_strength > 0.0 && channels >= 2) {
+            int n_ch = (channels < (int)AUDIO_MAX_CH) ? channels : (int)AUDIO_MAX_CH;
+            for (int c = 0; c < n_ch; c++) {
+                g_stereo_buf[c][g_stereo_pos] = ch_buf[c];
+            }
+            size_t skew = 1u + (size_t)((0.5 + 0.5 * sin(g_stereo_phase)) * stereo_strength * 48.0);
+            if (skew >= AUDIO_STEREO_CAP) skew = AUDIO_STEREO_CAP - 1u;
+            size_t tap = (g_stereo_pos + AUDIO_STEREO_CAP - skew) % AUDIO_STEREO_CAP;
+            float phase_wobble = 1.0f - (float)stereo_strength * (1.0f - cosf((float)(g_stereo_phase * 0.37)));
+            float bleed = (float)(stereo_strength * 0.45);
+
+            for (int c = 0; c + 1 < n_ch; c += 2) {
+                float l_in = ch_buf[c];
+                float r_in = g_stereo_buf[c + 1][tap] * phase_wobble;
+                ch_buf[c] = l_in * (1.0f - bleed) + r_in * bleed;
+                ch_buf[c + 1] = r_in * (1.0f - bleed) + l_in * bleed;
+            }
+            g_stereo_pos = (g_stereo_pos + 1u) % AUDIO_STEREO_CAP;
+            g_stereo_phase += stereo_step;
+        }
+
+        int n_write = (channels < (int)AUDIO_MAX_CH) ? channels : (int)AUDIO_MAX_CH;
+        for (int c = 0; c < n_write; c++) {
+            audio_write_sample(out, fmt, channels, s, c, ch_buf[c]);
+        }
+
+        if (pitch_strength > 0.0) {
+            g_pitch_write = (g_pitch_write + 1u) % AUDIO_RING_CAP;
+        }
+        if (stutter_strength > 0.0) {
+            g_stutter_write = (g_stutter_write + 1u) % AUDIO_STUTTER_CAP;
+        }
         if (drift_strength > 0.0) {
             g_audio_ring_pos = (g_audio_ring_pos + 1u) % AUDIO_RING_CAP;
+        }
+        if (feedback_strength > 0.0) {
+            g_fb_pos = (g_fb_pos + 1u) % AUDIO_FB_CAP;
         }
         if (hold_n > 1) {
             g_audio_hold_pos = (g_audio_hold_pos + 1) % hold_n;
@@ -782,6 +1036,12 @@ static void corru_apply_audio_buffers(uint8_t *const *out, int nb_samples,
 
     if (g_audio_phase > 2.0 * M_PI * 1000.0) {
         g_audio_phase = fmod(g_audio_phase, 2.0 * M_PI);
+    }
+    if (g_pitch_lfo > 2.0 * M_PI * 1000.0) {
+        g_pitch_lfo = fmod(g_pitch_lfo, 2.0 * M_PI);
+    }
+    if (g_stereo_phase > 2.0 * M_PI * 1000.0) {
+        g_stereo_phase = fmod(g_stereo_phase, 2.0 * M_PI);
     }
 
     pthread_mutex_unlock(&g_audio_mutex);
@@ -915,7 +1175,7 @@ int swr_convert(struct SwrContext *s, uint8_t *const *out, int out_count,
     if (!real_swr_convert) return -1;
 
     int ret = real_swr_convert(s, out, out_count, in, in_count);
-    if (ret > 0 && out && (g_cfg.audio_drift > 0.0 || g_cfg.audio_crush > 0.0)) {
+    if (ret > 0 && out && audio_hooks_enabled()) {
         atomic_store(&g_swr_active, 1);
         enum AVSampleFormat fmt = AV_SAMPLE_FMT_NONE;
         int channels = 0;
@@ -932,7 +1192,7 @@ int swr_convert_frame(struct SwrContext *swr, AVFrame *output, const AVFrame *in
 
     int ret = real_swr_convert_frame(swr, output, input);
     if (ret >= 0 && output && output->nb_samples > 0 &&
-        (g_cfg.audio_drift > 0.0 || g_cfg.audio_crush > 0.0) &&
+        audio_hooks_enabled() &&
         output->ch_layout.nb_channels > 0) {
         atomic_store(&g_swr_active, 1);
         uint8_t *const *adata = output->extended_data ? output->extended_data : output->data;
@@ -963,7 +1223,7 @@ int avcodec_send_frame(AVCodecContext *avctx, const AVFrame *frame) {
                                              frame->format, fid);
                 }
             } else if (frame->nb_samples > 0 && frame->width == 0 && !atomic_load(&g_swr_active)) {
-                if ((g_cfg.audio_drift > 0.0 || g_cfg.audio_crush > 0.0) &&
+                if (audio_hooks_enabled() &&
                     frame->ch_layout.nb_channels > 0) {
                     uint8_t *const *adata = frame->extended_data ? frame->extended_data : frame->data;
                     corru_apply_audio_buffers(adata, frame->nb_samples,

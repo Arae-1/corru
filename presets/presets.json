@@ -72,6 +72,11 @@
       "CORRU_AUDIO_DRIFT": 0.45,
       "CORRU_AUDIO_CRUSH": 0.15,
       "CORRU_AUDIO_PACKET": 0.0,
+      "CORRU_AUDIO_STUTTER": 0.18,
+      "CORRU_AUDIO_FEEDBACK": 0.12,
+      "CORRU_AUDIO_FOLD": 0.10,
+      "CORRU_AUDIO_STEREO": 0.25,
+      "CORRU_AUDIO_PITCH": 0.35,
       "CORRU_PACKET_NIBBLE": 0.0
     }
   },
@@ -99,6 +104,11 @@
       "CORRU_AUDIO_DRIFT": 0.65,
       "CORRU_AUDIO_CRUSH": 0.35,
       "CORRU_AUDIO_PACKET": 0.20,
+      "CORRU_AUDIO_STUTTER": 0.40,
+      "CORRU_AUDIO_FEEDBACK": 0.45,
+      "CORRU_AUDIO_FOLD": 0.35,
+      "CORRU_AUDIO_STEREO": 0.45,
+      "CORRU_AUDIO_PITCH": 0.30,
       "CORRU_PACKET_NIBBLE": 0.0
     }
   },
@@ -118,7 +128,36 @@
       "CORRU_AUDIO_DRIFT": 0.30,
       "CORRU_AUDIO_CRUSH": 0.25,
       "CORRU_AUDIO_PACKET": 0.15,
+      "CORRU_AUDIO_STUTTER": 0.25,
+      "CORRU_AUDIO_FEEDBACK": 0.25,
+      "CORRU_AUDIO_FOLD": 0.20,
+      "CORRU_AUDIO_STEREO": 0.30,
+      "CORRU_AUDIO_PITCH": 0.25,
       "CORRU_PACKET_NIBBLE": 0.15
+    }
+  },
+  "tape-chew": {
+    "description": "Heavy varispeed tape chew, granular stutter, comb feedback, wavefold grit, and stereo skew with light echo and slice jitter.",
+    "elf_mode": "float-drift",
+    "elf_intensity": 0.20,
+    "elf_libs": ["libswresample.so.6"],
+    "use_hooks": true,
+    "hooks": {
+      "CORRU_INTENSITY": 1.0,
+      "CORRU_CHROMA_SHIFT": 0.0,
+      "CORRU_LUMA_QUANT": 0.0,
+      "CORRU_COLOR_MATRIX": 0.0,
+      "CORRU_SLICE_JITTER": 0.18,
+      "CORRU_TEMPORAL_ECHO": 0.20,
+      "CORRU_AUDIO_DRIFT": 0.25,
+      "CORRU_AUDIO_CRUSH": 0.20,
+      "CORRU_AUDIO_PACKET": 0.10,
+      "CORRU_AUDIO_STUTTER": 0.65,
+      "CORRU_AUDIO_FEEDBACK": 0.60,
+      "CORRU_AUDIO_FOLD": 0.55,
+      "CORRU_AUDIO_STEREO": 0.60,
+      "CORRU_AUDIO_PITCH": 0.75,
+      "CORRU_PACKET_NIBBLE": 0.0
     }
   }
 }
