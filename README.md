@@ -130,6 +130,20 @@ Generate a 3-second test video, transcode 3 presets, verify containers with `ffp
 ./corru demo
 ```
 
+### `ui`
+
+Start the local HTTP server for the Web UI:
+
+```bash
+./corru ui --host 127.0.0.1 --port 8765
+```
+
+Available options for `ui`:
+- `--host <address>`: Set the bind IP address (default: `127.0.0.1`).
+- `--port <int>`: Set the bind TCP port (default: `8765`).
+
+Open `http://127.0.0.1:8765` in a browser to use the interface.
+
 ## Presets
 
 `presets/presets.json` defines 7 presets:

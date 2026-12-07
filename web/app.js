@@ -1,0 +1,479 @@
+(() => {
+  const HOOK_CONFIG = [
+    { key: "chroma_shift", env: "CORRU_CHROMA_SHIFT", max: 2.0 },
+    { key: "luma_quant", env: "CORRU_LUMA_QUANT", max: 1.0 },
+    { key: "color_matrix", env: "CORRU_COLOR_MATRIX", max: 1.0 },
+    { key: "slice_jitter", env: "CORRU_SLICE_JITTER", max: 1.0 },
+    { key: "temporal_echo", env: "CORRU_TEMPORAL_ECHO", max: 1.0 },
+    { key: "audio_drift", env: "CORRU_AUDIO_DRIFT", max: 1.0 },
+    { key: "audio_crush", env: "CORRU_AUDIO_CRUSH", max: 1.0 },
+    { key: "audio_packet", env: "CORRU_AUDIO_PACKET", max: 1.0 },
+    { key: "packet_nibble", env: "CORRU_PACKET_NIBBLE", max: 1.0 },
+  ];
+
+  const state = {
+    presets: {},
+    inputs: [],
+    manifests: [],
+    elfModes: [],
+    libs: [],
+    busy: false,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function setStatus(text, kind = "") {
+    const badge = $("status-badge");
+    badge.textContent = text;
+    badge.className = `status-badge ${kind}`.trim();
+  }
+
+  function setBusy(isBusy, label = "idle") {
+    state.busy = isBusy;
+    $("run-transcode-btn").disabled = isBusy;
+    $("run-mutate-btn").disabled = isBusy;
+    $("reset-btn").disabled = isBusy;
+    $("upload-btn").disabled = isBusy;
+    setStatus(label, isBusy ? "busy" : "");
+  }
+
+  function formatBytes(bytes) {
+    if (bytes == null || Number.isNaN(bytes)) return "-";
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function buildHookSliders() {
+    const container = $("hook-sliders");
+    const intensityInput = $("hook-intensity");
+    intensityInput.addEventListener("input", () => {
+      $("val-intensity").textContent = Number(intensityInput.value).toFixed(2);
+    });
+
+    for (const cfg of HOOK_CONFIG) {
+      const row = document.createElement("div");
+      row.className = "slider-row";
+
+      const label = document.createElement("label");
+      label.htmlFor = `hook-${cfg.key}`;
+      label.textContent = cfg.key;
+
+      const input = document.createElement("input");
+      input.type = "range";
+      input.id = `hook-${cfg.key}`;
+      input.dataset.hook = cfg.key;
+      input.min = "0";
+      input.max = String(cfg.max);
+      input.step = "0.01";
+      input.value = "0";
+
+      const out = document.createElement("output");
+      out.id = `val-${cfg.key}`;
+      out.textContent = "0.00";
+
+      input.addEventListener("input", () => {
+        out.textContent = Number(input.value).toFixed(2);
+      });
+
+      row.append(label, input, out);
+      container.appendChild(row);
+    }
+
+    $("use-hooks-input").addEventListener("change", () => {
+      container.classList.toggle("disabled", !$("use-hooks-input").checked);
+    });
+  }
+
+  function renderLibCheckboxes(containerId, libs) {
+    const container = $(containerId);
+    container.innerHTML = "";
+    for (const lib of libs) {
+      const label = document.createElement("label");
+      label.className = "check-item";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.value = lib;
+      cb.checked = true;
+      const span = document.createElement("span");
+      span.textContent = lib;
+      label.append(cb, span);
+      container.appendChild(label);
+    }
+  }
+
+  function getCheckedLibs(containerId) {
+    return Array.from($(containerId).querySelectorAll("input[type=checkbox]:checked")).map((el) => el.value);
+  }
+
+  function setCheckedLibs(containerId, selected) {
+    const useAll = !selected || selected.length === 0;
+    for (const cb of $(containerId).querySelectorAll("input[type=checkbox]")) {
+      cb.checked = useAll || selected.includes(cb.value);
+    }
+  }
+
+  function setElfModeValue(modeStr) {
+    const sel = $("elf-mode-select");
+    if (!Array.from(sel.options).some((opt) => opt.value === modeStr)) {
+      const opt = document.createElement("option");
+      opt.value = modeStr;
+      opt.textContent = modeStr;
+      sel.appendChild(opt);
+    }
+    sel.value = modeStr;
+  }
+
+  function applyPreset(name) {
+    const preset = state.presets[name];
+    if (!preset) return;
+
+    $("manifest-select").value = "";
+
+    const rawMode = preset.elf_mode;
+    const modeStr = Array.isArray(rawMode) ? rawMode.join(",") : (rawMode || "none");
+    setElfModeValue(modeStr);
+
+    const elfInt = preset.elf_intensity ?? 0.25;
+    $("elf-intensity-input").value = String(elfInt);
+    $("elf-intensity-val").textContent = Number(elfInt).toFixed(2);
+
+    setCheckedLibs("elf-libs-list", preset.elf_libs || []);
+
+    const useHooks = preset.use_hooks !== false;
+    $("use-hooks-input").checked = useHooks;
+    $("hook-sliders").classList.toggle("disabled", !useHooks);
+
+    const hooks = preset.hooks || {};
+    const gInt = hooks.CORRU_INTENSITY ?? 1.0;
+    $("hook-intensity").value = String(gInt);
+    $("val-intensity").textContent = Number(gInt).toFixed(2);
+
+    for (const cfg of HOOK_CONFIG) {
+      const val = hooks[cfg.env] ?? 0;
+      const el = $(`hook-${cfg.key}`);
+      el.value = String(val);
+      $(`val-${cfg.key}`).textContent = Number(val).toFixed(2);
+    }
+  }
+
+  function renderInputs(selectedPath) {
+    const sel = $("input-select");
+    const prev = selectedPath || sel.value;
+    sel.innerHTML = "";
+    for (const item of state.inputs) {
+      const opt = document.createElement("option");
+      opt.value = item.path;
+      opt.textContent = `${item.name} (${formatBytes(item.size)})`;
+      opt.dataset.url = item.url;
+      opt.dataset.size = String(item.size);
+      sel.appendChild(opt);
+    }
+    if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
+      sel.value = prev;
+    }
+    updateSourcePlayer();
+  }
+
+  function updateSourcePlayer() {
+    const sel = $("input-select");
+    const opt = sel.selectedOptions[0];
+    const video = $("source-video");
+    const meta = $("source-meta");
+    if (!opt) {
+      video.removeAttribute("src");
+      meta.textContent = "";
+      return;
+    }
+    video.src = opt.dataset.url;
+    meta.textContent = formatBytes(Number(opt.dataset.size));
+  }
+
+  function renderManifests() {
+    const sel = $("manifest-select");
+    const prev = sel.value;
+    sel.innerHTML = '<option value="">none</option>';
+
+    const list = $("manifest-list");
+    list.innerHTML = "";
+
+    for (const m of state.manifests) {
+      const opt = document.createElement("option");
+      opt.value = m.path;
+      opt.textContent = `${m.name} (${m.mutation_count})`;
+      sel.appendChild(opt);
+
+      const item = document.createElement("div");
+      item.className = "manifest-item";
+
+      const info = document.createElement("div");
+      info.className = "manifest-info";
+      const nameEl = document.createElement("span");
+      nameEl.className = "manifest-name";
+      nameEl.textContent = m.name;
+      const subEl = document.createElement("span");
+      subEl.className = "manifest-sub";
+      subEl.textContent = `${m.mutation_count} mutations | seed=${m.seed ?? "?"}`;
+      info.append(nameEl, subEl);
+
+      const loadBtn = document.createElement("button");
+      loadBtn.type = "button";
+      loadBtn.className = "btn btn-sm";
+      loadBtn.textContent = "Load in Transcode";
+      loadBtn.addEventListener("click", () => {
+        $("manifest-select").value = m.path;
+        $("preset-select").value = "";
+        switchTab("transcode");
+      });
+
+      item.append(info, loadBtn);
+      list.appendChild(item);
+    }
+
+    if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
+      sel.value = prev;
+    }
+  }
+
+  function switchTab(tabName) {
+    for (const btn of document.querySelectorAll(".tab")) {
+      btn.classList.toggle("active", btn.dataset.tab === tabName);
+    }
+    for (const panel of document.querySelectorAll(".tab-content")) {
+      panel.classList.toggle("active", panel.id === `tab-${tabName}`);
+    }
+  }
+
+  async function loadState(selectedInput) {
+    const res = await fetch("/api/state");
+    const data = await res.json();
+    state.presets = data.presets || {};
+    state.inputs = data.inputs || [];
+    state.manifests = data.manifests || [];
+    state.elfModes = data.elf_modes || [];
+    state.libs = data.libs || [];
+
+    const presetSel = $("preset-select");
+    const currentPreset = presetSel.value;
+    presetSel.innerHTML = '<option value="">-- custom --</option>';
+    for (const name of Object.keys(state.presets)) {
+      const opt = document.createElement("option");
+      opt.value = name;
+      opt.textContent = name;
+      presetSel.appendChild(opt);
+    }
+    if (currentPreset && state.presets[currentPreset]) {
+      presetSel.value = currentPreset;
+    }
+
+    const elfSel = $("elf-mode-select");
+    if (elfSel.options.length === 0) {
+      for (const m of state.elfModes) {
+        const opt = document.createElement("option");
+        opt.value = m;
+        opt.textContent = m;
+        elfSel.appendChild(opt);
+      }
+      renderLibCheckboxes("elf-libs-list", state.libs);
+      renderLibCheckboxes("mutate-libs-list", state.libs);
+      if (state.presets["subtle-rot"]) {
+        presetSel.value = "subtle-rot";
+        applyPreset("subtle-rot");
+      }
+    }
+
+    renderInputs(selectedInput);
+    renderManifests();
+  }
+
+  async function handleUpload(file) {
+    if (!file) return;
+    setBusy(true, "uploading");
+    try {
+      const res = await fetch("/api/upload", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-Filename": file.name,
+        },
+        body: file,
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        $("log-output").textContent = data.error || "Upload failed";
+        setStatus("error", "err");
+        return;
+      }
+      await loadState(data.path);
+      $("log-output").textContent = `Uploaded ${data.filename} (${formatBytes(data.size)})`;
+      setStatus("ok", "ok");
+    } catch (err) {
+      $("log-output").textContent = String(err);
+      setStatus("error", "err");
+    } finally {
+      $("run-transcode-btn").disabled = false;
+      $("run-mutate-btn").disabled = false;
+      $("reset-btn").disabled = false;
+      $("upload-btn").disabled = false;
+      state.busy = false;
+    }
+  }
+
+  async function runTranscode() {
+    const input = $("input-select").value;
+    if (!input) return;
+
+    const hooks = {
+      intensity: Number($("hook-intensity").value),
+    };
+    for (const cfg of HOOK_CONFIG) {
+      hooks[cfg.key] = Number($(`hook-${cfg.key}`).value);
+    }
+
+    const selectedLibs = getCheckedLibs("elf-libs-list");
+    const elfLibs = selectedLibs.length === state.libs.length ? [] : selectedLibs;
+
+    const payload = {
+      input,
+      preset: $("preset-select").value || null,
+      codec: $("codec-select").value,
+      seed: Number($("seed-input").value || 42),
+      elf_mode: $("elf-mode-select").value,
+      elf_intensity: Number($("elf-intensity-input").value),
+      elf_libs: elfLibs,
+      manifest: $("manifest-select").value || null,
+      use_hooks: $("use-hooks-input").checked,
+      hooks,
+    };
+
+    setBusy(true, "transcoding");
+    try {
+      const res = await fetch("/api/transcode", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      $("log-output").textContent = data.stderr || data.error || "";
+
+      if (!data.ok) {
+        setStatus("failed", "err");
+        return;
+      }
+
+      const outVideo = $("output-video");
+      outVideo.src = data.output_url;
+      const dl = $("download-link");
+      dl.href = data.output_url;
+      dl.download = data.filename;
+      dl.classList.remove("hidden");
+
+      const m = data.metrics || {};
+      $("metric-psnr").textContent = m.psnr_db != null ? `${m.psnr_db.toFixed(2)} dB` : "-";
+      $("metric-ssim").textContent = m.ssim != null ? m.ssim.toFixed(5) : "-";
+      $("metric-audrms").textContent = m.aud_rms != null ? m.aud_rms.toFixed(5) : "-";
+      $("metric-size").textContent = formatBytes(data.size);
+      $("metric-duration").textContent = data.duration != null ? `${data.duration} s` : "-";
+
+      setStatus("ok", "ok");
+    } catch (err) {
+      $("log-output").textContent = String(err);
+      setStatus("error", "err");
+    } finally {
+      state.busy = false;
+      $("run-transcode-btn").disabled = false;
+      $("run-mutate-btn").disabled = false;
+      $("reset-btn").disabled = false;
+      $("upload-btn").disabled = false;
+    }
+  }
+
+  async function runMutate() {
+    const payload = {
+      libs: getCheckedLibs("mutate-libs-list"),
+      mode: $("mutate-mode-select").value,
+      target: $("mutate-target-select").value,
+      trials: Number($("mutate-trials").value || 16),
+      keep: Number($("mutate-keep").value || 4),
+      max_psnr: Number($("mutate-max-psnr").value || 42.0),
+      min_aud_rms: Number($("mutate-min-aud-rms").value || 0.002),
+      seed: Number($("mutate-seed").value || 42),
+      save_name: $("mutate-save-name").value || "latest.json",
+    };
+
+    setBusy(true, "mutating");
+    try {
+      const res = await fetch("/api/mutate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      $("log-output").textContent = [data.stdout, data.stderr, data.error].filter(Boolean).join("\n");
+      await loadState();
+      setStatus(data.ok ? "ok" : "failed", data.ok ? "ok" : "err");
+    } catch (err) {
+      $("log-output").textContent = String(err);
+      setStatus("error", "err");
+    } finally {
+      state.busy = false;
+      $("run-transcode-btn").disabled = false;
+      $("run-mutate-btn").disabled = false;
+      $("reset-btn").disabled = false;
+      $("upload-btn").disabled = false;
+    }
+  }
+
+  async function resetLibs() {
+    setBusy(true, "resetting");
+    try {
+      const res = await fetch("/api/reset", { method: "POST" });
+      const data = await res.json();
+      $("log-output").textContent = [data.stdout, data.stderr].filter(Boolean).join("\n") || "work/patched/ restored.";
+      setStatus(data.ok ? "ok" : "failed", data.ok ? "ok" : "err");
+    } catch (err) {
+      $("log-output").textContent = String(err);
+      setStatus("error", "err");
+    } finally {
+      state.busy = false;
+      $("run-transcode-btn").disabled = false;
+      $("run-mutate-btn").disabled = false;
+      $("reset-btn").disabled = false;
+      $("upload-btn").disabled = false;
+    }
+  }
+
+  function init() {
+    buildHookSliders();
+
+    for (const tab of document.querySelectorAll(".tab")) {
+      tab.addEventListener("click", () => switchTab(tab.dataset.tab));
+    }
+
+    $("input-select").addEventListener("change", updateSourcePlayer);
+    $("preset-select").addEventListener("change", (e) => {
+      if (e.target.value) applyPreset(e.target.value);
+    });
+    $("elf-intensity-input").addEventListener("input", (e) => {
+      $("elf-intensity-val").textContent = Number(e.target.value).toFixed(2);
+    });
+
+    $("upload-btn").addEventListener("click", () => $("upload-input").click());
+    $("upload-input").addEventListener("change", (e) => {
+      const file = e.target.files[0];
+      e.target.value = "";
+      handleUpload(file);
+    });
+
+    $("reset-btn").addEventListener("click", resetLibs);
+    $("run-transcode-btn").addEventListener("click", runTranscode);
+    $("run-mutate-btn").addEventListener("click", runMutate);
+
+    loadState().catch((err) => {
+      $("log-output").textContent = String(err);
+      setStatus("error", "err");
+    });
+  }
+
+  document.addEventListener("DOMContentLoaded", init);
+})();
