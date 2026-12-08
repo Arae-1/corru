@@ -2294,15 +2294,39 @@
 
   function clearSequence() {
     const hasAudio = AUDIO_TRACKS.some((t) => state[t].length > 0);
-    if (state.v1.length === 0 && state.v2.length === 0 && !hasAudio && state.segments.length === 0 && state.globalKeyframes.length === 0) return;
+    const hasGlobalHooks = HOOK_CONFIG.some((cfg) => Number(state.globalHooks?.[cfg.key] || 0) !== 0);
+    const hasMutedTrack = Object.values(state.mutedTracks || {}).some(Boolean);
+    const elfSel = $("elf-mode-select");
+    const hasElfMode = Boolean(elfSel && elfSel.value && elfSel.value !== "none");
+    if (
+      state.v1.length === 0 &&
+      state.v2.length === 0 &&
+      !hasAudio &&
+      state.segments.length === 0 &&
+      state.globalKeyframes.length === 0 &&
+      !hasGlobalHooks &&
+      !hasMutedTrack &&
+      !hasElfMode
+    ) {
+      return;
+    }
     pushHistory();
     state.v1 = [];
     state.v2 = [];
     for (const track of AUDIO_TRACKS) state[track] = [];
     state.segments = [];
     state.globalKeyframes = [];
+    state.globalHooks = createDefaultHooks(1.0);
+    state.selectedKeyframe = null;
+    state.mutedTracks = createDefaultMutedTracks();
     state.selection = { type: null, id: null };
     state.playheadSec = 0;
+    if ($("preset-select")) $("preset-select").value = "";
+    if (elfSel && Array.from(elfSel.options).some((o) => o.value === "none")) {
+      elfSel.value = "none";
+    }
+    if ($("use-hooks-input")) $("use-hooks-input").checked = true;
+    syncHooksUI(state.globalHooks);
     renderAll();
   }
 
