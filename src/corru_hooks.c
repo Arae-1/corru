@@ -75,6 +75,7 @@ typedef struct {
     double bitstream_chop;
     double mem_poison;
     double datamosh;
+    double mosh_cut;
     int verbose;
 } CorruConfig;
 
@@ -137,6 +138,7 @@ static CorruConfig g_cfg = {
     .bitstream_chop = 0.0,
     .mem_poison = 0.0,
     .datamosh = 0.0,
+    .mosh_cut = -1.0,
     .verbose = 0,
 };
 
@@ -164,6 +166,7 @@ typedef struct {
     size_t pframe_size;
     size_t pframe_cap;
     int bloom_rem;
+    int cut_bloom_done;
 } DatamoshState;
 
 static DatamoshState g_dm_in = {
@@ -173,6 +176,7 @@ static DatamoshState g_dm_in = {
     .pframe_size = 0,
     .pframe_cap = 0,
     .bloom_rem = 0,
+    .cut_bloom_done = 0,
 };
 
 static DatamoshState g_dm_out = {
@@ -182,6 +186,7 @@ static DatamoshState g_dm_out = {
     .pframe_size = 0,
     .pframe_cap = 0,
     .bloom_rem = 0,
+    .cut_bloom_done = 0,
 };
 
 static pthread_once_t g_init_once = PTHREAD_ONCE_INIT;
@@ -453,6 +458,7 @@ static void corru_set_field_by_name(CorruConfig *cfg, const char *key, double va
         {"bitstream_chop", &cfg->bitstream_chop, 0.0, 1.0},
         {"mem_poison", &cfg->mem_poison, 0.0, 1.0},
         {"datamosh", &cfg->datamosh, 0.0, 1.0},
+        {"mosh_cut", &cfg->mosh_cut, -1.0, 86400.0},
     };
     if (strcmp(key, "seed") == 0) {
         cfg->seed = (uint64_t)val;
@@ -496,6 +502,7 @@ static void corru_parse_segments(const char *env_str) {
         seg->start_sec = start_s;
         seg->end_sec = end_s;
         seg->cfg.seed = g_cfg.seed;
+        seg->cfg.mosh_cut = g_cfg.mosh_cut;
         seg->cfg.verbose = g_cfg.verbose;
 
         while (*spec == ' ' || *spec == '\t') spec++;
@@ -598,6 +605,7 @@ static void corru_init_impl(void) {
     g_cfg.bitstream_chop = env_double("CORRU_BITSTREAM_CHOP", 0.0, 0.0, 1.0);
     g_cfg.mem_poison = env_double("CORRU_MEM_POISON", 0.0, 0.0, 1.0);
     g_cfg.datamosh = env_double("CORRU_DATAMOSH", 0.0, 0.0, 1.0);
+    g_cfg.mosh_cut = env_double("CORRU_MOSH_CUT", -1.0, -1.0, 86400.0);
     g_cfg.verbose = (int)env_u64("CORRU_VERBOSE", 0);
     corru_parse_segments(getenv("CORRU_SEGMENTS"));
     g_audio_rng = g_cfg.seed ^ 0x9e3779b97f4a7c15ULL;
@@ -2282,6 +2290,9 @@ static void corru_apply_datamosh(const CorruConfig *cfg, AVPacket *pkt,
 
     DatamoshState *st = is_encoder ? &g_dm_out : &g_dm_in;
     int is_key = (pkt->flags & AV_PKT_FLAG_KEY) != 0;
+    int near_cut = (cfg->mosh_cut >= 0.0 &&
+                    t_sec >= cfg->mosh_cut - 0.5 &&
+                    t_sec <= cfg->mosh_cut + 1.5);
 
     pthread_mutex_lock(&st->mutex);
     if (is_key) {
@@ -2291,41 +2302,65 @@ static void corru_apply_datamosh(const CorruConfig *cfg, AVPacket *pkt,
         } else {
             uint64_t rng = cfg->seed ^ (pid * 0x517cc1b727220a95ULL) ^
                            (is_encoder ? 0x444d4f5554ULL : 0x444d494eULL);
-            double strip_prob = is_encoder ? clamp_d(0.25 + eff * 1.5, 0.0, 1.0) : 1.0;
+            double strip_prob = (near_cut || !is_encoder)
+                                    ? 1.0
+                                    : clamp_d(0.25 + eff * 1.5, 0.0, 1.0);
             if ((double)(xorshift64(&rng) % 10000u) / 10000.0 < strip_prob) {
                 pkt->flags &= ~AV_PKT_FLAG_KEY;
                 if (st->pframe_buf && st->pframe_size > 16) {
                     if (corru_dm_replace_payload(pkt, st->pframe_buf, st->pframe_size) == 0 &&
                         cfg->verbose) {
                         fprintf(stderr,
-                                "[corru] datamosh %s keyframe stripped pid=%llu t=%.3f eff=%.4f\n",
+                                "[corru] datamosh %s keyframe stripped pid=%llu t=%.3f eff=%.4f%s\n",
                                 is_encoder ? "enc" : "demux",
-                                (unsigned long long)pid, t_sec, eff);
+                                (unsigned long long)pid, t_sec, eff,
+                                near_cut ? " [cut]" : "");
+                    }
+                }
+                if (is_encoder && cfg->mosh_cut >= 0.0 && !st->cut_bloom_done &&
+                    t_sec >= cfg->mosh_cut && st->pframe_buf && st->pframe_size > 16) {
+                    int burst = 2 + (int)(eff * 14.0);
+                    st->bloom_rem = burst - 1;
+                    st->cut_bloom_done = 1;
+                    if (cfg->verbose) {
+                        fprintf(stderr,
+                                "[corru] datamosh enc cut-bloom pid=%llu t=%.3f burst=%d eff=%.4f\n",
+                                (unsigned long long)pid, t_sec, burst, eff);
                     }
                 }
             }
         }
-    } else if (is_encoder && eff > 0.15 && st->pframe_buf && st->pframe_size > 16) {
-        if (st->bloom_rem > 0) {
-            corru_dm_replace_payload(pkt, st->pframe_buf, st->pframe_size);
-            st->bloom_rem--;
-        } else {
-            uint64_t rng = cfg->seed ^ (pid * 0x9e3779b97f4a7c15ULL) ^ 0x424c4f4f4dULL;
-            double bloom_prob = clamp_d((eff - 0.15) * 0.45, 0.0, 0.45);
-            if ((double)(xorshift64(&rng) % 10000u) / 10000.0 < bloom_prob) {
-                int max_burst = 1 + (int)(eff * 8.0);
-                int burst = 1 + (int)(xorshift64(&rng) % (uint64_t)max_burst);
-                if (corru_dm_replace_payload(pkt, st->pframe_buf, st->pframe_size) == 0) {
-                    st->bloom_rem = burst - 1;
-                    if (cfg->verbose) {
-                        fprintf(stderr,
-                                "[corru] datamosh enc bloom pid=%llu t=%.3f burst=%d eff=%.4f\n",
-                                (unsigned long long)pid, t_sec, burst, eff);
-                    }
-                }
-            } else {
-                corru_dm_cache_pframe(st, pkt);
+    } else if (is_encoder && st->bloom_rem > 0 && st->pframe_buf && st->pframe_size > 16) {
+        corru_dm_replace_payload(pkt, st->pframe_buf, st->pframe_size);
+        st->bloom_rem--;
+    } else if (is_encoder && cfg->mosh_cut >= 0.0 && !st->cut_bloom_done &&
+               t_sec >= cfg->mosh_cut && st->pframe_buf && st->pframe_size > 16) {
+        int burst = 2 + (int)(eff * 14.0);
+        if (corru_dm_replace_payload(pkt, st->pframe_buf, st->pframe_size) == 0) {
+            st->bloom_rem = burst - 1;
+            st->cut_bloom_done = 1;
+            if (cfg->verbose) {
+                fprintf(stderr,
+                        "[corru] datamosh enc cut-bloom pid=%llu t=%.3f burst=%d eff=%.4f\n",
+                        (unsigned long long)pid, t_sec, burst, eff);
             }
+        }
+    } else if (is_encoder && eff > 0.15 && st->pframe_buf && st->pframe_size > 16) {
+        uint64_t rng = cfg->seed ^ (pid * 0x9e3779b97f4a7c15ULL) ^ 0x424c4f4f4dULL;
+        double bloom_prob = clamp_d((eff - 0.15) * 0.45, 0.0, 0.45);
+        if ((double)(xorshift64(&rng) % 10000u) / 10000.0 < bloom_prob) {
+            int max_burst = 1 + (int)(eff * 8.0);
+            int burst = 1 + (int)(xorshift64(&rng) % (uint64_t)max_burst);
+            if (corru_dm_replace_payload(pkt, st->pframe_buf, st->pframe_size) == 0) {
+                st->bloom_rem = burst - 1;
+                if (cfg->verbose) {
+                    fprintf(stderr,
+                            "[corru] datamosh enc bloom pid=%llu t=%.3f burst=%d eff=%.4f\n",
+                            (unsigned long long)pid, t_sec, burst, eff);
+                }
+            }
+        } else {
+            corru_dm_cache_pframe(st, pkt);
         }
     } else {
         corru_dm_cache_pframe(st, pkt);

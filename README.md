@@ -75,6 +75,7 @@ Available options for `run`:
 - `--no-elf`: Disable ELF table mutations.
 - `--no-hooks`: Disable runtime hooks.
 - `--segments <str>`: Set a time-segment schedule for `CORRU_SEGMENTS`.
+- `--mosh-cut <float>`: Set the A-to-B datamosh cut timestamp in seconds (`CORRU_MOSH_CUT`).
 - `--verbose`: Print the resolved configuration and enable `CORRU_VERBOSE`.
 - `--hook-chroma-shift <float>`: Override `CORRU_CHROMA_SHIFT`.
 - `--hook-luma-quant <float>`: Override `CORRU_LUMA_QUANT`.
@@ -122,6 +123,20 @@ Separate segments with `;`.
 Write each segment as `<start>-<end>:<spec>`.
 Set `<spec>` to `none`, `preset=<name>`, or comma-separated `key=val` pairs.
 The `corru` command expands `preset=<name>` into `key=val` pairs before it runs FFmpeg.
+
+#### A-to-B Datamoshing
+
+Use `--mosh-cut` with `--hook-datamosh` to bloom Clip A motion vectors into Clip B at a scene cut.
+First, concatenate Clip A and Clip B into one input file with `ffmpeg`.
+Then pass the duration of Clip A in seconds to `--mosh-cut`:
+
+```bash
+./corru run --mosh-cut 3.0 --hook-datamosh 0.85 -- -i concat_ab.mp4 -c:v libx264 -c:a aac output.mp4
+```
+
+In the Web UI, select Clip B in the `Datamosh A -> B` panel.
+The Web UI concatenates Clip A and Clip B automatically.
+The Web UI sets `--mosh-cut` to the duration of Clip A.
 
 ### `mutate`
 
@@ -244,5 +259,6 @@ Click `Randomize` to set random hook sliders, ELF modes, ELF intensity, and seed
 - `CORRU_BITSTREAM_CHOP`: Compressed bitstream packet truncation and bitflip strength from `0.0` to `1.0`.
 - `CORRU_MEM_POISON`: Decoded frame buffer memory poison strength from `0.0` to `1.0`.
 - `CORRU_DATAMOSH`: Keyframe removal and P-frame bloom strength from `0.0` to `1.0`.
+- `CORRU_MOSH_CUT`: Timestamp in seconds for the A-to-B datamosh cut bloom.
 - `CORRU_SEGMENTS`: Time-segment schedule formatted as `<start>-<end>:<spec>` items separated by `;`.
 - `CORRU_VERBOSE`: Set to `1` to print hook initialization details to `stderr`.

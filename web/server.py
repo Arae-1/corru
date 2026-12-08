@@ -106,6 +106,7 @@ HOOK_FIELDS = [
 
 MEDIA_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi"}
 CORRU_LOCK = threading.Lock()
+_INPUT_DURATION_CACHE: dict[tuple[str, int, int], float | None] = {}
 
 
 def _serialize_segments(raw_segments: Any, global_hooks: dict[str, Any]) -> str:
@@ -287,6 +288,116 @@ def _measure_audio_rms(distorted: Path, reference: Path) -> float | None:
     return round(rms, 6)
 
 
+def _get_media_duration(path: Path) -> float | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key = (str(path), st.st_size, st.st_mtime_ns)
+    if key in _INPUT_DURATION_CACHE:
+        return _INPUT_DURATION_CACHE[key]
+    dur: float | None = None
+    try:
+        res = subprocess.run(
+            [
+                str(SYSTEM_FFPROBE),
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(path),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        raw = res.stdout.strip()
+        if raw:
+            dur = round(float(raw), 3)
+    except (subprocess.SubprocessError, ValueError):
+        dur = None
+    _INPUT_DURATION_CACHE[key] = dur
+    return dur
+
+
+def _extract_media_info(path: Path) -> tuple[int, int, float, bool]:
+    probe = _probe_media(path)
+    streams = probe.get("streams", [])
+    v_stream = next((s for s in streams if s.get("codec_type") == "video"), {})
+    w = int(v_stream.get("width") or 640)
+    h = int(v_stream.get("height") or 360)
+    w = max(2, w & ~1)
+    h = max(2, h & ~1)
+    raw_dur = probe.get("format", {}).get("duration")
+    dur = float(raw_dur) if raw_dur is not None else 0.0
+    has_audio = any(s.get("codec_type") == "audio" for s in streams)
+    return w, h, dur, has_audio
+
+
+def _concat_mosh_inputs(clip_a: Path, clip_b: Path, out_path: Path) -> tuple[float, str | None]:
+    w_a, h_a, dur_a, has_aud_a = _extract_media_info(clip_a)
+    _w_b, _h_b, dur_b, has_aud_b = _extract_media_info(clip_b)
+    if dur_a <= 0.0 or dur_b <= 0.0:
+        raise ValueError("Clip A and Clip B must both have valid non-zero durations")
+
+    v_filter = (
+        f"[0:v]scale={w_a}:{h_a}:force_original_aspect_ratio=decrease,"
+        f"pad={w_a}:{h_a}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v0];"
+        f"[1:v]scale={w_a}:{h_a}:force_original_aspect_ratio=decrease,"
+        f"pad={w_a}:{h_a}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v1];"
+        f"[v0][v1]concat=n=2:v=1:a=0[vout]"
+    )
+    a0 = (
+        "[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,aresample=async=1[a0]"
+        if has_aud_a
+        else f"anullsrc=r=48000:cl=stereo:d={dur_a:.6f}[a0]"
+    )
+    a1 = (
+        "[1:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,aresample=async=1[a1]"
+        if has_aud_b
+        else f"anullsrc=r=48000:cl=stereo:d={dur_b:.6f}[a1]"
+    )
+    filter_complex = f"{v_filter};{a0};{a1};[a0][a1]concat=n=2:v=0:a=1[aout]"
+
+    cmd = [
+        str(SYSTEM_FFMPEG),
+        "-hide_banner",
+        "-y",
+        "-i",
+        str(clip_a),
+        "-i",
+        str(clip_b),
+        "-filter_complex",
+        filter_complex,
+        "-map",
+        "[vout]",
+        "-map",
+        "[aout]",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "10",
+        "-g",
+        "9999",
+        "-keyint_min",
+        "9999",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        str(out_path),
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    if res.returncode != 0 or not out_path.is_file():
+        return dur_a, res.stderr or res.stdout or f"Pre-concat ffmpeg exited with code {res.returncode}"
+    return dur_a, None
+
+
 def _list_inputs() -> list[dict[str, Any]]:
     _ensure_sample_source()
     items: list[dict[str, Any]] = []
@@ -313,6 +424,7 @@ def _list_inputs() -> list[dict[str, Any]]:
                 "path": rel,
                 "url": f"/{rel}",
                 "size": path.stat().st_size,
+                "duration": _get_media_duration(path),
             }
         )
     return items
@@ -564,6 +676,17 @@ class CorruHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Input file not found: {input_rel}"})
             return
 
+        mosh_b_rel = str(body.get("mosh_b") or "").strip().lstrip("/")
+        mosh_b_path: Path | None = None
+        if mosh_b_rel:
+            if mosh_b_rel.startswith("samples/"):
+                mosh_b_path = _resolve_under(SAMPLES_DIR, mosh_b_rel.removeprefix("samples/"))
+            else:
+                mosh_b_path = _resolve_under(SAMPLES_DIR, mosh_b_rel)
+            if mosh_b_path is None or not mosh_b_path.is_file():
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Clip B file not found: {mosh_b_rel}"})
+                return
+
         codec = str(body.get("codec", "libx264"))
         if codec not in ("libx264", "mpeg4", "libvpx"):
             codec = "libx264"
@@ -582,9 +705,28 @@ class CorruHandler(BaseHTTPRequestHandler):
             return
 
         UI_OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+        ts_ms = int(time.time() * 1000)
         ext = "webm" if codec == "libvpx" else "mp4"
-        out_name = f"out_{int(time.time() * 1000)}_{seed}.{ext}"
+        out_name = f"out_{ts_ms}_{seed}.{ext}"
         out_path = UI_OUTPUTS_DIR / out_name
+
+        concat_path: Path | None = None
+        transcode_input = input_path
+        mosh_cut: float | None = None
+        if mosh_b_path is not None:
+            concat_path = UI_OUTPUTS_DIR / f"_mosh_concat_{ts_ms}_{seed}.mp4"
+            try:
+                dur_a, concat_err = _concat_mosh_inputs(input_path, mosh_b_path, concat_path)
+            except (subprocess.SubprocessError, ValueError, OSError, json.JSONDecodeError) as exc:
+                concat_path.unlink(missing_ok=True)
+                self._send_json(HTTPStatus.OK, {"ok": False, "error": f"A->B pre-concat failed: {exc}"})
+                return
+            if concat_err is not None:
+                concat_path.unlink(missing_ok=True)
+                self._send_json(HTTPStatus.OK, {"ok": False, "error": "A->B pre-concat failed", "stderr": concat_err})
+                return
+            transcode_input = concat_path
+            mosh_cut = dur_a
 
         cmd = [sys.executable, str(CORRU_CLI), "run", "--seed", str(seed), "--verbose"]
 
@@ -622,6 +764,8 @@ class CorruHandler(BaseHTTPRequestHandler):
                     cmd.extend([f"--hook-{field.replace('_', '-')}", str(float(val))])
             if segments_str:
                 cmd.extend(["--segments", segments_str])
+            if mosh_cut is not None:
+                cmd.extend(["--mosh-cut", f"{mosh_cut:.6f}"])
 
         if codec == "libx264":
             ff_codec = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-b:v", "1200k", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"]
@@ -630,57 +774,61 @@ class CorruHandler(BaseHTTPRequestHandler):
         else:
             ff_codec = ["-c:v", "libvpx", "-b:v", "1200k", "-c:a", "libvorbis", "-b:a", "128k"]
 
-        cmd.extend(["--", "-hide_banner", "-y", "-i", str(input_path), *ff_codec, str(out_path)])
+        cmd.extend(["--", "-hide_banner", "-y", "-i", str(transcode_input), *ff_codec, str(out_path)])
 
-        with CORRU_LOCK:
-            try:
-                proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, timeout=60)
-            except subprocess.TimeoutExpired as exc:
-                stderr = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-                self._send_json(HTTPStatus.OK, {"ok": False, "error": "Transcode timed out after 60s", "stderr": stderr})
+        try:
+            with CORRU_LOCK:
+                try:
+                    proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, timeout=60)
+                except subprocess.TimeoutExpired as exc:
+                    stderr = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+                    self._send_json(HTTPStatus.OK, {"ok": False, "error": "Transcode timed out after 60s", "stderr": stderr})
+                    return
+
+            if proc.returncode != 0 or not out_path.is_file():
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": False,
+                        "error": f"FFmpeg exited with code {proc.returncode}",
+                        "stderr": proc.stderr or proc.stdout or "",
+                    },
+                )
                 return
 
-        if proc.returncode != 0 or not out_path.is_file():
+            probe: dict[str, Any] = {}
+            duration = None
+            try:
+                probe = _probe_media(out_path)
+                raw_dur = probe.get("format", {}).get("duration")
+                duration = round(float(raw_dur), 3) if raw_dur is not None else None
+            except (subprocess.SubprocessError, ValueError, json.JSONDecodeError):
+                pass
+
+            psnr_db, ssim = _measure_psnr_ssim(out_path, transcode_input)
+            aud_rms = _measure_audio_rms(out_path, transcode_input)
+            rel_out = out_path.relative_to(REPO_ROOT).as_posix()
+
             self._send_json(
                 HTTPStatus.OK,
                 {
-                    "ok": False,
-                    "error": f"FFmpeg exited with code {proc.returncode}",
-                    "stderr": proc.stderr or proc.stdout or "",
+                    "ok": True,
+                    "output_url": f"/{rel_out}",
+                    "filename": out_name,
+                    "size": out_path.stat().st_size,
+                    "duration": duration,
+                    "probe": probe,
+                    "stderr": proc.stderr or "",
+                    "metrics": {
+                        "psnr_db": psnr_db,
+                        "ssim": ssim,
+                        "aud_rms": aud_rms,
+                    },
                 },
             )
-            return
-
-        probe: dict[str, Any] = {}
-        duration = None
-        try:
-            probe = _probe_media(out_path)
-            raw_dur = probe.get("format", {}).get("duration")
-            duration = round(float(raw_dur), 3) if raw_dur is not None else None
-        except (subprocess.SubprocessError, ValueError, json.JSONDecodeError):
-            pass
-
-        psnr_db, ssim = _measure_psnr_ssim(out_path, input_path)
-        aud_rms = _measure_audio_rms(out_path, input_path)
-        rel_out = out_path.relative_to(REPO_ROOT).as_posix()
-
-        self._send_json(
-            HTTPStatus.OK,
-            {
-                "ok": True,
-                "output_url": f"/{rel_out}",
-                "filename": out_name,
-                "size": out_path.stat().st_size,
-                "duration": duration,
-                "probe": probe,
-                "stderr": proc.stderr or "",
-                "metrics": {
-                    "psnr_db": psnr_db,
-                    "ssim": ssim,
-                    "aud_rms": aud_rms,
-                },
-            },
-        )
+        finally:
+            if concat_path is not None:
+                concat_path.unlink(missing_ok=True)
 
     def _handle_mutate(self) -> None:
         try:

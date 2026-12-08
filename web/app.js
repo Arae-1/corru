@@ -1,40 +1,40 @@
 (() => {
   const HOOK_CONFIG = [
-    { key: "chroma_shift", env: "CORRU_CHROMA_SHIFT", max: 2.0, group: "video" },
-    { key: "luma_quant", env: "CORRU_LUMA_QUANT", max: 1.0, group: "video" },
-    { key: "color_matrix", env: "CORRU_COLOR_MATRIX", max: 1.0, group: "video" },
-    { key: "slice_jitter", env: "CORRU_SLICE_JITTER", max: 1.0, group: "video" },
-    { key: "temporal_echo", env: "CORRU_TEMPORAL_ECHO", max: 1.0, group: "video" },
-    { key: "bitplane_rot", env: "CORRU_BITPLANE_ROT", max: 1.0, group: "video" },
-    { key: "block_scramble", env: "CORRU_BLOCK_SCRAMBLE", max: 1.0, group: "video" },
-    { key: "scanline_tear", env: "CORRU_SCANLINE_TEAR", max: 1.0, group: "video" },
-    { key: "frame_chaos", env: "CORRU_FRAME_CHAOS", max: 1.0, group: "video" },
-    { key: "header_pts", env: "CORRU_HEADER_PTS", max: 1.0, group: "stream" },
-    { key: "header_meta", env: "CORRU_HEADER_META", max: 1.0, group: "stream" },
-    { key: "audio_drift", env: "CORRU_AUDIO_DRIFT", max: 1.0, group: "audio" },
-    { key: "audio_crush", env: "CORRU_AUDIO_CRUSH", max: 1.0, group: "audio" },
-    { key: "audio_packet", env: "CORRU_AUDIO_PACKET", max: 1.0, group: "audio" },
-    { key: "audio_stutter", env: "CORRU_AUDIO_STUTTER", max: 1.0, group: "audio" },
-    { key: "audio_feedback", env: "CORRU_AUDIO_FEEDBACK", max: 1.0, group: "audio" },
-    { key: "audio_fold", env: "CORRU_AUDIO_FOLD", max: 1.0, group: "audio" },
-    { key: "audio_stereo", env: "CORRU_AUDIO_STEREO", max: 1.0, group: "audio" },
-    { key: "audio_pitch", env: "CORRU_AUDIO_PITCH", max: 1.0, group: "audio" },
-    { key: "packet_nibble", env: "CORRU_PACKET_NIBBLE", max: 1.0, group: "stream" },
-    { key: "chroma_swap", env: "CORRU_CHROMA_SWAP", max: 1.0, group: "video" },
-    { key: "feedback_trail", env: "CORRU_FEEDBACK_TRAIL", max: 1.0, group: "video" },
-    { key: "edge_ring", env: "CORRU_EDGE_RING", max: 1.0, group: "video" },
-    { key: "pixel_melt", env: "CORRU_PIXEL_MELT", max: 1.0, group: "video" },
-    { key: "interlace_hell", env: "CORRU_INTERLACE_HELL", max: 1.0, group: "video" },
-    { key: "audio_robot", env: "CORRU_AUDIO_ROBOT", max: 1.0, group: "audio" },
-    { key: "audio_reverse", env: "CORRU_AUDIO_REVERSE", max: 1.0, group: "audio" },
-    { key: "audio_clip", env: "CORRU_AUDIO_CLIP", max: 1.0, group: "audio" },
-    { key: "demux_rot", env: "CORRU_DEMUX_ROT", max: 1.0, group: "stream" },
-    { key: "decode_skip", env: "CORRU_DECODE_SKIP", max: 1.0, group: "stream" },
-    { key: "nal_smash", env: "CORRU_NAL_SMASH", max: 1.0, group: "stream" },
-    { key: "ref_desync", env: "CORRU_REF_DESYNC", max: 1.0, group: "stream" },
-    { key: "bitstream_chop", env: "CORRU_BITSTREAM_CHOP", max: 1.0, group: "stream" },
-    { key: "mem_poison", env: "CORRU_MEM_POISON", max: 1.0, group: "stream" },
-    { key: "datamosh", env: "CORRU_DATAMOSH", max: 1.0, group: "stream" },
+    { key: "chroma_shift", env: "CORRU_CHROMA_SHIFT", max: 2.0, group: "video", desc: "Chroma plane horizontal/vertical offset shift." },
+    { key: "luma_quant", env: "CORRU_LUMA_QUANT", max: 1.0, group: "video", desc: "Luma quantization bitcrush." },
+    { key: "color_matrix", env: "CORRU_COLOR_MATRIX", max: 1.0, group: "video", desc: "YUV color matrix warp and channel skew." },
+    { key: "slice_jitter", env: "CORRU_SLICE_JITTER", max: 1.0, group: "video", desc: "Horizontal slice displacement jitter." },
+    { key: "temporal_echo", env: "CORRU_TEMPORAL_ECHO", max: 1.0, group: "video", desc: "Previous-frame echo blend." },
+    { key: "bitplane_rot", env: "CORRU_BITPLANE_ROT", max: 1.0, group: "video", desc: "Bitplane XOR and bitmask corruption." },
+    { key: "block_scramble", env: "CORRU_BLOCK_SCRAMBLE", max: 1.0, group: "video", desc: "Macroblock spatial swap and scramble." },
+    { key: "scanline_tear", env: "CORRU_SCANLINE_TEAR", max: 1.0, group: "video", desc: "Horizontal scanline wave and tear." },
+    { key: "frame_chaos", env: "CORRU_FRAME_CHAOS", max: 1.0, group: "video", desc: "Video frame freeze and drop/skip." },
+    { key: "header_pts", env: "CORRU_HEADER_PTS", max: 1.0, group: "stream", desc: "Packet and frame PTS timestamp jitter." },
+    { key: "header_meta", env: "CORRU_HEADER_META", max: 1.0, group: "stream", desc: "Color metadata, container metadata, and keyframe flag skew." },
+    { key: "audio_drift", env: "CORRU_AUDIO_DRIFT", max: 1.0, group: "audio", desc: "Audio sample timing and phase drift." },
+    { key: "audio_crush", env: "CORRU_AUDIO_CRUSH", max: 1.0, group: "audio", desc: "Audio sample-hold and bit-depth crush." },
+    { key: "audio_packet", env: "CORRU_AUDIO_PACKET", max: 1.0, group: "audio", desc: "Encoded audio packet payload nudge." },
+    { key: "audio_stutter", env: "CORRU_AUDIO_STUTTER", max: 1.0, group: "audio", desc: "Micro-buffer stutter, skip, and reverse-grain." },
+    { key: "audio_feedback", env: "CORRU_AUDIO_FEEDBACK", max: 1.0, group: "audio", desc: "Comb-filter feedback delay." },
+    { key: "audio_fold", env: "CORRU_AUDIO_FOLD", max: 1.0, group: "audio", desc: "Wavefolder, asymmetric overdrive, and bit-XOR." },
+    { key: "audio_stereo", env: "CORRU_AUDIO_STEREO", max: 1.0, group: "audio", desc: "Stereo phase wobble, cross-bleed, and delay skew." },
+    { key: "audio_pitch", env: "CORRU_AUDIO_PITCH", max: 1.0, group: "audio", desc: "Varispeed pitch wobble." },
+    { key: "packet_nibble", env: "CORRU_PACKET_NIBBLE", max: 1.0, group: "stream", desc: "Encoded packet nibble flip." },
+    { key: "chroma_swap", env: "CORRU_CHROMA_SWAP", max: 1.0, group: "video", desc: "Chroma plane swap, rotation, and luma bleed." },
+    { key: "feedback_trail", env: "CORRU_FEEDBACK_TRAIL", max: 1.0, group: "video", desc: "Nonlinear bright-pixel feedback persistence and smear." },
+    { key: "edge_ring", env: "CORRU_EDGE_RING", max: 1.0, group: "video", desc: "8x8 block boundary discontinuity and edge ringing." },
+    { key: "pixel_melt", env: "CORRU_PIXEL_MELT", max: 1.0, group: "video", desc: "Luma-driven pixel gravity drip." },
+    { key: "interlace_hell", env: "CORRU_INTERLACE_HELL", max: 1.0, group: "video", desc: "Alternating row temporal mixing and field jitter." },
+    { key: "audio_robot", env: "CORRU_AUDIO_ROBOT", max: 1.0, group: "audio", desc: "Periodic ring modulation and square-wave gating." },
+    { key: "audio_reverse", env: "CORRU_AUDIO_REVERSE", max: 1.0, group: "audio", desc: "Intermittent reverse-tape burst and stereo ping-pong echo." },
+    { key: "audio_clip", env: "CORRU_AUDIO_CLIP", max: 1.0, group: "audio", desc: "Asymmetric clipping and sub-harmonic rectifier." },
+    { key: "demux_rot", env: "CORRU_DEMUX_ROT", max: 1.0, group: "stream", desc: "Incoming non-keyframe video packet payload corruption." },
+    { key: "decode_skip", env: "CORRU_DECODE_SKIP", max: 1.0, group: "stream", desc: "Decoded video frame slice shift and frame hold." },
+    { key: "nal_smash", env: "CORRU_NAL_SMASH", max: 1.0, group: "stream", desc: "Encoded NAL unit payload corruption." },
+    { key: "ref_desync", env: "CORRU_REF_DESYNC", max: 1.0, group: "stream", desc: "Reference frame and packet timestamp desync." },
+    { key: "bitstream_chop", env: "CORRU_BITSTREAM_CHOP", max: 1.0, group: "stream", desc: "Compressed bitstream packet truncation and bitflip." },
+    { key: "mem_poison", env: "CORRU_MEM_POISON", max: 1.0, group: "stream", desc: "Decoded frame buffer memory poison." },
+    { key: "datamosh", env: "CORRU_DATAMOSH", max: 1.0, group: "stream", desc: "Keyframe removal and P-frame motion bloom." },
   ];
 
   const MIN_SEG_LEN = 0.05;
@@ -64,11 +64,17 @@
     libs: [],
     busy: false,
     hookFilter: "all",
+    hookSearch: "",
     globalHooks: createDefaultHooks(1.0),
     segments: [],
     selectedSegmentId: null,
     nextSegmentId: 1,
     duration: 0,
+    durA: 0,
+    durB: 0,
+    moshB: "",
+    syncAB: false,
+    loop: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -112,8 +118,18 @@
     }
   }
 
+  function updateRangePct(input) {
+    if (!input) return;
+    const min = Number(input.min || 0);
+    const max = Number(input.max || 1);
+    const val = Number(input.value || 0);
+    const pct = max > min ? clamp(((val - min) / (max - min)) * 100, 0, 100) : 0;
+    input.style.setProperty("--pct", `${pct.toFixed(2)}%`);
+  }
+
   function applyHookFilter() {
     const filter = state.hookFilter;
+    const query = state.hookSearch.trim().toLowerCase();
     const container = $("hook-sliders");
     for (const row of container.querySelectorAll(".slider-row")) {
       const key = row.dataset.key;
@@ -126,8 +142,21 @@
       } else if (filter !== "all") {
         visible = group === filter;
       }
+      if (visible && query) {
+        visible = key.toLowerCase().includes(query);
+      }
       row.classList.toggle("hidden", !visible);
     }
+  }
+
+  function syncMoshQuickFromTarget() {
+    const quick = $("mosh-quick-slider");
+    const out = $("mosh-quick-val");
+    if (!quick || !out) return;
+    const val = Number(getActiveTargetHooks().datamosh ?? 0);
+    quick.value = String(val);
+    out.textContent = val.toFixed(2);
+    updateRangePct(quick);
   }
 
   function setHookSliderValue(key, val) {
@@ -137,6 +166,7 @@
     if (!input || !out) return;
     input.value = String(num);
     out.textContent = num.toFixed(2);
+    updateRangePct(input);
     const row = input.closest(".slider-row");
     if (row) row.classList.toggle("is-active", num > 0);
   }
@@ -161,12 +191,15 @@
 
   function loadHooksIntoUI(hooks, forceDisable = false) {
     const gInt = Number(hooks.intensity ?? 1.0);
-    $("hook-intensity").value = String(gInt);
+    const intensityInput = $("hook-intensity");
+    intensityInput.value = String(gInt);
     $("val-intensity").textContent = gInt.toFixed(2);
+    updateRangePct(intensityInput);
 
     for (const cfg of HOOK_CONFIG) {
       setHookSliderValue(cfg.key, hooks[cfg.key] ?? 0);
     }
+    syncMoshQuickFromTarget();
     const disabled = !$("use-hooks-input").checked || forceDisable;
     $("hook-sliders").classList.toggle("disabled", disabled);
     updateHookCounts();
@@ -187,6 +220,7 @@
       target[cfg.key] = 0;
       setHookSliderValue(cfg.key, 0);
     }
+    syncMoshQuickFromTarget();
     updateHookCounts();
     applyHookFilter();
     if (markSelectedSegmentCustom()) {
@@ -198,10 +232,21 @@
   function buildHookSliders() {
     const container = $("hook-sliders");
     const intensityInput = $("hook-intensity");
+    updateRangePct(intensityInput);
     intensityInput.addEventListener("input", () => {
       const num = Number(intensityInput.value);
       $("val-intensity").textContent = num.toFixed(2);
+      updateRangePct(intensityInput);
       getActiveTargetHooks().intensity = num;
+      if (markSelectedSegmentCustom()) {
+        renderTimeline();
+      }
+    });
+    intensityInput.addEventListener("dblclick", () => {
+      intensityInput.value = "1.0";
+      $("val-intensity").textContent = "1.00";
+      updateRangePct(intensityInput);
+      getActiveTargetHooks().intensity = 1.0;
       if (markSelectedSegmentCustom()) {
         renderTimeline();
       }
@@ -234,16 +279,27 @@
       input.max = String(cfg.max);
       input.step = "0.01";
       input.value = "0";
+      updateRangePct(input);
 
-      input.addEventListener("input", () => {
-        const num = Number(input.value);
+      const applyHookChange = (num) => {
         out.textContent = num.toFixed(2);
+        updateRangePct(input);
         row.classList.toggle("is-active", num > 0);
         getActiveTargetHooks()[cfg.key] = num;
+        if (cfg.key === "datamosh") {
+          syncMoshQuickFromTarget();
+        }
         updateHookCounts();
+        applyHookFilter();
         if (markSelectedSegmentCustom()) {
           renderTimeline();
         }
+      };
+
+      input.addEventListener("input", () => applyHookChange(Number(input.value)));
+      input.addEventListener("dblclick", () => {
+        input.value = "0";
+        applyHookChange(0);
       });
 
       row.append(head, input);
@@ -264,6 +320,14 @@
         for (const p of document.querySelectorAll("#hook-filters .filter-pill")) {
           p.classList.toggle("active", p === pill);
         }
+        applyHookFilter();
+      });
+    }
+
+    const searchInput = $("hook-search");
+    if (searchInput) {
+      searchInput.addEventListener("input", () => {
+        state.hookSearch = searchInput.value;
         applyHookFilter();
       });
     }
@@ -343,6 +407,7 @@
     const elfInt = preset.elf_intensity ?? 0.25;
     $("elf-intensity-input").value = String(elfInt);
     $("elf-intensity-val").textContent = Number(elfInt).toFixed(2);
+    updateRangePct($("elf-intensity-input"));
 
     setCheckedLibs("elf-libs-list", preset.elf_libs || []);
 
@@ -353,20 +418,45 @@
     loadHooksIntoUI(state.globalHooks, false);
   }
 
-  function renderInputs(selectedPath) {
+  function getInputDurationByPath(path) {
+    if (!path) return 0;
+    const item = state.inputs.find((x) => x.path === path);
+    return item && Number.isFinite(Number(item.duration)) ? Number(item.duration) : 0;
+  }
+
+  function renderInputs(selectedPath, selectedMoshB) {
     const sel = $("input-select");
     const prev = selectedPath || sel.value;
     sel.innerHTML = "";
+
+    const moshSel = $("mosh-b-select");
+    const prevMosh = selectedMoshB !== undefined ? selectedMoshB : (moshSel ? moshSel.value : "");
+    if (moshSel) {
+      moshSel.innerHTML = '<option value="">None (Single Clip)</option>';
+    }
+
     for (const item of state.inputs) {
       const opt = document.createElement("option");
       opt.value = item.path;
       opt.textContent = `${item.name} (${formatBytes(item.size)})`;
       opt.dataset.url = item.url;
       opt.dataset.size = String(item.size);
+      opt.dataset.duration = item.duration != null ? String(item.duration) : "";
       sel.appendChild(opt);
+
+      if (moshSel) {
+        const bOpt = document.createElement("option");
+        bOpt.value = item.path;
+        bOpt.textContent = `${item.name} (${formatBytes(item.size)})`;
+        bOpt.dataset.duration = item.duration != null ? String(item.duration) : "";
+        moshSel.appendChild(bOpt);
+      }
     }
     if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
       sel.value = prev;
+    }
+    if (moshSel && prevMosh && Array.from(moshSel.options).some((o) => o.value === prevMosh)) {
+      moshSel.value = prevMosh;
     }
     updateSourcePlayer();
   }
@@ -379,10 +469,57 @@
     if (!opt) {
       video.removeAttribute("src");
       meta.textContent = "";
+      state.durA = 0;
+      updateMoshState();
       return;
     }
     video.src = opt.dataset.url;
     meta.textContent = formatBytes(Number(opt.dataset.size));
+    state.durA = Number(opt.dataset.duration) || 0;
+    updateMoshState();
+  }
+
+  function updateMoshState() {
+    const moshSel = $("mosh-b-select");
+    const moshPath = moshSel ? moshSel.value : "";
+    const video = $("source-video");
+    const durA = state.durA > 0
+      ? state.durA
+      : (Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0);
+    const durB = moshPath ? getInputDurationByPath(moshPath) : 0;
+
+    state.moshB = moshPath;
+    state.durB = durB;
+    if (durA > 0) {
+      state.duration = durA + (moshPath ? durB : 0);
+    }
+
+    const readout = $("mosh-cut-readout");
+    const cutBtn = $("mosh-cut-only-btn");
+    const marker = $("nle-cut-marker");
+    if (moshPath && durA > 0) {
+      if (readout) {
+        readout.textContent = `Cut @ ${durA.toFixed(2)}s`;
+        readout.classList.add("is-active");
+      }
+      if (cutBtn) cutBtn.disabled = false;
+      if (marker) {
+        const total = getTimelineDuration();
+        const pct = total > 0 ? clamp((durA / total) * 100, 0, 100) : 0;
+        marker.style.left = `${pct}%`;
+        marker.classList.remove("hidden");
+      }
+    } else {
+      if (readout) {
+        readout.textContent = "Single Clip";
+        readout.classList.remove("is-active");
+      }
+      if (cutBtn) cutBtn.disabled = true;
+      if (marker) marker.classList.add("hidden");
+    }
+
+    renderRuler();
+    renderTimeline();
   }
 
   function renderManifests() {
@@ -440,7 +577,7 @@
     }
   }
 
-  async function loadState(selectedInput) {
+  async function loadState(selectedInput, selectedMoshB) {
     const res = await fetch("/api/state");
     const data = await res.json();
     state.presets = data.presets || {};
@@ -478,7 +615,7 @@
       loadHooksIntoUI(state.globalHooks, false);
     }
 
-    renderInputs(selectedInput);
+    renderInputs(selectedInput, selectedMoshB);
     renderManifests();
   }
 
@@ -522,6 +659,15 @@
     globalBtn.classList.remove("active");
   }
 
+  function formatTimecode(sec) {
+    const s = Math.max(0, Number.isFinite(sec) ? sec : 0);
+    const mins = Math.floor(s / 60);
+    const rem = s - mins * 60;
+    const whole = Math.floor(rem);
+    const cs = Math.floor((rem - whole + 1e-6) * 100) % 100;
+    return `${String(mins).padStart(2, "0")}:${String(whole).padStart(2, "0")}.${String(cs).padStart(2, "0")}`;
+  }
+
   function updatePlayheadUI() {
     const video = $("source-video");
     const dur = getTimelineDuration();
@@ -529,6 +675,10 @@
     const pct = dur > 0 ? (t / dur) * 100 : 0;
     $("nle-playhead").style.left = `${pct}%`;
     $("nle-playhead-readout").textContent = `${t.toFixed(2)}s / ${dur.toFixed(2)}s`;
+    const tc = $("transport-timecode");
+    if (tc) {
+      tc.textContent = `${formatTimecode(t)} / ${formatTimecode(dur)}`;
+    }
   }
 
   function renderRuler() {
@@ -540,18 +690,31 @@
     const rawStep = dur / targetTicks;
     const niceSteps = [0.25, 0.5, 1, 2, 5, 10, 15, 30, 60];
     const step = niceSteps.find((s) => s >= rawStep) || Math.ceil(rawStep);
+    const minorStep = step / 4;
 
     for (let t = 0; t <= dur + 1e-6; t += step) {
       const pct = (t / dur) * 100;
-      if (pct > 99.5) continue;
-      const tick = document.createElement("div");
-      tick.className = "nle-tick";
-      tick.style.left = `${pct}%`;
-      const lbl = document.createElement("span");
-      lbl.className = "nle-tick-label";
-      lbl.textContent = `${Number(t.toFixed(2))}s`;
-      tick.appendChild(lbl);
-      ruler.appendChild(tick);
+      if (pct <= 99.5) {
+        const tick = document.createElement("div");
+        tick.className = "nle-tick nle-tick-major";
+        tick.style.left = `${pct}%`;
+        const lbl = document.createElement("span");
+        lbl.className = "nle-tick-label";
+        lbl.textContent = `${Number(t.toFixed(2))}s`;
+        tick.appendChild(lbl);
+        ruler.appendChild(tick);
+      }
+
+      for (let m = 1; m < 4; m += 1) {
+        const mt = t + minorStep * m;
+        if (mt >= dur - 1e-6) break;
+        const mpct = (mt / dur) * 100;
+        if (mpct > 99.5) break;
+        const mtick = document.createElement("div");
+        mtick.className = "nle-tick nle-tick-minor";
+        mtick.style.left = `${mpct}%`;
+        ruler.appendChild(mtick);
+      }
     }
   }
 
@@ -773,6 +936,13 @@
     selectSegment(null);
   }
 
+  function deleteSelectedSegment() {
+    const seg = getSelectedSegment();
+    if (!seg) return;
+    state.segments = state.segments.filter((s) => s.id !== seg.id);
+    selectSegment(null);
+  }
+
   function setupTimelineInteractions() {
     const video = $("source-video");
     const ruler = $("nle-ruler");
@@ -780,9 +950,8 @@
 
     const syncDuration = () => {
       if (Number.isFinite(video.duration) && video.duration > 0) {
-        state.duration = video.duration;
-        renderRuler();
-        renderTimeline();
+        if (state.durA <= 0) state.durA = video.duration;
+        updateMoshState();
       } else {
         updatePlayheadUI();
       }
@@ -843,14 +1012,29 @@
 
       const onMove = (ev) => {
         const dt = ((ev.clientX - startX) / trackWidth) * dur;
+        const playheadTime = clamp(Number.isFinite(video.currentTime) ? video.currentTime : 0, 0, dur);
+        const snapThreshold = dur * 0.015;
         if (mode === "resize-l") {
-          seg.start = round2(clamp(origStart + dt, prevEnd, origEnd - MIN_SEG_LEN));
+          let nextStart = round2(clamp(origStart + dt, prevEnd, origEnd - MIN_SEG_LEN));
+          if (Math.abs(nextStart - playheadTime) <= snapThreshold && playheadTime >= prevEnd && playheadTime <= origEnd - MIN_SEG_LEN) {
+            nextStart = round2(playheadTime);
+          }
+          seg.start = nextStart;
         } else if (mode === "resize-r") {
-          seg.end = round2(clamp(origEnd + dt, origStart + MIN_SEG_LEN, nextStart));
+          let nextEnd = round2(clamp(origEnd + dt, origStart + MIN_SEG_LEN, nextStart));
+          if (Math.abs(nextEnd - playheadTime) <= snapThreshold && playheadTime >= origStart + MIN_SEG_LEN && playheadTime <= nextStart) {
+            nextEnd = round2(playheadTime);
+          }
+          seg.end = nextEnd;
         } else {
           const len = origEnd - origStart;
           const maxStart = Math.max(prevEnd, nextStart - len);
-          const nextSegStart = round2(clamp(origStart + dt, prevEnd, maxStart));
+          let nextSegStart = round2(clamp(origStart + dt, prevEnd, maxStart));
+          if (Math.abs(nextSegStart - playheadTime) <= snapThreshold && playheadTime >= prevEnd && playheadTime <= maxStart) {
+            nextSegStart = round2(playheadTime);
+          } else if (Math.abs(nextSegStart + len - playheadTime) <= snapThreshold && playheadTime - len >= prevEnd && playheadTime - len <= maxStart) {
+            nextSegStart = round2(playheadTime - len);
+          }
           seg.start = nextSegStart;
           seg.end = round2(Math.min(nextStart, nextSegStart + len));
         }
@@ -921,19 +1105,14 @@
       renderTimeline();
     });
 
-    $("nle-seg-delete").addEventListener("click", () => {
-      const seg = getSelectedSegment();
-      if (!seg) return;
-      state.segments = state.segments.filter((s) => s.id !== seg.id);
-      selectSegment(null);
-    });
+    $("nle-seg-delete").addEventListener("click", deleteSelectedSegment);
 
     renderRuler();
     renderTimeline();
     updateHooksTargetUI();
   }
 
-  async function handleUpload(file) {
+  async function handleUpload(file, target = "a") {
     if (!file) return;
     setBusy(true, "uploading");
     try {
@@ -951,7 +1130,11 @@
         setStatus("error", "err");
         return;
       }
-      await loadState(data.path);
+      if (target === "b") {
+        await loadState(undefined, data.path);
+      } else {
+        await loadState(data.path);
+      }
       $("log-output").textContent = `Uploaded ${data.filename} (${formatBytes(data.size)})`;
       setStatus("ok", "ok");
     } catch (err) {
@@ -987,6 +1170,7 @@
 
     const payload = {
       input,
+      mosh_b: $("mosh-b-select").value || "",
       preset: $("preset-select").value || null,
       codec: $("codec-select").value,
       seed: Number($("seed-input").value || 42),
@@ -1148,22 +1332,20 @@
     }
 
     const elfInt = (0.08 + Math.random() * 0.32).toFixed(2);
-    $("elf-intensity-input").value = elfInt;
+    const elfInput = $("elf-intensity-input");
+    elfInput.value = elfInt;
     $("elf-intensity-val").textContent = elfInt;
+    updateRangePct(elfInput);
     $("seed-input").value = String(Math.floor(1 + Math.random() * 999999));
 
     state.globalHooks = buildRandomHooks();
     loadHooksIntoUI(state.globalHooks, false);
   }
 
-  function setupDragAndDrop() {
-    const dropZone = $("source-player-card");
+  function setupDropZone(dropZone, onFile) {
     if (!dropZone) return;
 
     let dragDepth = 0;
-
-    window.addEventListener("dragover", (e) => e.preventDefault());
-    window.addEventListener("drop", (e) => e.preventDefault());
 
     dropZone.addEventListener("dragenter", (e) => {
       e.preventDefault();
@@ -1194,13 +1376,221 @@
       dropZone.classList.remove("drag-over");
       if (state.busy) return;
       const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-      if (file) handleUpload(file);
+      if (file) onFile(file);
     });
+  }
+
+  function setupDragAndDrop() {
+    window.addEventListener("dragover", (e) => e.preventDefault());
+    window.addEventListener("drop", (e) => e.preventDefault());
+    setupDropZone($("source-player-card"), (file) => handleUpload(file, "a"));
+    setupDropZone($("mosh-b-drop"), (file) => handleUpload(file, "b"));
+  }
+
+  function syncOutputVideo(forceSeek = false) {
+    if (!state.syncAB) return;
+    const src = $("source-video");
+    const out = $("output-video");
+    if (!out || !out.src || out.readyState < 1) return;
+    if (forceSeek || Math.abs(out.currentTime - src.currentTime) > 0.08) {
+      const maxT = Number.isFinite(out.duration) && out.duration > 0 ? out.duration : src.currentTime;
+      out.currentTime = clamp(src.currentTime, 0, maxT);
+    }
+  }
+
+  function togglePlayPause() {
+    const src = $("source-video");
+    if (!src || !src.src) return;
+    if (src.paused) {
+      src.play().catch(() => {});
+    } else {
+      src.pause();
+    }
+  }
+
+  function stepFrames(delta) {
+    const src = $("source-video");
+    if (!src || !src.src) return;
+    src.pause();
+    const maxT = Number.isFinite(src.duration) && src.duration > 0 ? src.duration : getTimelineDuration();
+    src.currentTime = clamp((src.currentTime || 0) + delta / 30, 0, maxT);
+    syncOutputVideo(true);
+    updatePlayheadUI();
+  }
+
+  function setupTransportBar() {
+    const src = $("source-video");
+    const out = $("output-video");
+    const playBtn = $("transport-play-btn");
+    const syncBtn = $("transport-sync-btn");
+    const loopBtn = $("transport-loop-btn");
+
+    const updatePlayLabel = () => {
+      playBtn.textContent = src.paused ? "Play" : "Pause";
+    };
+
+    src.addEventListener("play", () => {
+      updatePlayLabel();
+      if (state.syncAB && out.src && out.readyState >= 1) {
+        syncOutputVideo(true);
+        out.play().catch(() => {});
+      }
+    });
+    src.addEventListener("pause", () => {
+      updatePlayLabel();
+      if (state.syncAB && out.src) out.pause();
+    });
+    src.addEventListener("seeked", () => syncOutputVideo(true));
+    src.addEventListener("timeupdate", () => syncOutputVideo(false));
+
+    playBtn.addEventListener("click", togglePlayPause);
+    $("transport-step-back-btn").addEventListener("click", () => stepFrames(-1));
+    $("transport-step-fwd-btn").addEventListener("click", () => stepFrames(1));
+
+    syncBtn.addEventListener("click", () => {
+      state.syncAB = !state.syncAB;
+      syncBtn.classList.toggle("active", state.syncAB);
+      if (state.syncAB) {
+        syncOutputVideo(true);
+        if (!src.paused && out.src && out.readyState >= 1) {
+          out.play().catch(() => {});
+        }
+      }
+    });
+
+    loopBtn.addEventListener("click", () => {
+      state.loop = !state.loop;
+      loopBtn.classList.toggle("active", state.loop);
+      src.loop = state.loop;
+      out.loop = state.loop;
+    });
+  }
+
+  function setupMoshDeck() {
+    const moshSel = $("mosh-b-select");
+    const quick = $("mosh-quick-slider");
+    const cutOnlyBtn = $("mosh-cut-only-btn");
+
+    moshSel.addEventListener("change", updateMoshState);
+    updateRangePct(quick);
+
+    const applyQuickDatamosh = (val) => {
+      const num = clamp(Number(val) || 0, 0, 1);
+      quick.value = String(num);
+      $("mosh-quick-val").textContent = num.toFixed(2);
+      updateRangePct(quick);
+      getActiveTargetHooks().datamosh = num;
+      setHookSliderValue("datamosh", num);
+      updateHookCounts();
+      applyHookFilter();
+      if (markSelectedSegmentCustom()) {
+        renderTimeline();
+      }
+    };
+
+    quick.addEventListener("input", () => applyQuickDatamosh(quick.value));
+    quick.addEventListener("dblclick", () => applyQuickDatamosh(0));
+
+    cutOnlyBtn.addEventListener("click", () => {
+      if (!state.moshB || state.durA <= 0) return;
+      const dur = getTimelineDuration();
+      const start = round2(Math.max(0, state.durA - 0.15));
+      const end = round2(Math.min(dur, state.durA + 1.5));
+      if (end <= start) return;
+
+      $("use-hooks-input").checked = true;
+      const hooks = createDefaultHooks(1.0);
+      hooks.datamosh = 0.85;
+      const seg = {
+        id: state.nextSegmentId++,
+        start,
+        end,
+        mode: "custom",
+        label: "Mosh Cut",
+        hooks,
+      };
+      state.segments = [seg];
+      selectSegment(seg.id);
+    });
+  }
+
+  function setupKeyboardShortcuts() {
+    document.addEventListener("keydown", (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target;
+      if (t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA" || t.isContentEditable)) {
+        return;
+      }
+      if (e.code === "Space") {
+        e.preventDefault();
+        togglePlayPause();
+      } else if (e.key === "s" || e.key === "S") {
+        e.preventDefault();
+        splitAtPlayhead();
+      } else if (e.key === "Delete" || e.key === "Backspace") {
+        if (getSelectedSegment()) {
+          e.preventDefault();
+          deleteSelectedSegment();
+        }
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        stepFrames(-1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        stepFrames(1);
+      }
+    });
+  }
+
+  function renderHelpHooks() {
+    const container = $("help-hooks-list");
+    if (!container) return;
+    container.innerHTML = "";
+    const groups = [
+      { id: "video", title: "Video" },
+      { id: "audio", title: "Audio" },
+      { id: "stream", title: "Stream / Bitstream" },
+    ];
+    for (const grp of groups) {
+      const hooks = HOOK_CONFIG.filter((cfg) => cfg.group === grp.id);
+      const box = document.createElement("div");
+      box.className = "help-hooks-group";
+
+      const title = document.createElement("div");
+      title.className = "help-hooks-group-title";
+      title.textContent = `${grp.title} (${hooks.length})`;
+
+      const table = document.createElement("table");
+      table.className = "help-table help-hooks-table";
+      const tbody = document.createElement("tbody");
+
+      for (const cfg of hooks) {
+        const tr = document.createElement("tr");
+        const tdName = document.createElement("td");
+        const code = document.createElement("code");
+        code.textContent = cfg.key;
+        tdName.appendChild(code);
+
+        const tdDesc = document.createElement("td");
+        tdDesc.textContent = cfg.desc || cfg.env;
+
+        tr.append(tdName, tdDesc);
+        tbody.appendChild(tr);
+      }
+
+      table.appendChild(tbody);
+      box.append(title, table);
+      container.appendChild(box);
+    }
   }
 
   function init() {
     buildHookSliders();
+    renderHelpHooks();
     setupTimelineInteractions();
+    setupTransportBar();
+    setupMoshDeck();
+    setupKeyboardShortcuts();
 
     for (const tab of document.querySelectorAll(".tab")) {
       tab.addEventListener("click", () => switchTab(tab.dataset.tab));
@@ -1210,8 +1600,11 @@
     $("preset-select").addEventListener("change", (e) => {
       if (e.target.value) applyPreset(e.target.value);
     });
-    $("elf-intensity-input").addEventListener("input", (e) => {
+    const elfInput = $("elf-intensity-input");
+    updateRangePct(elfInput);
+    elfInput.addEventListener("input", (e) => {
       $("elf-intensity-val").textContent = Number(e.target.value).toFixed(2);
+      updateRangePct(elfInput);
     });
 
     $("upload-btn").addEventListener("click", () => $("upload-input").click());

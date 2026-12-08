@@ -26,6 +26,7 @@
       <div class="tabs">
         <button type="button" class="tab active" data-tab="transcode">Transcode</button>
         <button type="button" class="tab" data-tab="mutate">Mutate</button>
+        <button type="button" class="tab" data-tab="help">Help</button>
       </div>
     </div>
 
@@ -46,6 +47,17 @@
             </div>
             <video id="output-video" controls preload="metadata"></video>
           </div>
+        </div>
+
+        <div class="transport-bar" id="transport-bar">
+          <div class="transport-controls">
+            <button type="button" id="transport-play-btn" class="btn btn-sm transport-play">Play</button>
+            <button type="button" id="transport-step-back-btn" class="btn btn-sm" title="Step -1 frame">Step -</button>
+            <button type="button" id="transport-step-fwd-btn" class="btn btn-sm" title="Step +1 frame">Step +</button>
+            <button type="button" id="transport-sync-btn" class="btn btn-sm toggle-btn">Sync A/B</button>
+            <button type="button" id="transport-loop-btn" class="btn btn-sm toggle-btn">Loop</button>
+          </div>
+          <span id="transport-timecode" class="transport-timecode">00:00.00 / 00:03.00</span>
         </div>
 
         <div class="metrics-bar">
@@ -94,12 +106,33 @@
         <div class="nle-timeline" id="nle-timeline">
           <div class="nle-ruler" id="nle-ruler"></div>
           <div class="nle-track" id="nle-track"></div>
+          <div class="nle-cut-marker hidden" id="nle-cut-marker" style="left: 0%;"><span class="nle-cut-tag">A &#9986; B</span></div>
           <div class="nle-playhead" id="nle-playhead" style="left: 0%;"></div>
         </div>
       </section>
 
       <section class="bottom-deck">
         <div class="panel deck-left">
+          <fieldset class="group mosh-group" id="mosh-b-drop">
+            <legend class="mosh-legend">
+              <span>Datamosh A &#8594; B</span>
+              <span id="mosh-cut-readout" class="mosh-cut-readout">Single Clip</span>
+            </legend>
+            <label class="field">
+              <span>Clip B</span>
+              <select id="mosh-b-select">
+                <option value="">None (Single Clip)</option>
+              </select>
+            </label>
+            <div class="mosh-quick-row">
+              <label class="field mosh-slider-field">
+                <span>Datamosh <output id="mosh-quick-val">0.00</output></span>
+                <input type="range" id="mosh-quick-slider" min="0" max="1" step="0.01" value="0" />
+              </label>
+              <button type="button" id="mosh-cut-only-btn" class="btn btn-sm btn-amber" disabled>Mosh Cut Only</button>
+            </div>
+          </fieldset>
+
           <fieldset class="group">
             <legend>Codec &amp; ELF</legend>
             <div class="form-grid">
@@ -168,12 +201,15 @@
               <button type="button" id="zero-hooks-btn" class="btn btn-sm">Zero All</button>
             </div>
 
-            <div class="hook-filters" id="hook-filters" role="tablist">
-              <button type="button" class="filter-pill active" data-filter="all">All <span class="pill-count" data-count="all">(0)</span></button>
-              <button type="button" class="filter-pill" data-filter="video">Video <span class="pill-count" data-count="video">(0)</span></button>
-              <button type="button" class="filter-pill" data-filter="audio">Audio <span class="pill-count" data-count="audio">(0)</span></button>
-              <button type="button" class="filter-pill" data-filter="stream">Stream <span class="pill-count" data-count="stream">(0)</span></button>
-              <button type="button" class="filter-pill" data-filter="active">Active <span class="pill-count" data-count="active">(0)</span></button>
+            <div class="hook-filters-row">
+              <div class="hook-filters" id="hook-filters" role="tablist">
+                <button type="button" class="filter-pill active" data-filter="all">All <span class="pill-count" data-count="all">(0)</span></button>
+                <button type="button" class="filter-pill" data-filter="video">Video <span class="pill-count" data-count="video">(0)</span></button>
+                <button type="button" class="filter-pill" data-filter="audio">Audio <span class="pill-count" data-count="audio">(0)</span></button>
+                <button type="button" class="filter-pill" data-filter="stream">Stream <span class="pill-count" data-count="stream">(0)</span></button>
+                <button type="button" class="filter-pill" data-filter="active">Active <span class="pill-count" data-count="active">(0)</span></button>
+              </div>
+              <input type="text" id="hook-search" class="hook-search" placeholder="Filter..." aria-label="Filter hooks" />
             </div>
 
             <div class="slider-grid" id="hook-sliders"></div>
@@ -242,6 +278,99 @@
           <div id="manifest-list" class="manifest-list"></div>
         </fieldset>
       </section>
+    </div>
+
+    <div id="tab-help" class="tab-content">
+      <div class="help-grid">
+        <section class="panel help-card">
+          <h3 class="help-heading">Keyboard Shortcuts</h3>
+          <ul class="help-list help-shortcuts">
+            <li><kbd>Space</kbd><span>Play / Pause active video</span></li>
+            <li><kbd>S</kbd><span>Split timeline at playhead</span></li>
+            <li><kbd>&larr;</kbd> / <kbd>&rarr;</kbd><span>Step playhead by 1/30s</span></li>
+            <li><kbd>Delete</kbd> / <kbd>Backspace</kbd><span>Delete selected segment</span></li>
+            <li><kbd>Double-click slider</kbd><span>Reset hook to 0 (or intensity to 1.0)</span></li>
+          </ul>
+        </section>
+
+        <section class="panel help-card">
+          <h3 class="help-heading">NLE Timeline &amp; A &rarr; B Datamosh</h3>
+          <ul class="help-list">
+            <li>Empty track space renders as clean pass-through (no hook overrides).</li>
+            <li>Click any segment to bind all hook sliders and intensity to that segment.</li>
+            <li>Drag segment edges to trim; edges snap to the playhead when close.</li>
+            <li>Pick <strong>Clip B</strong> in the Mosh deck to expand the timeline to <code>A + B</code> with an <code>A &#x2702; B</code> cut marker.</li>
+            <li>Use <strong>Mosh Cut</strong> to place a dedicated datamosh segment across the cut boundary.</li>
+          </ul>
+        </section>
+
+        <section class="panel help-card help-card-wide">
+          <h3 class="help-heading">ELF Modes &amp; Mutate</h3>
+          <div class="help-table-wrap">
+            <table class="help-table">
+              <thead>
+                <tr>
+                  <th>Mode</th>
+                  <th>Target</th>
+                  <th>Effect</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>quant-skew</code></td>
+                  <td><code>.rodata</code></td>
+                  <td>Perturbs quantizer matrices and QP scaling tables.</td>
+                </tr>
+                <tr>
+                  <td><code>zigzag-swap</code></td>
+                  <td><code>.rodata</code></td>
+                  <td>Permutes DCT zigzag scan order tables.</td>
+                </tr>
+                <tr>
+                  <td><code>float-drift</code></td>
+                  <td><code>.rodata</code></td>
+                  <td>Drifts floating-point filter and color constants.</td>
+                </tr>
+                <tr>
+                  <td><code>rodata-nudge</code></td>
+                  <td><code>.rodata</code></td>
+                  <td>Nudges integer coefficient tables (swscale / filter weights).</td>
+                </tr>
+                <tr>
+                  <td><code>raw-rodata</code></td>
+                  <td><code>.rodata</code></td>
+                  <td>Applies raw byte mutations across read-only data sections.</td>
+                </tr>
+                <tr>
+                  <td><code>text-nudge</code></td>
+                  <td><code>.text</code></td>
+                  <td>Flips or nudges safe instruction immediates in executable code.</td>
+                </tr>
+                <tr>
+                  <td><code>simd-warp</code></td>
+                  <td><code>.text</code></td>
+                  <td>Targets SIMD vector instructions for arithmetic/shuffle warping.</td>
+                </tr>
+                <tr>
+                  <td><code>all</code></td>
+                  <td><code>.rodata + .text</code></td>
+                  <td>Combines all ELF table and code mutations at the chosen intensity.</td>
+                </tr>
+                <tr>
+                  <td><strong>Mutate</strong></td>
+                  <td>Survival fuzzing</td>
+                  <td>Runs randomized ELF trials, keeps survivors that still transcode below Max PSNR and above Min AudRMS, and saves a reusable manifest.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel help-card help-card-wide">
+          <h3 class="help-heading">Runtime Hooks (35)</h3>
+          <div id="help-hooks-list" class="help-hooks-list"></div>
+        </section>
+      </div>
     </div>
   </main>
 
