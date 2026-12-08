@@ -30,6 +30,10 @@
     { key: "audio_clip", env: "CORRU_AUDIO_CLIP", max: 1.0, group: "audio" },
     { key: "demux_rot", env: "CORRU_DEMUX_ROT", max: 1.0, group: "stream" },
     { key: "decode_skip", env: "CORRU_DECODE_SKIP", max: 1.0, group: "stream" },
+    { key: "nal_smash", env: "CORRU_NAL_SMASH", max: 1.0, group: "stream" },
+    { key: "ref_desync", env: "CORRU_REF_DESYNC", max: 1.0, group: "stream" },
+    { key: "bitstream_chop", env: "CORRU_BITSTREAM_CHOP", max: 1.0, group: "stream" },
+    { key: "mem_poison", env: "CORRU_MEM_POISON", max: 1.0, group: "stream" },
   ];
 
   const state = {
@@ -385,6 +389,98 @@
 
     renderInputs(selectedInput);
     renderManifests();
+    refreshSegmentPresetOptions();
+  }
+
+  function populateSegmentTargetSelect(sel, selectedVal = "none") {
+    sel.innerHTML = "";
+    const optNone = document.createElement("option");
+    optNone.value = "none";
+    optNone.textContent = "Clean (None)";
+    sel.appendChild(optNone);
+
+    const optSliders = document.createElement("option");
+    optSliders.value = "sliders";
+    optSliders.textContent = "Current Sliders";
+    sel.appendChild(optSliders);
+
+    for (const name of Object.keys(state.presets)) {
+      const opt = document.createElement("option");
+      opt.value = `preset:${name}`;
+      opt.textContent = `Preset: ${name}`;
+      sel.appendChild(opt);
+    }
+
+    if ([...sel.options].some((o) => o.value === selectedVal)) {
+      sel.value = selectedVal;
+    }
+  }
+
+  function refreshSegmentPresetOptions() {
+    for (const sel of document.querySelectorAll("#segments-list .segment-target")) {
+      populateSegmentTargetSelect(sel, sel.value || "none");
+    }
+  }
+
+  function addSegmentRow(startVal = null, endVal = null, targetVal = "none") {
+    const list = $("segments-list");
+    const rows = list.querySelectorAll(".segment-row");
+    let defaultStart = 0;
+    if (rows.length > 0) {
+      const prevEnd = Number(rows[rows.length - 1].querySelector(".segment-end").value);
+      if (Number.isFinite(prevEnd)) defaultStart = prevEnd;
+    }
+    const start = startVal !== null ? startVal : defaultStart;
+    const end = endVal !== null ? endVal : Number((start + 1.5).toFixed(2));
+
+    const row = document.createElement("div");
+    row.className = "segment-row";
+
+    const startLabel = document.createElement("label");
+    startLabel.className = "segment-field";
+    startLabel.innerHTML = '<span>Start (s)</span><input type="number" class="segment-start" min="0" step="0.1" />';
+    startLabel.querySelector("input").value = String(start);
+
+    const endLabel = document.createElement("label");
+    endLabel.className = "segment-field";
+    endLabel.innerHTML = '<span>End (s)</span><input type="number" class="segment-end" min="0" step="0.1" />';
+    endLabel.querySelector("input").value = String(end);
+
+    const targetLabel = document.createElement("label");
+    targetLabel.className = "segment-field";
+    targetLabel.innerHTML = '<span>Target</span><select class="segment-target"></select>';
+    const targetSel = targetLabel.querySelector("select");
+    populateSegmentTargetSelect(targetSel, targetVal);
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "btn btn-sm segment-remove";
+    removeBtn.textContent = "×";
+    removeBtn.setAttribute("aria-label", "Remove segment");
+    removeBtn.addEventListener("click", () => row.remove());
+
+    row.appendChild(startLabel);
+    row.appendChild(endLabel);
+    row.appendChild(targetLabel);
+    row.appendChild(removeBtn);
+    list.appendChild(row);
+  }
+
+  function collectSegments() {
+    const segments = [];
+    for (const row of document.querySelectorAll("#segments-list .segment-row")) {
+      const start = Number(row.querySelector(".segment-start").value);
+      const end = Number(row.querySelector(".segment-end").value);
+      const target = row.querySelector(".segment-target").value;
+      if (target === "none") {
+        segments.push({ start, end, mode: "none" });
+      } else if (target === "sliders") {
+        segments.push({ start, end, mode: "sliders" });
+      } else if (target.startsWith("preset:")) {
+        segments.push({ start, end, mode: "preset", preset: target.slice("preset:".length) });
+      }
+    }
+    return segments;
   }
 
   async function handleUpload(file) {
@@ -434,6 +530,7 @@
     const selectedLibs = getCheckedLibs("elf-libs-list");
     const elfLibs = selectedLibs.length === state.libs.length ? [] : selectedLibs;
 
+    const segments = collectSegments();
     const payload = {
       input,
       preset: $("preset-select").value || null,
@@ -446,6 +543,9 @@
       use_hooks: $("use-hooks-input").checked,
       hooks,
     };
+    if (segments.length > 0) {
+      payload.segments = segments;
+    }
 
     setBusy(true, "transcoding");
     try {
@@ -658,6 +758,7 @@
     setupDragAndDrop();
 
     $("reset-btn").addEventListener("click", resetLibs);
+    $("add-segment-btn").addEventListener("click", () => addSegmentRow());
     $("run-transcode-btn").addEventListener("click", runTranscode);
     $("randomize-btn").addEventListener("click", randomizeTranscode);
     $("run-mutate-btn").addEventListener("click", runMutate);

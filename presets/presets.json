@@ -257,8 +257,23 @@
       "CORRU_AUDIO_CLIP": 0.55
     }
   },
+  "bitstream-rot": {
+    "description": "NAL unit smashing, reference frame desync, bitstream chopping, memory buffer poisoning, and audio packet nudges.",
+    "elf_mode": ["quant-skew", "zigzag-swap"],
+    "elf_intensity": 0.22,
+    "elf_libs": ["libavcodec.so.62", "libx264.so.165"],
+    "use_hooks": true,
+    "hooks": {
+      "CORRU_INTENSITY": 1.0,
+      "CORRU_NAL_SMASH": 0.55,
+      "CORRU_REF_DESYNC": 0.50,
+      "CORRU_BITSTREAM_CHOP": 0.45,
+      "CORRU_MEM_POISON": 0.40,
+      "CORRU_AUDIO_PACKET": 0.30
+    }
+  },
   "nuclear": {
-    "description": "All 30 runtime corruption hooks active at balanced-heavy levels paired with full ELF binary-table mutation.",
+    "description": "All 34 runtime corruption hooks active at balanced-heavy levels paired with full ELF binary-table mutation.",
     "elf_mode": "all",
     "elf_intensity": 0.35,
     "elf_libs": [],
@@ -294,7 +309,11 @@
       "CORRU_AUDIO_REVERSE": 0.45,
       "CORRU_AUDIO_CLIP": 0.40,
       "CORRU_DEMUX_ROT": 0.35,
-      "CORRU_DECODE_SKIP": 0.30
+      "CORRU_DECODE_SKIP": 0.30,
+      "CORRU_NAL_SMASH": 0.35,
+      "CORRU_REF_DESYNC": 0.35,
+      "CORRU_BITSTREAM_CHOP": 0.30,
+      "CORRU_MEM_POISON": 0.30
     }
   }
 }

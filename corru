@@ -82,6 +82,10 @@ HOOK_FIELDS: dict[str, str] = {
     "audio_clip": "CORRU_AUDIO_CLIP",
     "demux_rot": "CORRU_DEMUX_ROT",
     "decode_skip": "CORRU_DECODE_SKIP",
+    "nal_smash": "CORRU_NAL_SMASH",
+    "ref_desync": "CORRU_REF_DESYNC",
+    "bitstream_chop": "CORRU_BITSTREAM_CHOP",
+    "mem_poison": "CORRU_MEM_POISON",
 }
 
 
@@ -180,6 +184,48 @@ def build_runtime_env(
     return env
 
 
+def _expand_segments_spec(segments_str: str, presets: dict[str, dict[str, Any]]) -> str:
+    """Expand preset=<name> tokens in a CORRU_SEGMENTS schedule string."""
+    expanded_segments: list[str] = []
+    for raw_seg in segments_str.split(";"):
+        seg = raw_seg.strip()
+        if not seg:
+            continue
+        if ":" not in seg:
+            expanded_segments.append(seg)
+            continue
+        time_part, spec_part = seg.split(":", 1)
+        time_part = time_part.strip()
+        spec_part = spec_part.strip()
+        if not spec_part or spec_part == "none":
+            expanded_segments.append(f"{time_part}:{spec_part or 'none'}")
+            continue
+
+        items: list[str] = []
+        for raw_kv in spec_part.split(","):
+            kv = raw_kv.strip()
+            if not kv or "=" not in kv:
+                continue
+            key, val = kv.split("=", 1)
+            key = key.strip()
+            val = val.strip()
+            if key == "preset":
+                if val not in presets:
+                    raise ValueError(f"unknown preset '{val}' in --segments")
+                preset = presets[val]
+                if not preset.get("use_hooks", True):
+                    continue
+                for env_key, pval in preset.get("hooks", {}).items():
+                    field_name = env_key.removeprefix("CORRU_").lower()
+                    items.append(f"{field_name}={pval}")
+            else:
+                items.append(f"{key}={val}")
+
+        resolved_spec = ",".join(items) if items else "none"
+        expanded_segments.append(f"{time_part}:{resolved_spec}")
+    return ";".join(expanded_segments)
+
+
 def execute_corru_run(
     ffmpeg_args: list[str],
     preset_name: str | None = None,
@@ -193,6 +239,7 @@ def execute_corru_run(
     no_hooks: bool = False,
     verbose: bool = False,
     hook_overrides: dict[str, float | None] | None = None,
+    segments: str | None = None,
 ) -> int:
     """Resolve configuration, prepare binaries/libs, and run ffmpeg."""
     presets = load_presets()
@@ -228,8 +275,10 @@ def execute_corru_run(
             verbose=verbose,
         )
 
-    has_explicit_hook = bool(hook_overrides and any(v is not None for v in hook_overrides.values())) or (
-        intensity is not None
+    has_explicit_hook = (
+        bool(hook_overrides and any(v is not None for v in hook_overrides.values()))
+        or (intensity is not None)
+        or bool(segments and segments.strip())
     )
     if manifest_path and not preset_name:
         use_hooks = (not no_hooks) and has_explicit_hook
@@ -249,6 +298,15 @@ def execute_corru_run(
         for field_name, val in hook_overrides.items():
             if val is not None:
                 hooks_env[HOOK_FIELDS[field_name]] = str(val)
+
+    if segments and segments.strip():
+        try:
+            expanded_segments = _expand_segments_spec(segments, presets)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        if expanded_segments:
+            hooks_env["CORRU_SEGMENTS"] = expanded_segments
 
     env = build_runtime_env(use_hooks=use_hooks, hooks_env=hooks_env, verbose=verbose)
     ffmpeg_bin = WORK_PATCHED / "ffmpeg"
@@ -327,6 +385,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         no_hooks=args.no_hooks,
         verbose=args.verbose,
         hook_overrides=hook_overrides,
+        segments=args.segments,
     )
 
 
@@ -851,6 +910,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--manifest", help="Path to saved mutation manifest JSON to apply")
     p_run.add_argument("--no-elf", action="store_true", help="Disable ELF table mutations")
     p_run.add_argument("--no-hooks", action="store_true", help="Disable LD_PRELOAD runtime hooks")
+    p_run.add_argument("--segments", help="Time-segment schedule (CORRU_SEGMENTS), supports preset=<name>")
     p_run.add_argument("--verbose", action="store_true", help="Enable verbose logging")
     for field in HOOK_FIELDS:
         flag = f"--hook-{field.replace('_', '-')}"

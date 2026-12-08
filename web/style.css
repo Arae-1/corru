@@ -630,3 +630,49 @@ video {
   overflow-y: auto;
   color: var(--text);
 }
+
+.segments-toolbar {
+  display: flex;
+  justify-content: flex-start;
+  margin-bottom: 8px;
+}
+
+.segments-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.segment-row {
+  display: grid;
+  grid-template-columns: 76px 76px minmax(0, 1fr) 28px;
+  gap: 6px;
+  align-items: center;
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 6px;
+}
+
+.segment-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.segment-field input,
+.segment-field select {
+  width: 100%;
+  font-size: 11px;
+  padding: 4px 6px;
+}
+
+.segment-remove {
+  align-self: end;
+  height: 26px;
+  padding: 0;
+  font-size: 14px;
+  line-height: 1;
+}

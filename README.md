@@ -74,6 +74,7 @@ Available options for `run`:
 - `--manifest <path>`: Apply a saved mutation manifest file to `work/patched/`.
 - `--no-elf`: Disable ELF table mutations.
 - `--no-hooks`: Disable runtime hooks.
+- `--segments <str>`: Set a time-segment schedule for `CORRU_SEGMENTS`.
 - `--verbose`: Print the resolved configuration and enable `CORRU_VERBOSE`.
 - `--hook-chroma-shift <float>`: Override `CORRU_CHROMA_SHIFT`.
 - `--hook-luma-quant <float>`: Override `CORRU_LUMA_QUANT`.
@@ -105,6 +106,21 @@ Available options for `run`:
 - `--hook-audio-clip <float>`: Override `CORRU_AUDIO_CLIP`.
 - `--hook-demux-rot <float>`: Override `CORRU_DEMUX_ROT`.
 - `--hook-decode-skip <float>`: Override `CORRU_DECODE_SKIP`.
+- `--hook-nal-smash <float>`: Override `CORRU_NAL_SMASH`.
+- `--hook-ref-desync <float>`: Override `CORRU_REF_DESYNC`.
+- `--hook-bitstream-chop <float>`: Override `CORRU_BITSTREAM_CHOP`.
+- `--hook-mem-poison <float>`: Override `CORRU_MEM_POISON`.
+
+Use `--segments` to apply different hook settings across time ranges in seconds:
+
+```bash
+./corru run --segments "0-1.5:none;1.5-3.0:preset=bitstream-rot" -- -i input.mp4 -c:v libx264 -c:a aac output.mp4
+```
+
+Separate segments with `;`.
+Write each segment as `<start>-<end>:<spec>`.
+Set `<spec>` to `none`, `preset=<name>`, or comma-separated `key=val` pairs.
+The `corru` command expands `preset=<name>` into `key=val` pairs before it runs FFmpeg.
 
 ### `mutate`
 
@@ -168,7 +184,7 @@ Click `Randomize` to set random hook sliders, ELF modes, ELF intensity, and seed
 
 ## Presets
 
-`presets/presets.json` defines 15 presets:
+`presets/presets.json` defines 16 presets:
 - `subtle-rot`: Combines light `quant-skew` and `float-drift` with mild `temporal_echo`, `chroma_shift`, `luma_quant`, `audio_drift`, and `audio_crush`.
 - `chroma-bleed`: Combines `libswscale.so.9` `rodata-nudge` with `color_matrix`, `chroma_shift`, and light `audio_drift`.
 - `quant-melt`: Combines `quant-skew` and `zigzag-swap` with `luma_quant`, `audio_crush`, `audio_packet`, and `packet_nibble`.
@@ -183,7 +199,8 @@ Click `Randomize` to set random hook sliders, ELF modes, ELF intensity, and seed
 - `datamosh-rot`: Combines `quant-skew` and `zigzag-swap` with `demux_rot`, `decode_skip`, `frame_chaos`, `packet_nibble`, and `audio_stutter`.
 - `acid-melt`: Combines `simd-warp` with `pixel_melt`, `feedback_trail`, `chroma_swap`, `edge_ring`, `audio_reverse`, and `audio_pitch`.
 - `interlace-cursed`: Combines `rodata-nudge` with `interlace_hell`, `scanline_tear`, `block_scramble`, `audio_robot`, and `audio_clip`.
-- `nuclear`: Combines `all` ELF table mutations at `0.35` intensity with all 30 runtime hooks.
+- `bitstream-rot`: Combines `quant-skew` and `zigzag-swap` with `nal_smash`, `ref_desync`, `bitstream_chop`, `mem_poison`, and `audio_packet`.
+- `nuclear`: Combines `all` ELF table mutations at `0.35` intensity with all 34 runtime hooks.
 
 ## Environment Variables
 
@@ -220,4 +237,9 @@ Click `Randomize` to set random hook sliders, ELF modes, ELF intensity, and seed
 - `CORRU_AUDIO_CLIP`: Asymmetric clipping and sub-harmonic rectifier strength from `0.0` to `1.0`.
 - `CORRU_DEMUX_ROT`: Incoming non-keyframe video packet payload corruption strength from `0.0` to `1.0`.
 - `CORRU_DECODE_SKIP`: Decoded video frame slice shift and frame hold strength from `0.0` to `1.0`.
+- `CORRU_NAL_SMASH`: Encoded NAL unit payload corruption strength from `0.0` to `1.0`.
+- `CORRU_REF_DESYNC`: Reference frame and packet timestamp desync strength from `0.0` to `1.0`.
+- `CORRU_BITSTREAM_CHOP`: Compressed bitstream packet truncation and bitflip strength from `0.0` to `1.0`.
+- `CORRU_MEM_POISON`: Decoded frame buffer memory poison strength from `0.0` to `1.0`.
+- `CORRU_SEGMENTS`: Time-segment schedule formatted as `<start>-<end>:<spec>` items separated by `;`.
 - `CORRU_VERBOSE`: Set to `1` to print hook initialization details to `stderr`.

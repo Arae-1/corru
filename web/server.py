@@ -97,10 +97,58 @@ HOOK_FIELDS = [
     "audio_clip",
     "demux_rot",
     "decode_skip",
+    "nal_smash",
+    "ref_desync",
+    "bitstream_chop",
+    "mem_poison",
 ]
 
 MEDIA_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi"}
 CORRU_LOCK = threading.Lock()
+
+
+def _serialize_segments(raw_segments: Any, global_hooks: dict[str, Any]) -> str:
+    """Serialize request segments list or string into CORRU_SEGMENTS format."""
+    if not raw_segments:
+        return ""
+    if isinstance(raw_segments, str):
+        return raw_segments.strip()
+    if not isinstance(raw_segments, list):
+        raise ValueError("segments must be a list or string")
+
+    parts: list[str] = []
+    for seg in raw_segments:
+        if not isinstance(seg, dict):
+            raise ValueError("each segment must be an object")
+        start = float(seg.get("start", 0.0))
+        end = float(seg.get("end", 0.0))
+        if end <= start:
+            raise ValueError(f"segment end ({end}) must be greater than start ({start})")
+
+        mode = str(seg.get("mode", "none")).strip()
+        if mode == "none":
+            spec = "none"
+        elif mode == "preset":
+            preset_name = str(seg.get("preset") or "").strip()
+            if not preset_name:
+                raise ValueError("preset segment requires a preset name")
+            spec = f"preset={preset_name}"
+        elif mode in ("sliders", "current", "custom"):
+            seg_hooks = seg.get("hooks") if isinstance(seg.get("hooks"), dict) else global_hooks
+            kvs: list[str] = []
+            intensity_val = seg_hooks.get("intensity", seg_hooks.get("CORRU_INTENSITY"))
+            if intensity_val is not None:
+                kvs.append(f"intensity={float(intensity_val)}")
+            for field in HOOK_FIELDS:
+                val = seg_hooks.get(field, seg_hooks.get(f"CORRU_{field.upper()}"))
+                if val is not None and float(val) > 0.0:
+                    kvs.append(f"{field}={float(val)}")
+            spec = ",".join(kvs) if kvs else "none"
+        else:
+            raise ValueError(f"unknown segment mode: {mode}")
+
+        parts.append(f"{start:g}-{end:g}:{spec}")
+    return ";".join(parts)
 
 
 def _safe_filename(name: str, default: str = "upload.mp4") -> str:
@@ -526,6 +574,11 @@ class CorruHandler(BaseHTTPRequestHandler):
         use_hooks = bool(body.get("use_hooks", True))
         hooks = body.get("hooks") or {}
         manifest = str(body.get("manifest") or "").strip()
+        try:
+            segments_str = _serialize_segments(body.get("segments"), hooks)
+        except (TypeError, ValueError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid segments: {exc}"})
+            return
 
         UI_OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
         ext = "webm" if codec == "libvpx" else "mp4"
@@ -566,6 +619,8 @@ class CorruHandler(BaseHTTPRequestHandler):
                 val = hooks.get(field, hooks.get(f"CORRU_{field.upper()}"))
                 if val is not None:
                     cmd.extend([f"--hook-{field.replace('_', '-')}", str(float(val))])
+            if segments_str:
+                cmd.extend(["--segments", segments_str])
 
         if codec == "libx264":
             ff_codec = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-b:v", "1200k", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"]
