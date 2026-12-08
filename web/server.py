@@ -1220,7 +1220,7 @@ def _run_transcode_job(job_id: str, params: dict[str, Any]) -> None:
     UI_OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
     ts_ms = int(time.time() * 1000)
     ext = "webm" if codec == "libvpx" else "mp4"
-    out_name = f"out_{ts_ms}_{seed}.{ext}"
+    out_name = f"out_{ts_ms}_{job_id[:6]}_{seed}.{ext}"
     out_path = UI_OUTPUTS_DIR / out_name
 
     concat_path: Path | None = None
@@ -1253,7 +1253,7 @@ def _run_transcode_job(job_id: str, params: dict[str, Any]) -> None:
                 transcode_input = v1[0]["path"]
             else:
                 _update_job(job_id, stage="preparing", progress=0.02)
-                concat_path = UI_OUTPUTS_DIR / f"_nle_{ts_ms}.mp4"
+                concat_path = UI_OUTPUTS_DIR / f"_nle_{job_id}.mp4"
                 try:
                     mosh_cuts_str, nle_err = _assemble_nle_timeline(
                         v1, v2, a1, concat_path, on_progress=_on_nle_progress
@@ -1274,7 +1274,7 @@ def _run_transcode_job(job_id: str, params: dict[str, Any]) -> None:
             ):
                 transcode_input = parsed_clips[0]["path"]
             else:
-                concat_path = UI_OUTPUTS_DIR / f"_seq_{ts_ms}.mp4"
+                concat_path = UI_OUTPUTS_DIR / f"_seq_{job_id}.mp4"
                 try:
                     mosh_cuts_str, seq_err = _concat_sequence_clips(
                         parsed_clips, concat_path, on_progress=_on_concat_progress
@@ -1290,7 +1290,7 @@ def _run_transcode_job(job_id: str, params: dict[str, Any]) -> None:
             assert input_path is not None
             transcode_input = input_path
             if mosh_b_path is not None:
-                concat_path = UI_OUTPUTS_DIR / f"_mosh_concat_{ts_ms}_{seed}.mp4"
+                concat_path = UI_OUTPUTS_DIR / f"_mosh_concat_{job_id}.mp4"
                 try:
                     dur_a, concat_err = _concat_mosh_inputs(
                         input_path, mosh_b_path, concat_path, on_progress=_on_concat_progress
