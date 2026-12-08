@@ -331,7 +331,40 @@ def _serialize_segments(
             explicit_segs.append((start, end, f"preset={preset_name}"))
         elif mode in ("sliders", "current", "custom"):
             seg_hooks = seg.get("hooks") if isinstance(seg.get("hooks"), dict) else global_hooks
-            explicit_segs.append((start, end, _serialize_flat_hooks(seg_hooks)))
+            fade_in = max(0.0, float(seg.get("fade_in") or 0.0)) if mode == "custom" else 0.0
+            fade_out = max(0.0, float(seg.get("fade_out") or 0.0)) if mode == "custom" else 0.0
+            seg_len = end - start
+            total_fade = fade_in + fade_out
+            if total_fade > seg_len:
+                scale = seg_len / total_fade
+                fade_in *= scale
+                fade_out *= scale
+
+            has_active_hooks = any(
+                (val := seg_hooks.get(field, seg_hooks.get(f"CORRU_{field.upper()}"))) is not None
+                and float(val) > 0.0
+                for field in HOOK_FIELDS
+            )
+
+            if (fade_in > 1e-4 or fade_out > 1e-4) and has_active_hooks:
+                intensity_val = seg_hooks.get("intensity", seg_hooks.get("CORRU_INTENSITY"))
+                if intensity_val is None:
+                    intensity_val = 1.0
+                zero_hooks: dict[str, Any] = {"intensity": intensity_val}
+                for field in HOOK_FIELDS:
+                    zero_hooks[field] = 0.0
+
+                mid_start = start + fade_in if fade_in > 1e-4 else start
+                mid_end = end - fade_out if fade_out > 1e-4 else end
+
+                if fade_in > 1e-4:
+                    explicit_segs.append((start, mid_start, _serialize_ramp_hooks(zero_hooks, seg_hooks)))
+                if mid_end - mid_start > 1e-4:
+                    explicit_segs.append((mid_start, mid_end, _serialize_flat_hooks(seg_hooks)))
+                if fade_out > 1e-4:
+                    explicit_segs.append((mid_end, end, _serialize_ramp_hooks(seg_hooks, zero_hooks)))
+            else:
+                explicit_segs.append((start, end, _serialize_flat_hooks(seg_hooks)))
         else:
             raise ValueError(f"unknown segment mode: {mode}")
 

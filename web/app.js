@@ -271,6 +271,8 @@
   function cloneSegment(s) {
     return {
       ...s,
+      fade_in: Math.max(0, Number(s.fade_in) || 0),
+      fade_out: Math.max(0, Number(s.fade_out) || 0),
       hooks: cloneHooks(s.hooks),
     };
   }
@@ -435,6 +437,7 @@
     mutedTracks: createDefaultMutedTracks(),
     segments: [],
     selection: { type: null, id: null }, // type: 'v1' | 'v2' | 'a1' | 'a2' | 'a3' | 'seam' | 'fx'
+    selectedKeyframe: null, // { kind: 'global' | 'v2', t, v2Id }
     lastClickedTrack: null,
     nextId: 1,
     playheadSec: 0,
@@ -500,6 +503,7 @@
     state.globalHooks = cloneHooks(snap.globalHooks);
     state.globalKeyframes = cloneKeyframes(snap.globalKeyframes);
     state.selection = snap.selected ? { ...snap.selected } : { type: null, id: null };
+    state.selectedKeyframe = null;
     state.nextId = Math.max(state.nextId, snap.nextId || 1);
 
     if ($("elf-mode-select") && snap.elfMode !== undefined) $("elf-mode-select").value = snap.elfMode;
@@ -1146,7 +1150,7 @@
   }
 
   function updateGlobalKeyframeDiamondsActive() {
-    const track = $("nle-fx-track");
+    const track = $("nle-gfx-track");
     if (!track) return;
     track.querySelectorAll(".fx-kf-diamond").forEach((el) => {
       const kfT = Number(el.dataset.kfT);
@@ -1900,6 +1904,8 @@
       start,
       end,
       mode: "custom",
+      fade_in: 0,
+      fade_out: 0,
       hooks: cloneHooks(state.globalHooks),
     };
     state.segments.push(seg);
@@ -2559,6 +2565,7 @@
 
   function selectItem(type, id) {
     state.selection = { type, id };
+    state.selectedKeyframe = null;
     if (type === "v1" || type === "seam") state.lastClickedTrack = "v1";
     else if (type === "v2") state.lastClickedTrack = "v2";
     else if (isAudioTrack(type)) state.lastClickedTrack = type;
@@ -2628,7 +2635,45 @@
   }
 
   function deleteSelected(ripple = false) {
+    if (state.selectedKeyframe) {
+      const sk = state.selectedKeyframe;
+      if (sk.kind === "global" && Array.isArray(state.globalKeyframes)) {
+        const idx = state.globalKeyframes.findIndex((k) => Math.abs(k.t - sk.t) <= 0.02);
+        if (idx >= 0) {
+          pushHistory();
+          state.globalKeyframes.splice(idx, 1);
+          state.selectedKeyframe = null;
+          if (state.globalKeyframes.length === 0) {
+            if (!getSelectedFxSegment()) syncHooksUI(state.globalHooks);
+          } else {
+            syncSlidersToPlayhead();
+          }
+          renderAll();
+          return;
+        }
+      } else if (sk.kind === "v2") {
+        const clip = state.v2.find((c) => c.id === sk.v2Id);
+        const kfs = clip && Array.isArray(clip.keyframes) ? clip.keyframes : [];
+        const idx = kfs.findIndex((k) => Math.abs(k.t - sk.t) <= 0.02);
+        if (idx >= 0) {
+          pushHistory();
+          kfs.splice(idx, 1);
+          state.selectedKeyframe = null;
+          renderAll();
+          return;
+        }
+      }
+      state.selectedKeyframe = null;
+    }
+
     const { type, id } = state.selection;
+    if (type === null && Array.isArray(state.globalKeyframes)) {
+      const hasAtPlayhead = state.globalKeyframes.some((k) => Math.abs(k.t - state.playheadSec) <= 0.05);
+      if (hasAtPlayhead) {
+        deleteGlobalKeyframeAtPlayhead();
+        return;
+      }
+    }
     if (!type || id === null) return;
     if (type !== "v1" && type !== "v2" && !isAudioTrack(type) && type !== "fx") return;
     pushHistory();
@@ -2889,7 +2934,28 @@
     const seg = state.segments.find((s) => t >= s.start && t <= s.end);
     if (seg) {
       if (seg.mode === "none") return null;
-      if (seg.mode === "custom") return seg.hooks;
+      if (seg.mode === "custom") {
+        const segLen = Math.max(0.0001, seg.end - seg.start);
+        let fi = Math.max(0, Number(seg.fade_in) || 0);
+        let fo = Math.max(0, Number(seg.fade_out) || 0);
+        if (fi + fo > segLen) {
+          const scale = segLen / (fi + fo);
+          fi *= scale;
+          fo *= scale;
+        }
+        let env = 1;
+        if (fi > 0 && t < seg.start + fi) {
+          env = clamp((t - seg.start) / fi, 0, 1);
+        } else if (fo > 0 && t > seg.end - fo) {
+          env = clamp((seg.end - t) / fo, 0, 1);
+        }
+        if (env >= 0.9999) return seg.hooks;
+        const scaled = {};
+        for (const [k, v] of Object.entries(seg.hooks || {})) {
+          scaled[k] = k === "intensity" ? v : (Number(v) || 0) * env;
+        }
+        return scaled;
+      }
     }
     if (Array.isArray(state.globalKeyframes) && state.globalKeyframes.length >= 1) {
       return interpolateGlobalKeyframes(t);
@@ -3848,6 +3914,14 @@
       kfEl.className = "v2-kf-diamond";
       const absT = round2(start + kf.t);
       if (Math.abs(absT - state.playheadSec) <= 0.05) kfEl.classList.add("active");
+      if (
+        state.selectedKeyframe &&
+        state.selectedKeyframe.kind === "v2" &&
+        state.selectedKeyframe.v2Id === clip.id &&
+        Math.abs(kf.t - state.selectedKeyframe.t) <= 0.02
+      ) {
+        kfEl.classList.add("selected-kf");
+      }
       const kfPct = eff > 0 ? clamp((kf.t / eff) * 100, 0, 100) : 0;
       kfEl.style.left = `${kfPct.toFixed(3)}%`;
       kfEl.dataset.v2Id = String(clip.id);
@@ -3857,7 +3931,10 @@
         if (e.button !== 0) return;
         e.stopPropagation();
         selectItem("v2", clip.id);
-        startV2KeyframeDrag(e, clip, kf, kfEl);
+        state.selectedKeyframe = { kind: "v2", t: kf.t, v2Id: clip.id };
+        const freshEl = $("nle-v2-track")?.querySelector(`.v2-kf-diamond[data-v2-id="${clip.id}"][data-v2-kf-t="${kf.t}"]`) || kfEl;
+        freshEl.classList.add("selected-kf");
+        startV2KeyframeDrag(e, clip, kf, freshEl);
       });
       el.appendChild(kfEl);
     }
@@ -3889,6 +3966,9 @@
         hideSnapLine();
       }
       kf.t = round2(nextT);
+      if (state.selectedKeyframe && state.selectedKeyframe.kind === "v2" && state.selectedKeyframe.v2Id === clip.id) {
+        state.selectedKeyframe.t = kf.t;
+      }
       const pct = effDur > 0 ? clamp((kf.t / effDur) * 100, 0, 100) : 0;
       diamond.style.left = `${pct.toFixed(3)}%`;
       diamond.dataset.v2KfT = String(kf.t);
@@ -3944,6 +4024,9 @@
         hideSnapLine();
       }
       kf.t = round2(nextT);
+      if (state.selectedKeyframe && state.selectedKeyframe.kind === "global") {
+        state.selectedKeyframe.t = kf.t;
+      }
       const tlDur = Math.max(0.01, getTimelineDuration());
       const pct = clamp((kf.t / tlDur) * 100, 0, 100);
       diamond.style.left = `${pct.toFixed(3)}%`;
@@ -3978,86 +4061,127 @@
 
   function renderFxTrack() {
     const track = $("nle-fx-track");
-    let rampSvg = $("fx-ramp-svg");
-    if (!rampSvg) {
-      rampSvg = document.createElementNS(SVG_NS, "svg");
-      rampSvg.id = "fx-ramp-svg";
-      rampSvg.setAttribute("class", "fx-ramp-svg");
-      rampSvg.setAttribute("viewBox", "0 0 1000 100");
-      rampSvg.setAttribute("preserveAspectRatio", "none");
-    }
+    const gfxTrack = $("nle-gfx-track");
     track.innerHTML = "";
-    track.appendChild(rampSvg);
     const kfs = Array.isArray(state.globalKeyframes) ? state.globalKeyframes : [];
-    if (state.segments.length === 0 && kfs.length === 0) {
-      rampSvg.innerHTML = "";
+    const dur = getTimelineDuration();
+
+    if (state.segments.length === 0) {
       const emptyEl = document.createElement("div");
       emptyEl.className = "nle-track-empty";
       emptyEl.textContent = "Pass-through";
       track.appendChild(emptyEl);
-      updateGlobalKeyframeControlsState();
-      return;
+    } else {
+      sortSegments();
+      state.segments.forEach((seg, idx) => {
+        const el = document.createElement("div");
+        el.className = "nle-segment";
+        el.dataset.segId = String(seg.id);
+        if (seg.mode === "none") el.classList.add("clean");
+        if (state.selection.type === "fx" && state.selection.id === seg.id) el.classList.add("selected");
+        el.style.left = `${((seg.start / dur) * 100).toFixed(3)}%`;
+        el.style.width = `${Math.max(1.0, ((seg.end - seg.start) / dur) * 100).toFixed(3)}%`;
+
+        const segLen = Math.max(0.0001, seg.end - seg.start);
+        let fi = Math.max(0, Number(seg.fade_in) || 0);
+        let fo = Math.max(0, Number(seg.fade_out) || 0);
+        if (fi + fo > segLen) {
+          const scale = segLen / (fi + fo);
+          fi *= scale;
+          fo *= scale;
+        }
+        if ((fi > 0 || fo > 0) && seg.mode !== "none") {
+          const leftPct = ((fi / segLen) * 100).toFixed(2);
+          const rightPct = (100 - (fo / segLen) * 100).toFixed(2);
+          const rampEl = document.createElement("div");
+          rampEl.className = "nle-seg-ramp";
+          rampEl.style.clipPath = `polygon(0% 100%, ${leftPct}% 0%, ${rightPct}% 0%, 100% 100%)`;
+          el.appendChild(rampEl);
+        }
+
+        const activeN = countActiveHooks(seg.hooks);
+        const labelSpan = document.createElement("span");
+        labelSpan.className = "nle-seg-label";
+        labelSpan.textContent = seg.mode === "none" ? `FX #${idx + 1} (Clean)` : `FX #${idx + 1} (${activeN})`;
+        el.appendChild(labelSpan);
+
+        const hL = document.createElement("div");
+        hL.className = "nle-handle-l";
+        hL.addEventListener("mousedown", (e) => {
+          e.stopPropagation();
+          selectItem("fx", seg.id);
+          startFxDrag(e, seg, "resize-l");
+        });
+
+        const hR = document.createElement("div");
+        hR.className = "nle-handle-r";
+        hR.addEventListener("mousedown", (e) => {
+          e.stopPropagation();
+          selectItem("fx", seg.id);
+          startFxDrag(e, seg, "resize-r");
+        });
+
+        el.addEventListener("mousedown", (e) => {
+          e.stopPropagation();
+          selectItem("fx", seg.id);
+          startFxDrag(e, seg, "move");
+        });
+
+        el.append(hL, hR);
+        track.appendChild(el);
+      });
     }
-    const dur = getTimelineDuration();
-    sortSegments();
-    state.segments.forEach((seg, idx) => {
-      const el = document.createElement("div");
-      el.className = "nle-segment";
-      el.dataset.segId = String(seg.id);
-      if (seg.mode === "none") el.classList.add("clean");
-      if (state.selection.type === "fx" && state.selection.id === seg.id) el.classList.add("selected");
-      el.style.left = `${((seg.start / dur) * 100).toFixed(3)}%`;
-      el.style.width = `${Math.max(1.0, ((seg.end - seg.start) / dur) * 100).toFixed(3)}%`;
 
-      const activeN = countActiveHooks(seg.hooks);
-      el.textContent = seg.mode === "none" ? `FX #${idx + 1} (Clean)` : `FX #${idx + 1} (${activeN})`;
-
-      const hL = document.createElement("div");
-      hL.className = "nle-handle-l";
-      hL.addEventListener("mousedown", (e) => {
-        e.stopPropagation();
-        selectItem("fx", seg.id);
-        startFxDrag(e, seg, "resize-l");
-      });
-
-      const hR = document.createElement("div");
-      hR.className = "nle-handle-r";
-      hR.addEventListener("mousedown", (e) => {
-        e.stopPropagation();
-        selectItem("fx", seg.id);
-        startFxDrag(e, seg, "resize-r");
-      });
-
-      el.addEventListener("mousedown", (e) => {
-        e.stopPropagation();
-        selectItem("fx", seg.id);
-        startFxDrag(e, seg, "move");
-      });
-
-      el.append(hL, hR);
-      track.appendChild(el);
-    });
-
-    renderFxRampSvg();
-
-    const sortedKfs = kfs.slice().sort((a, b) => a.t - b.t);
-    for (const kf of sortedKfs) {
-      const diamond = document.createElement("div");
-      diamond.className = "fx-kf-diamond";
-      if (Math.abs(kf.t - state.playheadSec) <= 0.05) {
-        diamond.classList.add("active");
+    if (gfxTrack) {
+      let rampSvg = $("fx-ramp-svg");
+      if (!rampSvg) {
+        rampSvg = document.createElementNS(SVG_NS, "svg");
+        rampSvg.id = "fx-ramp-svg";
+        rampSvg.setAttribute("class", "fx-ramp-svg");
+        rampSvg.setAttribute("viewBox", "0 0 1000 100");
+        rampSvg.setAttribute("preserveAspectRatio", "none");
       }
-      const pct = dur > 0 ? clamp((kf.t / dur) * 100, 0, 100) : 0;
-      diamond.style.left = `${pct.toFixed(3)}%`;
-      diamond.dataset.kfT = String(kf.t);
-      diamond.title = formatKfTooltip(kf);
-      diamond.addEventListener("mousedown", (e) => {
-        if (e.button !== 0) return;
-        e.stopPropagation();
-        selectItem(null, null);
-        startFxKeyframeDrag(e, kf, diamond);
-      });
-      track.appendChild(diamond);
+      gfxTrack.innerHTML = "";
+      gfxTrack.appendChild(rampSvg);
+
+      if (kfs.length === 0) {
+        rampSvg.innerHTML = "";
+        const emptyEl = document.createElement("div");
+        emptyEl.className = "nle-track-empty";
+        emptyEl.textContent = "Global Keyframes";
+        gfxTrack.appendChild(emptyEl);
+      } else {
+        renderFxRampSvg();
+        const sortedKfs = kfs.slice().sort((a, b) => a.t - b.t);
+        for (const kf of sortedKfs) {
+          const diamond = document.createElement("div");
+          diamond.className = "fx-kf-diamond";
+          if (Math.abs(kf.t - state.playheadSec) <= 0.05) {
+            diamond.classList.add("active");
+          }
+          if (
+            state.selectedKeyframe &&
+            state.selectedKeyframe.kind === "global" &&
+            Math.abs(kf.t - state.selectedKeyframe.t) <= 0.02
+          ) {
+            diamond.classList.add("selected-kf");
+          }
+          const pct = dur > 0 ? clamp((kf.t / dur) * 100, 0, 100) : 0;
+          diamond.style.left = `${pct.toFixed(3)}%`;
+          diamond.dataset.kfT = String(kf.t);
+          diamond.title = formatKfTooltip(kf);
+          diamond.addEventListener("mousedown", (e) => {
+            if (e.button !== 0) return;
+            e.stopPropagation();
+            selectItem(null, null);
+            state.selectedKeyframe = { kind: "global", t: kf.t, v2Id: null };
+            const freshEl = gfxTrack.querySelector(`.fx-kf-diamond[data-kf-t="${kf.t}"]`) || diamond;
+            freshEl.classList.add("selected-kf");
+            startFxKeyframeDrag(e, kf, freshEl);
+          });
+          gfxTrack.appendChild(diamond);
+        }
+      }
     }
     updateGlobalKeyframeControlsState();
   }
@@ -4425,7 +4549,7 @@
       ];
     }
 
-    const trackEl = e.target.closest("#nle-v2-track, #nle-v1-track, #nle-a1-track, #nle-a2-track, #nle-a3-track, #nle-fx-track");
+    const trackEl = e.target.closest("#nle-v2-track, #nle-v1-track, #nle-a1-track, #nle-a2-track, #nle-a3-track, #nle-fx-track, #nle-gfx-track");
     if (!trackEl) return [];
 
     const trackId = trackEl.id;
@@ -4470,6 +4594,14 @@
           addFxSegment(clickSec);
         },
       });
+    } else if (trackId === "nle-gfx-track") {
+      items.push({
+        label: "Add Global Keyframe Here",
+        onClick: () => {
+          seekSequenceTo(clickSec);
+          addOrUpdateGlobalKeyframe();
+        },
+      });
     }
 
     if (trackId === "nle-v1-track") {
@@ -4509,6 +4641,91 @@
     return items;
   }
 
+  const CLIP_LANE_TRACKS = ["v2", "v1", "a1", "a2", "a3"];
+
+  function findTrackLaneAtClientY(clientY) {
+    for (const t of CLIP_LANE_TRACKS) {
+      const el = $(`nle-${t}-track`);
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      if (clientY >= r.top && clientY <= r.bottom) return t;
+    }
+    return null;
+  }
+
+  function clearTrackDragOver() {
+    for (const t of CLIP_LANE_TRACKS) {
+      const el = $(`nle-${t}-track`);
+      if (el) el.classList.remove("drag-over");
+    }
+  }
+
+  function moveClipToTrack(sourceTrack, targetTrack, clip, targetStart) {
+    if (!sourceTrack || !targetTrack || sourceTrack === targetTrack || !clip) return;
+    if (sourceTrack === "v1") {
+      state.v1 = state.v1.filter((c) => c.id !== clip.id);
+    } else if (sourceTrack === "v2") {
+      state.v2 = state.v2.filter((c) => c.id !== clip.id);
+    } else if (isAudioTrack(sourceTrack)) {
+      state[sourceTrack] = getAudioTrackArray(sourceTrack).filter((c) => c.id !== clip.id);
+    }
+
+    const startSec = round2(Math.max(0, Number(targetStart) || 0));
+    const base = {
+      id: clip.id,
+      path: clip.path,
+      name: clip.name,
+      maxDur: clip.maxDur,
+      in_sec: clip.in_sec,
+      out_sec: clip.out_sec,
+      speed: clip.speed ?? 1,
+      reverse: Boolean(clip.reverse),
+      volume: clip.volume ?? 1,
+      mute: Boolean(clip.mute),
+      flip_h: Boolean(clip.flip_h),
+      flip_v: Boolean(clip.flip_v),
+      timeline_start: startSec,
+    };
+
+    let newClip;
+    if (targetTrack === "v1") {
+      newClip = {
+        ...base,
+        repeat: Math.max(1, Number(clip.repeat) || 1),
+        pingpong: Boolean(clip.pingpong),
+        mosh_after: Boolean(clip.mosh_after),
+        bloom: Number.isFinite(Number(clip.bloom)) ? Number(clip.bloom) : 0.75,
+      };
+      state.v1.push(newClip);
+      sortV1();
+      let cursor = 0;
+      for (const c of state.v1) {
+        const s = Math.max(cursor, v1ClipStart(c));
+        c.timeline_start = round2(s);
+        cursor = s + v1EffDur(c);
+      }
+    } else if (targetTrack === "v2") {
+      newClip = {
+        ...base,
+        blend: clip.blend || "difference",
+        opacity: Number.isFinite(Number(clip.opacity)) ? Number(clip.opacity) : 0.8,
+        scale: Number.isFinite(Number(clip.scale)) ? Number(clip.scale) : 1.0,
+        x: Number.isFinite(Number(clip.x)) ? Number(clip.x) : 0.5,
+        y: Number.isFinite(Number(clip.y)) ? Number(clip.y) : 0.5,
+        keyframes: cloneV2Keyframes(clip.keyframes),
+      };
+      state.v2.push(newClip);
+    } else if (isAudioTrack(targetTrack)) {
+      newClip = { ...base };
+      getAudioTrackArray(targetTrack).push(newClip);
+    } else {
+      return;
+    }
+
+    selectItem(targetTrack, newClip.id);
+    renderAll();
+  }
+
   function startClipSlideDrag(e, trackType, clip) {
     if (e.button !== 0) return;
     const area = $("nle-tracks-inner");
@@ -4517,9 +4734,12 @@
     state.dragState = {
       kind: "clip-slide",
       trackType,
+      targetTrack: trackType,
       clip,
       startX: e.clientX,
+      startY: e.clientY,
       origStart: clip.timeline_start || 0,
+      pendingTargetStart: clip.timeline_start || 0,
       pxPerSec: rect.width / Math.max(0.1, dur),
       historyPushed: false,
     };
@@ -4685,6 +4905,22 @@
 
   function setupTimelineInteractions() {
     const scrollEl = $("nle-tracks-scroll");
+    const labelsEl = document.querySelector(".nle-track-labels");
+    if (scrollEl && labelsEl) {
+      let syncingScroll = false;
+      scrollEl.addEventListener("scroll", () => {
+        if (syncingScroll) return;
+        syncingScroll = true;
+        labelsEl.scrollTop = scrollEl.scrollTop;
+        syncingScroll = false;
+      });
+      labelsEl.addEventListener("scroll", () => {
+        if (syncingScroll) return;
+        syncingScroll = true;
+        scrollEl.scrollTop = labelsEl.scrollTop;
+        syncingScroll = false;
+      });
+    }
     if (scrollEl) {
       scrollEl.addEventListener(
         "wheel",
@@ -4770,6 +5006,7 @@
     $("nle-a2-track")?.addEventListener("mousedown", () => { state.lastClickedTrack = "a2"; });
     $("nle-a3-track")?.addEventListener("mousedown", () => { state.lastClickedTrack = "a3"; });
     $("nle-fx-track").addEventListener("mousedown", () => { state.lastClickedTrack = "fx"; });
+    $("nle-gfx-track")?.addEventListener("mousedown", () => { state.lastClickedTrack = "gfx"; });
 
     document.querySelectorAll(".track-mute-btn[data-track-mute]").forEach((btn) => {
       btn.addEventListener("click", (e) => {
@@ -4803,7 +5040,8 @@
         return;
       }
       const dx = e.clientX - d.startX;
-      if (Math.abs(dx) < 2) return;
+      const dy = d.startY !== undefined ? e.clientY - d.startY : 0;
+      if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
       if (!d.historyPushed) {
         pushHistory();
         d.historyPushed = true;
@@ -4812,7 +5050,33 @@
       const canSnap = state.snap && !e.altKey;
 
       if (d.kind === "clip-slide") {
+        const hoveredTrack = findTrackLaneAtClientY(e.clientY);
+        const targetTrack = hoveredTrack || d.trackType;
+        d.targetTrack = targetTrack;
+        clearTrackDragOver();
+
         const pts = canSnap ? getSnapPoints({ trackType: d.trackType, id: d.clip.id }) : null;
+        if (targetTrack !== d.trackType) {
+          const targetEl = $(`nle-${targetTrack}-track`);
+          if (targetEl) targetEl.classList.add("drag-over");
+          const eff = d.trackType === "v1" ? v1EffDur(d.clip) : (d.trackType === "v2" ? v2EffDur(d.clip) : a1EffDur(d.clip));
+          let t = Math.max(0, d.origStart + dt);
+          if (canSnap) {
+            const res = snapRange(t, eff, pts);
+            t = Math.max(0, res.start);
+            if (res.snappedTo !== null && (Math.abs(t - res.snappedTo) < 0.005 || Math.abs(t + eff - res.snappedTo) < 0.005)) {
+              showSnapLine(res.snappedTo);
+            } else {
+              hideSnapLine();
+            }
+          } else {
+            hideSnapLine();
+          }
+          d.pendingTargetStart = round2(t);
+          showDragTooltip(e.clientX, e.clientY, `Move to ${targetTrack.toUpperCase()} @ ${d.pendingTargetStart.toFixed(2)}s`);
+          return;
+        }
+
         if (d.trackType === "v1") {
           const idx = state.v1.findIndex((x) => x.id === d.clip.id);
           const prevEnd = idx > 0 ? v1ClipEnd(state.v1[idx - 1]) : 0;
@@ -4989,15 +5253,24 @@
       }
     });
 
-    const clearDrag = () => {
+    const finishDrag = (commitCrossTrack) => {
+      const d = state.dragState;
+      clearTrackDragOver();
+      if (commitCrossTrack && d && d.kind === "clip-slide" && d.targetTrack && d.targetTrack !== d.trackType) {
+        state.dragState = null;
+        hideSnapLine();
+        hideDragTooltip();
+        moveClipToTrack(d.trackType, d.targetTrack, d.clip, d.pendingTargetStart);
+        return;
+      }
       state.dragState = null;
       hideSnapLine();
       hideDragTooltip();
     };
-    document.addEventListener("mouseup", clearDrag);
-    document.addEventListener("pointerup", clearDrag);
+    document.addEventListener("mouseup", () => finishDrag(true));
+    document.addEventListener("pointerup", () => finishDrag(true));
     window.addEventListener("blur", () => {
-      clearDrag();
+      finishDrag(false);
       state.draggingMedia = null;
       clearDropGhosts();
     });
@@ -5047,6 +5320,7 @@
     });
     trackEl.addEventListener("drop", async (e) => {
       e.preventDefault();
+      e.stopPropagation();
       trackEl.classList.remove("drag-over");
       clearDropGhosts();
       const dropTime = computeSnappedDropSec(e);
@@ -5288,12 +5562,16 @@
     $("fx-inspector-label").textContent = label;
     $("fx-seg-start").value = String(seg.start);
     $("fx-seg-end").value = String(seg.end);
+    if ($("fx-fade-in-input")) $("fx-fade-in-input").value = String(seg.fade_in || 0);
+    if ($("fx-fade-out-input")) $("fx-fade-out-input").value = String(seg.fade_out || 0);
     $("fx-seg-clean").checked = seg.mode === "none";
     if (dockBar) {
       dockBar.classList.remove("hidden");
       $("fx-dock-label").textContent = label;
       $("fx-dock-start").value = String(seg.start);
       $("fx-dock-end").value = String(seg.end);
+      if ($("fx-dock-fade-in")) $("fx-dock-fade-in").value = String(seg.fade_in || 0);
+      if ($("fx-dock-fade-out")) $("fx-dock-fade-out").value = String(seg.fade_out || 0);
       $("fx-dock-clean").checked = seg.mode === "none";
     }
   }
@@ -5888,15 +6166,27 @@
       s.mode = checked ? "none" : "custom";
       renderAll();
     };
+    const setFxFade = (which, val) => {
+      const s = getSelectedFxSegment();
+      if (!s) return;
+      pushHistory();
+      const maxFade = Math.max(0, s.end - s.start);
+      s[which] = round2(clamp(Number(val) || 0, 0, maxFade));
+      renderAll();
+    };
 
     $("fx-seg-start").addEventListener("change", () => setFxStart($("fx-seg-start").value));
     $("fx-seg-end").addEventListener("change", () => setFxEnd($("fx-seg-end").value));
+    $("fx-fade-in-input")?.addEventListener("change", () => setFxFade("fade_in", $("fx-fade-in-input").value));
+    $("fx-fade-out-input")?.addEventListener("change", () => setFxFade("fade_out", $("fx-fade-out-input").value));
     $("fx-seg-clean").addEventListener("change", () => setFxClean($("fx-seg-clean").checked));
     $("fx-delete-btn").addEventListener("click", deleteSelected);
     $("fx-edit-hooks-btn").addEventListener("click", () => switchDockTab("hooks"));
 
     $("fx-dock-start").addEventListener("change", () => setFxStart($("fx-dock-start").value));
     $("fx-dock-end").addEventListener("change", () => setFxEnd($("fx-dock-end").value));
+    $("fx-dock-fade-in")?.addEventListener("change", () => setFxFade("fade_in", $("fx-dock-fade-in").value));
+    $("fx-dock-fade-out")?.addEventListener("change", () => setFxFade("fade_out", $("fx-dock-fade-out").value));
     $("fx-dock-clean").addEventListener("change", () => setFxClean($("fx-dock-clean").checked));
     $("fx-dock-delete-btn").addEventListener("click", deleteSelected);
 
@@ -5931,7 +6221,7 @@
 
   // --- Backend API ---
 
-  async function loadState(selectedInput) {
+  async function loadState(selectedInput, autoPopulate = true) {
     const res = await fetch("/api/state");
     const data = await res.json();
     if (!data.ok) return;
@@ -5973,7 +6263,7 @@
       state.selectedMediaPath = state.inputs[0].path;
     }
 
-    if (state.v1.length === 0 && state.v2.length === 0 && state.a1.length === 0 && state.inputs.length > 0) {
+    if (autoPopulate && state.v1.length === 0 && state.v2.length === 0 && state.a1.length === 0 && state.inputs.length > 0) {
       const first = state.inputs[0];
       addV1Clip(first.path, first.duration);
       const vid = $("source-video");
@@ -5989,7 +6279,7 @@
   }
 
   async function handleUpload(file, targetTrack = null, dropTime = 0) {
-    if (!file) return;
+    if (!file || state.busy) return;
     setBusy(true, "uploading");
     try {
       const res = await fetch("/api/upload", {
@@ -6006,7 +6296,7 @@
         setStatus("error", "err");
         return;
       }
-      await loadState(data.path);
+      await loadState(data.path, false);
       const probedDur = Number(data.probe && data.probe.format && data.probe.format.duration) || 0;
       if (targetTrack === "v2") {
         addV2Clip(data.path, dropTime, probedDur);
@@ -6125,6 +6415,8 @@
           start: s.start,
           end: s.end,
           mode: s.mode === "none" ? "none" : "custom",
+          fade_in: Math.max(0, Number(s.fade_in) || 0),
+          fade_out: Math.max(0, Number(s.fade_out) || 0),
           hooks: cloneHooks(s.hooks),
         })),
       global_keyframes: cloneKeyframes(state.globalKeyframes),
@@ -6491,6 +6783,7 @@
     dropCard.addEventListener("dragleave", () => dropCard.classList.remove("drag-over"));
     dropCard.addEventListener("drop", async (e) => {
       e.preventDefault();
+      e.stopPropagation();
       dropCard.classList.remove("drag-over");
       const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
       if (file) await handleUpload(file, "v1");
@@ -6520,6 +6813,7 @@
     { id: "flip_h", label: "Toggle Flip H", defaultCombo: "KeyH" },
     { id: "add_fx", label: "Add FX Segment", defaultCombo: "KeyF" },
     { id: "add_keyframe", label: "Add Global Keyframe", defaultCombo: "KeyK" },
+    { id: "delete_keyframe", label: "Delete Keyframe at Playhead", defaultCombo: "Shift+KeyK" },
     { id: "duplicate", label: "Duplicate Selected", defaultCombo: "Ctrl+KeyD" },
     { id: "delete", label: "Delete Selected", defaultCombo: "Delete" },
     { id: "ripple_delete", label: "Ripple Delete V1", defaultCombo: "Shift+Delete" },
@@ -6788,6 +7082,9 @@
         break;
       case "add_keyframe":
         addOrUpdateGlobalKeyframe();
+        break;
+      case "delete_keyframe":
+        deleteGlobalKeyframeAtPlayhead();
         break;
       case "duplicate":
         duplicateSelected();
