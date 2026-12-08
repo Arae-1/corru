@@ -323,6 +323,7 @@
     liveFx: loadLiveFxPref(),
     dragState: null,
     outputFilename: "",
+    lastOutputFilename: "",
     activeTab: "transcode",
     lastFxDuration: 2.0,
   };
@@ -452,6 +453,8 @@
     state.busy = isBusy;
     $("run-transcode-btn").disabled = isBusy;
     $("upload-btn").disabled = isBusy;
+    const sanBtn = $("output-sanitize-btn");
+    if (sanBtn) sanBtn.disabled = isBusy;
     setStatus(label, isBusy ? "busy" : "");
   }
 
@@ -4865,6 +4868,7 @@
       seed: Number($("seed-input").value || 42),
       codec: $("codec-select").value,
       use_hooks: $("use-hooks-input").checked,
+      sanitize: Boolean($("sanitize-output-input")?.checked),
       preset: $("preset-select").value || null,
     };
 
@@ -4912,6 +4916,9 @@
       dl.href = data.output_url;
       dl.download = data.filename;
       dl.classList.remove("hidden");
+      state.lastOutputFilename = data.filename || "";
+      const sanBtn = $("output-sanitize-btn");
+      if (sanBtn) sanBtn.classList.toggle("hidden", !state.lastOutputFilename);
 
       const m = data.metrics || {};
       $("metric-psnr").textContent = m.psnr_db != null ? `${m.psnr_db.toFixed(2)} dB` : "-";
@@ -4928,6 +4935,71 @@
       state.busy = false;
       $("run-transcode-btn").disabled = false;
       $("upload-btn").disabled = false;
+      const sanBtn = $("output-sanitize-btn");
+      if (sanBtn) sanBtn.disabled = false;
+    }
+  }
+
+  async function sanitizeOutput() {
+    if (state.busy || !state.lastOutputFilename) return;
+    setBusy(true, "sanitizing");
+    setTranscodeProgress(true, 0, "sanitizing");
+    try {
+      const res = await fetch("/api/sanitize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename: state.lastOutputFilename }),
+      });
+      const startData = await res.json();
+      if (!res.ok || !startData.ok || !startData.job_id) {
+        $("log-output").textContent = startData.stderr || startData.error || "Failed to start sanitize";
+        setStatus("failed", "err");
+        return;
+      }
+
+      let job = null;
+      while (true) {
+        const jobRes = await fetch(`/api/jobs/${encodeURIComponent(startData.job_id)}`);
+        job = await jobRes.json();
+        if (!jobRes.ok || !job.ok) {
+          $("log-output").textContent = job.error || "Failed to poll job";
+          setStatus("failed", "err");
+          return;
+        }
+        setTranscodeProgress(true, job.progress, job.stage);
+        if (job.status === "done" || job.status === "error") break;
+        await new Promise((r) => setTimeout(r, 250));
+      }
+
+      const data = job.result || {};
+      $("log-output").textContent = data.stderr || data.error || "";
+      if (job.status === "error" || !data.ok) {
+        setStatus("failed", "err");
+        return;
+      }
+
+      $("output-video").src = data.output_url;
+      const dl = $("download-link");
+      dl.href = data.output_url;
+      dl.download = data.filename;
+      dl.classList.remove("hidden");
+      state.lastOutputFilename = data.filename || "";
+      const sanBtn = $("output-sanitize-btn");
+      if (sanBtn) sanBtn.classList.toggle("hidden", !state.lastOutputFilename);
+
+      $("metric-size").textContent = formatBytes(data.size);
+      $("metric-duration").textContent = data.duration != null ? `${data.duration} s` : "-";
+      setStatus("ok", "ok");
+    } catch (err) {
+      $("log-output").textContent = String(err);
+      setStatus("error", "err");
+    } finally {
+      setTranscodeProgress(false, 0, "preparing");
+      state.busy = false;
+      $("run-transcode-btn").disabled = false;
+      $("upload-btn").disabled = false;
+      const sanBtn = $("output-sanitize-btn");
+      if (sanBtn) sanBtn.disabled = false;
     }
   }
 
@@ -5572,6 +5644,7 @@
       codec: $("codec-select") ? $("codec-select").value : "libx264",
       seed: $("seed-input") ? Number($("seed-input").value || 42) : 42,
       useHooks: $("use-hooks-input") ? Boolean($("use-hooks-input").checked) : true,
+      sanitize: $("sanitize-output-input") ? Boolean($("sanitize-output-input").checked) : false,
       duration: round2(totalDuration()),
     };
   }
@@ -5622,6 +5695,7 @@
       if ($("codec-select") && proj.codec !== undefined) $("codec-select").value = proj.codec;
       if ($("seed-input") && proj.seed !== undefined) $("seed-input").value = String(proj.seed);
       if ($("use-hooks-input") && proj.useHooks !== undefined) $("use-hooks-input").checked = Boolean(proj.useHooks);
+      if ($("sanitize-output-input") && proj.sanitize !== undefined) $("sanitize-output-input").checked = Boolean(proj.sanitize);
 
       if (projectName && $("project-name-input")) {
         $("project-name-input").value = projectName;
@@ -5945,6 +6019,7 @@
     });
 
     $("run-transcode-btn").addEventListener("click", runTranscode);
+    $("output-sanitize-btn")?.addEventListener("click", sanitizeOutput);
 
     // Timeline toolbar buttons
     $("nle-undo-btn").addEventListener("click", undo);
@@ -6050,6 +6125,7 @@
       scheduleAutosave();
       renderPreviewFrame();
     });
+    $("sanitize-output-input")?.addEventListener("change", () => scheduleAutosave());
     $("elf-libs-list")?.addEventListener("change", () => scheduleAutosave());
 
     $("zero-hooks-btn").addEventListener("click", zeroAllHooks);

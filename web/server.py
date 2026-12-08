@@ -151,6 +151,7 @@ def _run_ffmpeg_streaming(
     cmd: list[str],
     *,
     cwd: Path | None = None,
+    env: dict[str, str] | None = None,
     timeout: float = 120.0,
     expected_duration: float | None = None,
     on_progress: Callable[[float], None] | None = None,
@@ -159,6 +160,7 @@ def _run_ffmpeg_streaming(
     proc = subprocess.Popen(
         cmd,
         cwd=cwd,
+        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
     )
@@ -332,6 +334,112 @@ def _probe_media(path: Path) -> dict[str, Any]:
     ]
     res = subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=15)
     return json.loads(res.stdout)
+
+
+def _sanitize_media_file(
+    src_path: Path,
+    dst_path: Path,
+    job: str | dict[str, Any] | None = None,
+    expected_dur: float = 0.0,
+    progress_start: float = 0.82,
+    progress_end: float = 0.95,
+) -> tuple[int, str]:
+    """Re-encode media with clean system ffmpeg (no LD_PRELOAD/LD_LIBRARY_PATH) for Discord/browser compatibility."""
+    clean_env = os.environ.copy()
+    clean_env.pop("LD_PRELOAD", None)
+    clean_env.pop("LD_LIBRARY_PATH", None)
+
+    dur = float(expected_dur or 0.0)
+    if dur <= 0.0:
+        dur = _get_media_duration(src_path) or 0.0
+
+    if dst_path.suffix.lower() == ".webm":
+        codec_args = [
+            "-c:v",
+            "libvpx",
+            "-b:v",
+            "1200k",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "libopus",
+            "-b:a",
+            "128k",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+        ]
+    else:
+        codec_args = [
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            "-profile:v",
+            "high",
+            "-level:v",
+            "4.1",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-movflags",
+            "+faststart",
+        ]
+
+    cmd = [
+        str(SYSTEM_FFMPEG),
+        "-hide_banner",
+        "-stats",
+        "-stats_period",
+        "0.25",
+        "-y",
+        "-err_detect",
+        "ignore_err",
+        "-fflags",
+        "+genpts",
+        "-i",
+        str(src_path),
+        "-map",
+        "0:v:0?",
+        "-map",
+        "0:a:0?",
+        "-vf",
+        "fps=30,format=yuv420p,setsar=1",
+        *codec_args,
+        str(dst_path),
+    ]
+
+    def _on_progress(frac: float) -> None:
+        if job is None:
+            return
+        prog = round(progress_start + (progress_end - progress_start) * frac, 4)
+        if isinstance(job, str):
+            _update_job(job, progress=prog)
+        elif isinstance(job, dict):
+            jid = job.get("job_id")
+            if jid:
+                _update_job(str(jid), progress=prog)
+            else:
+                job["progress"] = prog
+
+    return _run_ffmpeg_streaming(
+        cmd,
+        cwd=REPO_ROOT,
+        env=clean_env,
+        timeout=120.0,
+        expected_duration=dur,
+        on_progress=_on_progress,
+    )
 
 
 def _measure_psnr_ssim(distorted: Path, reference: Path) -> tuple[float | None, float | None]:
@@ -1263,6 +1371,7 @@ def _run_transcode_job(job_id: str, params: dict[str, Any]) -> None:
     hooks: dict[str, Any] = params["hooks"]
     segments_str: str = params["segments_str"]
     expected_duration: float = params["expected_duration"]
+    sanitize: bool = bool(params.get("sanitize", False))
 
     UI_OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
     ts_ms = int(time.time() * 1000)
@@ -1432,8 +1541,10 @@ def _run_transcode_job(job_id: str, params: dict[str, Any]) -> None:
 
         _update_job(job_id, stage="transcoding", progress=transcode_start_prog)
 
+        transcode_end_prog = 0.82 if sanitize else 0.92
+
         def _on_transcode_progress(frac: float) -> None:
-            span = 0.92 - transcode_start_prog
+            span = transcode_end_prog - transcode_start_prog
             _update_job(job_id, progress=round(transcode_start_prog + span * frac, 4))
 
         try:
@@ -1453,6 +1564,40 @@ def _run_transcode_job(job_id: str, params: dict[str, Any]) -> None:
         if returncode != 0 or not out_path.is_file():
             _fail(f"FFmpeg exited with code {returncode}", combined_output)
             return
+
+        if sanitize:
+            _update_job(job_id, stage="sanitizing", progress=0.82)
+            san_tmp = UI_OUTPUTS_DIR / f"_san_{job_id}.mp4"
+            try:
+                san_rc, san_output = _sanitize_media_file(
+                    out_path,
+                    san_tmp,
+                    job=job_id,
+                    expected_dur=expected_duration,
+                    progress_start=0.82,
+                    progress_end=0.95,
+                )
+            except subprocess.TimeoutExpired as exc:
+                san_tmp.unlink(missing_ok=True)
+                raw_out = exc.output
+                stderr = raw_out.decode("utf-8", errors="replace") if isinstance(raw_out, bytes) else (raw_out or "")
+                _fail("Sanitize timed out after 120s", stderr)
+                return
+
+            if san_output:
+                combined_output = f"{combined_output}\n--- sanitize ---\n{san_output}" if combined_output else san_output
+
+            if san_rc != 0 or not san_tmp.is_file():
+                san_tmp.unlink(missing_ok=True)
+                _fail(f"Sanitize FFmpeg exited with code {san_rc}", combined_output)
+                return
+
+            final_path = out_path.with_suffix(".mp4")
+            if final_path != out_path:
+                out_path.unlink(missing_ok=True)
+                out_path = final_path
+                out_name = out_path.name
+            os.replace(san_tmp, out_path)
 
         _update_job(job_id, stage="analyzing", progress=0.95)
 
@@ -1495,6 +1640,76 @@ def _run_transcode_job(job_id: str, params: dict[str, Any]) -> None:
         if concat_path is not None:
             concat_path.unlink(missing_ok=True)
         shutil.rmtree(job_work_dir, ignore_errors=True)
+
+
+def _run_sanitize_job(job_id: str, src_path: Path) -> None:
+    """Execute a standalone Discord-safe sanitize job asynchronously."""
+    UI_OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    dst_name = f"san_{src_path.stem}.mp4"
+    dst_path = UI_OUTPUTS_DIR / dst_name
+    tmp_path = UI_OUTPUTS_DIR / f"_san_{job_id}.mp4"
+
+    def _fail(error_msg: str, stderr_text: str = "") -> None:
+        result: dict[str, Any] = {"ok": False, "error": error_msg}
+        if stderr_text:
+            result["stderr"] = stderr_text
+        _update_job(job_id, status="error", stage="error", result=result)
+
+    try:
+        _update_job(job_id, stage="sanitizing", progress=0.05)
+        expected_dur = _get_media_duration(src_path) or 0.0
+
+        try:
+            returncode, combined_output = _sanitize_media_file(
+                src_path,
+                tmp_path,
+                job=job_id,
+                expected_dur=expected_dur,
+                progress_start=0.05,
+                progress_end=0.92,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raw_out = exc.output
+            stderr = raw_out.decode("utf-8", errors="replace") if isinstance(raw_out, bytes) else (raw_out or "")
+            _fail("Sanitize timed out after 120s", stderr)
+            return
+
+        if returncode != 0 or not tmp_path.is_file():
+            _fail(f"Sanitize FFmpeg exited with code {returncode}", combined_output)
+            return
+
+        os.replace(tmp_path, dst_path)
+        _update_job(job_id, stage="analyzing", progress=0.95)
+
+        probe: dict[str, Any] = {}
+        duration = None
+        try:
+            probe = _probe_media(dst_path)
+            raw_dur = probe.get("format", {}).get("duration")
+            duration = round(float(raw_dur), 3) if raw_dur is not None else None
+        except (subprocess.SubprocessError, ValueError, json.JSONDecodeError):
+            pass
+
+        rel_out = dst_path.relative_to(REPO_ROOT).as_posix()
+        _update_job(
+            job_id,
+            status="done",
+            stage="done",
+            progress=1.0,
+            result={
+                "ok": True,
+                "output_url": f"/{rel_out}",
+                "filename": dst_name,
+                "size": dst_path.stat().st_size,
+                "duration": duration,
+                "probe": probe,
+                "stderr": combined_output,
+            },
+        )
+    except Exception as exc:
+        _fail(f"Unexpected sanitize error: {exc}")
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def _resolve_project_path(raw_name: str) -> tuple[str, Path] | tuple[None, None]:
@@ -1812,6 +2027,8 @@ class CorruHandler(BaseHTTPRequestHandler):
             self._handle_upload()
         elif req_path == "/api/transcode":
             self._handle_transcode()
+        elif req_path == "/api/sanitize":
+            self._handle_sanitize()
         elif req_path == "/api/media/delete":
             self._handle_media_delete()
         elif req_path == "/api/autosave":
@@ -2095,10 +2312,46 @@ class CorruHandler(BaseHTTPRequestHandler):
             "hooks": hooks,
             "segments_str": segments_str,
             "expected_duration": expected_duration,
+            "sanitize": bool(body.get("sanitize", False)),
         }
         worker = threading.Thread(target=_run_transcode_job, args=(job_id, params), daemon=True)
         worker.start()
 
+        self._send_json(HTTPStatus.OK, {"ok": True, "job_id": job_id})
+
+    def _handle_sanitize(self) -> None:
+        try:
+            body = self._read_json_body()
+        except (ValueError, json.JSONDecodeError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid JSON: {exc}"})
+            return
+
+        raw_filename = str(body.get("filename") or "").strip().lstrip("/")
+        if raw_filename.startswith("samples/ui_outputs/"):
+            raw_filename = raw_filename.removeprefix("samples/ui_outputs/")
+        if not raw_filename:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Missing 'filename'"})
+            return
+
+        src_path = _resolve_under(UI_OUTPUTS_DIR, raw_filename)
+        if src_path is None or not src_path.is_file():
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Output file not found: {raw_filename}"})
+            return
+
+        job_id = uuid.uuid4().hex[:12]
+        with JOBS_LOCK:
+            _prune_jobs_locked()
+            JOBS[job_id] = {
+                "job_id": job_id,
+                "status": "running",
+                "stage": "sanitizing",
+                "progress": 0.0,
+                "result": None,
+                "created_at": time.time(),
+            }
+
+        worker = threading.Thread(target=_run_sanitize_job, args=(job_id, src_path), daemon=True)
+        worker.start()
         self._send_json(HTTPStatus.OK, {"ok": True, "job_id": job_id})
 
     def _handle_autosave_get(self) -> None:
