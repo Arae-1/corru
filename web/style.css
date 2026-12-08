@@ -26,6 +26,46 @@
   --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 
+:root[data-accent="cyan"] {
+  --accent: #38bdf8;
+  --accent-dim: rgba(56, 189, 248, 0.14);
+  --accent-hover: #7dd3fc;
+  --cyan: #38bdf8;
+  --cyan-dim: rgba(56, 189, 248, 0.15);
+}
+
+:root[data-accent="amber"] {
+  --accent: #f59e0b;
+  --accent-dim: rgba(245, 158, 11, 0.16);
+  --accent-hover: #fbbf24;
+  --cyan: #f59e0b;
+  --cyan-dim: rgba(245, 158, 11, 0.16);
+}
+
+:root[data-accent="crimson"] {
+  --accent: #f43f5e;
+  --accent-dim: rgba(244, 63, 94, 0.15);
+  --accent-hover: #fb7185;
+  --cyan: #f43f5e;
+  --cyan-dim: rgba(244, 63, 94, 0.15);
+}
+
+:root[data-accent="emerald"] {
+  --accent: #34d399;
+  --accent-dim: rgba(52, 211, 153, 0.15);
+  --accent-hover: #6ee7b7;
+  --cyan: #34d399;
+  --cyan-dim: rgba(52, 211, 153, 0.15);
+}
+
+:root[data-accent="violet"] {
+  --accent: #a78bfa;
+  --accent-dim: rgba(167, 139, 250, 0.16);
+  --accent-hover: #c4b5fd;
+  --cyan: #a78bfa;
+  --cyan-dim: rgba(167, 139, 250, 0.16);
+}
+
 * {
   box-sizing: border-box;
 }
@@ -190,6 +230,51 @@ html, body {
   background: var(--border);
   margin: 4px 0;
 }
+
+.accent-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 8px;
+}
+
+.accent-label {
+  font-size: 12px;
+  color: var(--muted);
+  user-select: none;
+}
+
+.accent-swatches {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.accent-swatch {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  padding: 0;
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.accent-swatch:hover {
+  transform: scale(1.15);
+}
+
+.accent-swatch.active {
+  border-color: var(--text);
+  box-shadow: 0 0 0 1px var(--bg);
+}
+
+.accent-swatch[data-accent="cyan"] { background: #38bdf8; }
+.accent-swatch[data-accent="amber"] { background: #f59e0b; }
+.accent-swatch[data-accent="crimson"] { background: #f43f5e; }
+.accent-swatch[data-accent="emerald"] { background: #34d399; }
+.accent-swatch[data-accent="violet"] { background: #a78bfa; }
 
 #run-transcode-btn {
   white-space: nowrap;

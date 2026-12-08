@@ -71,6 +71,8 @@
   };
 
   const FRIENDLY_NAMES_STORAGE_KEY = "corru_friendly_names";
+  const ACCENT_STORAGE_KEY = "corru_accent";
+  const ACCENT_PRESETS = new Set(["cyan", "amber", "crimson", "emerald", "violet"]);
   const MIN_SEG_LEN = 0.05;
   const MIN_CLIP_LEN = 0.05;
   const MAX_HISTORY = 50;
@@ -92,6 +94,32 @@
       localStorage.setItem(FRIENDLY_NAMES_STORAGE_KEY, String(Boolean(enabled)));
     } catch {
       // Ignore storage errors
+    }
+  }
+
+  function loadAccentPref() {
+    try {
+      const val = localStorage.getItem(ACCENT_STORAGE_KEY);
+      return ACCENT_PRESETS.has(val) ? val : "cyan";
+    } catch {
+      return "cyan";
+    }
+  }
+
+  function applyAccent(name, persist = true) {
+    const accent = ACCENT_PRESETS.has(name) ? name : "cyan";
+    document.documentElement.dataset.accent = accent;
+    document.querySelectorAll(".accent-swatch[data-accent]").forEach((btn) => {
+      const active = btn.dataset.accent === accent;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    });
+    if (persist) {
+      try {
+        localStorage.setItem(ACCENT_STORAGE_KEY, accent);
+      } catch {
+        // Ignore storage errors
+      }
     }
   }
 
@@ -424,6 +452,13 @@
         const action = btn.dataset.action;
         closeAllMenus();
         handleMenuAction(action);
+      });
+    });
+
+    document.querySelectorAll(".accent-swatch[data-accent]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        applyAccent(btn.dataset.accent);
       });
     });
   }
@@ -3251,6 +3286,7 @@
   }
 
   async function init() {
+    applyAccent(loadAccentPref(), false);
     setupMenubar();
     buildHookSliders();
     bindInspectorEvents();
