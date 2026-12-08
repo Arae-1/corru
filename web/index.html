@@ -147,6 +147,8 @@
                 <video id="source-video" preload="metadata"></video>
                 <video id="v2-preview-video" muted preload="auto"></video>
                 <audio id="a1-preview-audio" preload="auto" style="display:none"></audio>
+                <audio id="a2-preview-audio" preload="auto" style="display:none"></audio>
+                <audio id="a3-preview-audio" preload="auto" style="display:none"></audio>
               </div>
             </div>
           </div>
@@ -361,6 +363,7 @@
                 </div>
                 <div class="insp-checks">
                   <label class="checkbox-inline"><input type="checkbox" id="a1-reverse-input" /><span>Reverse</span></label>
+                  <label class="checkbox-inline"><input type="checkbox" id="a1-mute-input" /><span>Mute</span></label>
                 </div>
               </div>
 
@@ -517,8 +520,8 @@
             <button type="button" id="nle-add-v1-btn" class="btn btn-sm" title="Append selected media to V1">+ V1</button>
             <button type="button" id="nle-add-v2-btn" class="btn btn-sm" title="Add selected media to V2 at playhead">+ V2</button>
             <button type="button" id="nle-add-a1-btn" class="btn btn-sm" title="Add selected media to A1 at playhead">+ A1</button>
-            <button type="button" id="nle-split-btn" class="btn btn-sm" title="Split clip or FX segment at playhead (S)">&#x2702; Split [S]</button>
-            <button type="button" id="nle-mosh-seam-btn" class="btn btn-sm" title="Toggle datamosh on selected or nearest V1 seam (M)">&#x26A1; Mosh Seam [M]</button>
+            <button type="button" id="nle-split-btn" class="btn btn-sm" title="Split clip or FX segment at playhead (S)">Split [S]</button>
+            <button type="button" id="nle-mosh-seam-btn" class="btn btn-sm" title="Toggle datamosh on selected or nearest V1 seam (M)">Mosh Seam [M]</button>
             <span class="toolbar-sep"></span>
             <button type="button" id="nle-global-btn" class="btn btn-sm active" title="Edit global hooks">Global FX</button>
             <button type="button" id="nle-add-fx-btn" class="btn btn-sm" title="Add FX segment at playhead">+ FX</button>
@@ -539,10 +542,12 @@
         <div class="nle-timeline" id="nle-timeline">
           <div class="nle-track-labels">
             <div class="nle-label-spacer"></div>
-            <div class="nle-track-label nle-label-v2" title="V2 Overlay">V2</div>
-            <div class="nle-track-label nle-label-v1" title="V1 Main Video">V1</div>
-            <div class="nle-track-label nle-label-a1" title="A1 Audio">A1</div>
-            <div class="nle-track-label nle-label-fx" title="FX Segments">FX</div>
+            <div class="nle-track-label nle-label-v2" title="V2 Overlay"><span>V2</span><button type="button" class="track-mute-btn" data-track-mute="v2" title="Mute V2 audio" aria-pressed="false"></button></div>
+            <div class="nle-track-label nle-label-v1" title="V1 Main Video"><span>V1</span><button type="button" class="track-mute-btn" data-track-mute="v1" title="Mute V1 audio" aria-pressed="false"></button></div>
+            <div class="nle-track-label nle-label-a1" title="A1 Audio"><span>A1</span><button type="button" class="track-mute-btn" data-track-mute="a1" title="Mute A1 audio" aria-pressed="false"></button></div>
+            <div class="nle-track-label nle-label-a2" title="A2 Audio"><span>A2</span><button type="button" class="track-mute-btn" data-track-mute="a2" title="Mute A2 audio" aria-pressed="false"></button></div>
+            <div class="nle-track-label nle-label-a3" title="A3 Audio"><span>A3</span><button type="button" class="track-mute-btn" data-track-mute="a3" title="Mute A3 audio" aria-pressed="false"></button></div>
+            <div class="nle-track-label nle-label-fx" title="FX Segments"><span>FX</span><button type="button" class="track-mute-btn" data-track-mute="fx" title="Bypass FX" aria-pressed="false"></button></div>
           </div>
           <div class="nle-tracks-scroll" id="nle-tracks-scroll">
             <div class="nle-tracks-inner" id="nle-tracks-inner">
@@ -552,6 +557,8 @@
               <div class="nle-track nle-v2-track" id="nle-v2-track"></div>
               <div class="nle-track nle-v1-track" id="nle-v1-track"></div>
               <div class="nle-track nle-a1-track" id="nle-a1-track"></div>
+              <div class="nle-track nle-a2-track" id="nle-a2-track"></div>
+              <div class="nle-track nle-a3-track" id="nle-a3-track"></div>
               <div class="nle-track nle-fx-track" id="nle-fx-track"></div>
               <div class="nle-playhead" id="nle-playhead" style="left: 0%;"></div>
               <div id="nle-snap-line" class="nle-snap-line hidden"></div>
@@ -623,12 +630,13 @@
           <div class="help-table-wrap">
             <table class="help-table">
               <tbody>
-                <tr><td><strong>Media Bin</strong></td><td>Video (<code>.mp4 .mkv .webm .mov .avi</code>) &amp; audio (<code>.mp3 .wav .ogg .flac .m4a .aac .opus</code>; &#x266A;)</td></tr>
+                <tr><td><strong>Media Bin</strong></td><td>Video (<code>.mp4 .mkv .webm .mov .avi</code>) &amp; audio (<code>.mp3 .wav .ogg .flac .m4a .aac .opus</code>)</td></tr>
                 <tr><td><strong>Zoom</strong></td><td><code>1.0&times;</code> &ndash; <code>10.0&times;</code></td></tr>
-                <tr><td><strong>Preview</strong></td><td>Left monitor previews V1 + V2 live; drag V2 directly on the preview</td></tr>
+                <tr><td><strong>Preview</strong></td><td>Left monitor previews V1 + V2 + A1&ndash;A3 live; drag V2 directly on the preview</td></tr>
                 <tr><td><strong>V2</strong></td><td>Overlay &middot; blend (<code>difference</code>, <code>screen</code>, <code>multiply</code>, <code>addition</code>, <code>overlay</code>, <code>exclusion</code>), opacity, scale, X/Y</td></tr>
-                <tr><td><strong>V1</strong></td><td>Main video &middot; in/out, speed, repeat, reverse, ping-pong, flip H/V, mute, volume, seams (&#x2702; / &#x26A1;)</td></tr>
-                <tr><td><strong>A1</strong></td><td>Audio &middot; start, speed, reverse, volume</td></tr>
+                <tr><td><strong>V1</strong></td><td>Main video &middot; in/out, speed, repeat, reverse, ping-pong, flip H/V, mute, volume, cut/mosh seams</td></tr>
+                <tr><td><strong>A1&ndash;A3</strong></td><td>Multi-track audio &middot; start, speed, reverse, mute, volume</td></tr>
+                <tr><td><strong>Track Mute / FX Bypass</strong></td><td>Header icons on V2, V1, A1&ndash;A3 mute track audio; FX header icon bypasses FX</td></tr>
                 <tr><td><strong>FX</strong></td><td>34 hook segments &middot; unsegmented regions pass clean</td></tr>
                 <tr><td><strong>Live FX</strong></td><td>Preview-canvas approximation for hooks marked with a green dot (<code>Live FX</code> toggle in Transport Bar)</td></tr>
                 <tr><td><strong>Snap</strong></td><td>Magnetic playhead &amp; edge snapping (<code>Alt</code> bypasses while dragging)</td></tr>

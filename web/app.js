@@ -214,6 +214,79 @@
     return out;
   }
 
+  const AUDIO_TRACKS = ["a1", "a2", "a3"];
+  const ALL_TRACKS = ["v2", "v1", "a1", "a2", "a3", "fx"];
+  const SVG_NS = "http://www.w3.org/2000/svg";
+
+  function createDefaultMutedTracks() {
+    return { v2: false, v1: false, a1: false, a2: false, a3: false, fx: false };
+  }
+
+  function isAudioTrack(track) {
+    return AUDIO_TRACKS.includes(track);
+  }
+
+  function getAudioTrackArray(track) {
+    return isAudioTrack(track) ? state[track] : state.a1;
+  }
+
+  function getAudioPreviewEl(track) {
+    return $(`${track}-preview-audio`);
+  }
+
+  function svgIcon(name, size = 12) {
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("width", String(size));
+    svg.setAttribute("height", String(size));
+    svg.setAttribute("viewBox", "0 0 12 12");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.8");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    svg.classList.add("corru-icon");
+
+    const add = (tag, attrs) => {
+      const node = document.createElementNS(SVG_NS, tag);
+      for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+      svg.appendChild(node);
+    };
+
+    switch (name) {
+      case "speaker":
+        add("polygon", { points: "2,4.2 4.4,4.2 7,2 7,10 4.4,7.8 2,7.8" });
+        add("path", { d: "M8.8 4.1a2.6 2.6 0 0 1 0 3.8" });
+        break;
+      case "mute":
+        add("polygon", { points: "2,4.2 4.4,4.2 7,2 7,10 4.4,7.8 2,7.8" });
+        add("path", { d: "M8.6 4.4l2.2 3.2M10.8 4.4l-2.2 3.2" });
+        break;
+      case "reverse":
+        add("path", { d: "M9.5 6H2.5M5.2 3.3L2.5 6l2.7 2.7" });
+        break;
+      case "flip":
+        add("path", { d: "M6 1.8v8.4M2 4l2.4 2L2 8zM10 4L7.6 6 10 8z" });
+        break;
+      case "repeat":
+        add("path", { d: "M2.5 4.6A3.4 3.4 0 0 1 8.8 3.6l.7.7M9.5 2.4v2h-2M9.5 7.4A3.4 3.4 0 0 1 3.2 8.4l-.7-.7M2.5 9.6v-2h2" });
+        break;
+      case "fx":
+        add("polygon", { points: "6.8,1.5 2.6,6.7 5.8,6.7 5.2,10.5 9.4,5.3 6.2,5.3" });
+        break;
+      case "bypass":
+        add("circle", { cx: "6", cy: "6", r: "4.2" });
+        add("path", { d: "M3 9L9 3" });
+        break;
+      case "cut":
+        add("path", { d: "M3.2 2.5L8.8 9.5M8.8 2.5L3.2 9.5" });
+        break;
+      default:
+        break;
+    }
+    return svg;
+  }
+
   const state = {
     presets: {},
     inputs: [],
@@ -228,8 +301,11 @@
     v1: [],
     v2: [],
     a1: [],
+    a2: [],
+    a3: [],
+    mutedTracks: createDefaultMutedTracks(),
     segments: [],
-    selection: { type: null, id: null }, // type: 'v1' | 'v2' | 'a1' | 'seam' | 'fx'
+    selection: { type: null, id: null }, // type: 'v1' | 'v2' | 'a1' | 'a2' | 'a3' | 'seam' | 'fx'
     lastClickedTrack: null,
     nextId: 1,
     playheadSec: 0,
@@ -237,7 +313,7 @@
     lastTickTs: null,
     pendingSeekOffset: null,
     pendingV2SeekOffset: null,
-    pendingA1SeekOffset: null,
+    pendingAudioSeekOffsets: { a1: null, a2: null, a3: null },
     previewRafId: null,
     canvasSnapGuide: null,
     syncAB: false,
@@ -266,6 +342,9 @@
       v1: state.v1.map((c) => ({ ...c })),
       v2: state.v2.map((c) => ({ ...c })),
       a1: state.a1.map((c) => ({ ...c })),
+      a2: state.a2.map((c) => ({ ...c })),
+      a3: state.a3.map((c) => ({ ...c })),
+      mutedTracks: { ...state.mutedTracks },
       segments: state.segments.map((s) => ({ ...s, hooks: cloneHooks(s.hooks) })),
       globalHooks: cloneHooks(state.globalHooks),
       elfMode: $("elf-mode-select") ? $("elf-mode-select").value : "none",
@@ -281,7 +360,10 @@
   function restoreSnapshot(snap) {
     state.v1 = snap.v1.map((c) => ({ ...c }));
     state.v2 = snap.v2.map((c) => ({ ...c }));
-    state.a1 = snap.a1.map((c) => ({ ...c }));
+    state.a1 = (snap.a1 || []).map((c) => ({ ...c }));
+    state.a2 = (snap.a2 || []).map((c) => ({ ...c }));
+    state.a3 = (snap.a3 || []).map((c) => ({ ...c }));
+    state.mutedTracks = { ...createDefaultMutedTracks(), ...(snap.mutedTracks || {}) };
     state.segments = snap.segments.map((s) => ({ ...s, hooks: cloneHooks(s.hooks) }));
     state.globalHooks = cloneHooks(snap.globalHooks);
     state.selection = snap.selected ? { ...snap.selected } : { type: null, id: null };
@@ -413,8 +495,13 @@
   function totalDuration() {
     const d1 = v1Duration();
     const d2 = state.v2.reduce((m, c) => Math.max(m, (c.timeline_start || 0) + v2EffDur(c)), 0);
-    const d3 = state.a1.reduce((m, c) => Math.max(m, (c.timeline_start || 0) + a1EffDur(c)), 0);
-    return Math.max(d1, d2, d3);
+    let dAudio = 0;
+    for (const track of AUDIO_TRACKS) {
+      const list = getAudioTrackArray(track);
+      const d = list.reduce((m, c) => Math.max(m, (c.timeline_start || 0) + a1EffDur(c)), 0);
+      if (d > dAudio) dAudio = d;
+    }
+    return Math.max(d1, d2, dAudio);
   }
 
   function getTimelineDuration() {
@@ -681,7 +768,7 @@
         if (state.selectedMediaPath) addV2Clip(state.selectedMediaPath, state.playheadSec);
         break;
       case "add-a1":
-        if (state.selectedMediaPath) addA1Clip(state.selectedMediaPath, state.playheadSec);
+        if (state.selectedMediaPath) addAudioClip("a1", state.selectedMediaPath, state.playheadSec);
         break;
       case "add-fx":
         addFxSegment();
@@ -1199,14 +1286,17 @@
       btnV2.title = "Add to V2 Overlay at playhead";
       btnV2.addEventListener("click", () => addV2Clip(item.path, state.playheadSec));
 
-      const btnA1 = document.createElement("button");
-      btnA1.type = "button";
-      btnA1.className = "media-bin-track-btn btn-a1";
-      btnA1.textContent = "A1";
-      btnA1.title = "Add to A1 Audio at playhead";
-      btnA1.addEventListener("click", () => addA1Clip(item.path, state.playheadSec));
+      const audioBtns = AUDIO_TRACKS.map((track) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `media-bin-track-btn btn-${track}`;
+        btn.textContent = track.toUpperCase();
+        btn.title = `Add to ${track.toUpperCase()} Audio at playhead`;
+        btn.addEventListener("click", () => addAudioClip(track, item.path, state.playheadSec));
+        return btn;
+      });
 
-      actions.append(btnV1, btnV2, btnA1);
+      actions.append(btnV1, btnV2, ...audioBtns);
 
       if (item.path.startsWith("samples/uploads/")) {
         const del = document.createElement("button");
@@ -1225,7 +1315,9 @@
             if (data.ok) {
               state.v1 = state.v1.filter((c) => c.path !== item.path);
               state.v2 = state.v2.filter((c) => c.path !== item.path);
-              state.a1 = state.a1.filter((c) => c.path !== item.path);
+              for (const track of AUDIO_TRACKS) {
+                state[track] = state[track].filter((c) => c.path !== item.path);
+              }
               await loadState();
               renderAll();
             }
@@ -1300,15 +1392,17 @@
     renderAll();
   }
 
-  function addA1Clip(path, timelineStart = 0, durationOverride = 0) {
+  function addAudioClip(track, path, timelineStart = 0, durationOverride = 0) {
+    if (!isAudioTrack(track)) return;
     pushHistory();
     const base = makeBaseClipData(path, durationOverride);
     const clip = {
       ...base,
       timeline_start: round2(Math.max(0, timelineStart)),
+      mute: false,
     };
-    state.a1.push(clip);
-    selectItem("a1", clip.id);
+    getAudioTrackArray(track).push(clip);
+    selectItem(track, clip.id);
     renderAll();
   }
 
@@ -1470,7 +1564,7 @@
     } else if (trackType === "v2") {
       winStart = Math.max(0, clip.timeline_start || 0);
       eff = v2EffDur(clip);
-    } else if (trackType === "a1") {
+    } else if (isAudioTrack(trackType)) {
       winStart = Math.max(0, clip.timeline_start || 0);
       eff = a1EffDur(clip);
     } else {
@@ -1520,7 +1614,7 @@
       return true;
     }
 
-    const list = trackType === "v2" ? state.v2 : state.a1;
+    const list = trackType === "v2" ? state.v2 : getAudioTrackArray(trackType);
     const right = {
       ...clip,
       id: state.nextId++,
@@ -1568,7 +1662,7 @@
       }
     }
 
-    // 2. If a V1, V2, or A1 clip is selected under the playhead, split it
+    // 2. If a V1, V2, or A1-A3 clip is selected under the playhead, split it
     const { type, id } = state.selection;
     if (type === "v1") {
       const c = state.v1.find((x) => x.id === id);
@@ -1576,21 +1670,23 @@
     } else if (type === "v2") {
       const c = state.v2.find((x) => x.id === id);
       if (c && splitClipAtTime("v2", c, t)) return;
-    } else if (type === "a1") {
-      const c = state.a1.find((x) => x.id === id);
-      if (c && splitClipAtTime("a1", c, t)) return;
+    } else if (isAudioTrack(type)) {
+      const c = getAudioTrackArray(type).find((x) => x.id === id);
+      if (c && splitClipAtTime(type, c, t)) return;
     }
 
     // 3. Otherwise split whichever V1 clip is under the playhead
     const v1Under = getV1ClipAtTime(t);
     if (v1Under && splitClipAtTime("v1", v1Under.clip, t)) return;
 
-    // 4. Fallback: split V2 or A1 clip under the playhead
+    // 4. Fallback: split V2 or A1-A3 clip under the playhead
     const v2Under = getV2ClipAtTime(t);
     if (v2Under && splitClipAtTime("v2", v2Under, t)) return;
 
-    const a1Under = getA1ClipAtTime(t);
-    if (a1Under && splitClipAtTime("a1", a1Under, t)) return;
+    for (const track of AUDIO_TRACKS) {
+      const audioUnder = getAudioClipAtTime(track, t);
+      if (audioUnder && splitClipAtTime(track, audioUnder, t)) return;
+    }
 
     // 5. Fallback: split FX segment under playhead if present
     const existingFx = state.segments.find((s) => t > s.start + MIN_SEG_LEN && t < s.end - MIN_SEG_LEN);
@@ -1612,11 +1708,12 @@
   }
 
   function clearSequence() {
-    if (state.v1.length === 0 && state.v2.length === 0 && state.a1.length === 0 && state.segments.length === 0) return;
+    const hasAudio = AUDIO_TRACKS.some((t) => state[t].length > 0);
+    if (state.v1.length === 0 && state.v2.length === 0 && !hasAudio && state.segments.length === 0) return;
     pushHistory();
     state.v1 = [];
     state.v2 = [];
-    state.a1 = [];
+    for (const track of AUDIO_TRACKS) state[track] = [];
     state.segments = [];
     state.selection = { type: null, id: null };
     state.playheadSec = 0;
@@ -1740,7 +1837,7 @@
     let clip = null;
     if (type === "v1") clip = state.v1.find((c) => c.id === id);
     else if (type === "v2") clip = state.v2.find((c) => c.id === id);
-    else if (type === "a1") clip = state.a1.find((c) => c.id === id);
+    else if (isAudioTrack(type)) clip = getAudioTrackArray(type).find((c) => c.id === id);
     if (!clip) return;
     pushHistory();
     clip.reverse = !clip.reverse;
@@ -1753,6 +1850,7 @@
     let clip = null;
     if (type === "v1") clip = state.v1.find((c) => c.id === id);
     else if (type === "v2") clip = state.v2.find((c) => c.id === id);
+    else if (isAudioTrack(type)) clip = getAudioTrackArray(type).find((c) => c.id === id);
     if (!clip) return;
     pushHistory();
     clip.mute = !clip.mute;
@@ -1810,8 +1908,8 @@
       const s = Math.max(0, Number(c.timeline_start) || 0);
       return [s, s + v2EffDur(c)];
     }
-    if (type === "a1") {
-      const c = state.a1.find((x) => x.id === id);
+    if (isAudioTrack(type)) {
+      const c = getAudioTrackArray(type).find((x) => x.id === id);
       if (!c) return null;
       const s = Math.max(0, Number(c.timeline_start) || 0);
       return [s, s + a1EffDur(c)];
@@ -1838,10 +1936,12 @@
         const s = Math.max(0, Number(c.timeline_start) || 0);
         return [s, s + v2EffDur(c)];
       }),
-      state.a1.map((c) => {
-        const s = Math.max(0, Number(c.timeline_start) || 0);
-        return [s, s + a1EffDur(c)];
-      }),
+      ...AUDIO_TRACKS.map((track) =>
+        getAudioTrackArray(track).map((c) => {
+          const s = Math.max(0, Number(c.timeline_start) || 0);
+          return [s, s + a1EffDur(c)];
+        })
+      ),
       state.segments.map((seg) => [
         Math.max(0, Number(seg.start) || 0),
         Math.max(0, Number(seg.end) || 0),
@@ -1881,7 +1981,7 @@
     state.selection = { type, id };
     if (type === "v1" || type === "seam") state.lastClickedTrack = "v1";
     else if (type === "v2") state.lastClickedTrack = "v2";
-    else if (type === "a1") state.lastClickedTrack = "a1";
+    else if (isAudioTrack(type)) state.lastClickedTrack = type;
     else if (type === "fx") state.lastClickedTrack = "fx";
     if (type === "fx") {
       const seg = getSelectedFxSegment();
@@ -1894,7 +1994,7 @@
     renderTimeline();
     if (type === "fx") {
       switchDockTab("hooks");
-    } else if (type === "v1" || type === "v2" || type === "a1" || type === "seam") {
+    } else if (type === "v1" || type === "v2" || isAudioTrack(type) || type === "seam") {
       switchDockTab("inspector");
     }
   }
@@ -1929,13 +2029,14 @@
       const copy = { ...src, id: state.nextId++, timeline_start: round2(src.timeline_start + v2EffDur(src)) };
       state.v2.push(copy);
       selectItem("v2", copy.id);
-    } else if (type === "a1") {
-      const src = state.a1.find((c) => c.id === id);
+    } else if (isAudioTrack(type)) {
+      const list = getAudioTrackArray(type);
+      const src = list.find((c) => c.id === id);
       if (!src) return;
       pushHistory();
       const copy = { ...src, id: state.nextId++, timeline_start: round2(src.timeline_start + a1EffDur(src)) };
-      state.a1.push(copy);
-      selectItem("a1", copy.id);
+      list.push(copy);
+      selectItem(type, copy.id);
     }
     renderAll();
   }
@@ -1943,7 +2044,7 @@
   function deleteSelected(ripple = false) {
     const { type, id } = state.selection;
     if (!type || id === null) return;
-    if (type !== "v1" && type !== "v2" && type !== "a1" && type !== "fx") return;
+    if (type !== "v1" && type !== "v2" && !isAudioTrack(type) && type !== "fx") return;
     pushHistory();
     if (type === "v1") {
       if (ripple) {
@@ -1962,8 +2063,8 @@
       }
     } else if (type === "v2") {
       state.v2 = state.v2.filter((c) => c.id !== id);
-    } else if (type === "a1") {
-      state.a1 = state.a1.filter((c) => c.id !== id);
+    } else if (isAudioTrack(type)) {
+      state[type] = getAudioTrackArray(type).filter((c) => c.id !== id);
     } else if (type === "fx") {
       state.segments = state.segments.filter((s) => s.id !== id);
     }
@@ -2009,18 +2110,19 @@
     return null;
   }
 
-  function getA1ClipAtTime(t) {
+  function getAudioClipAtTime(track, t) {
+    const list = getAudioTrackArray(track);
     const isCovering = (c) => {
       const start = Math.max(0, Number(c.timeline_start) || 0);
       const end = start + a1EffDur(c);
       return t >= start && t <= end;
     };
-    if (state.selection.type === "a1") {
-      const sel = state.a1.find((c) => c.id === state.selection.id);
+    if (state.selection.type === track) {
+      const sel = list.find((c) => c.id === state.selection.id);
       if (sel && isCovering(sel)) return sel;
     }
-    for (let i = state.a1.length - 1; i >= 0; i--) {
-      if (isCovering(state.a1[i])) return state.a1[i];
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (isCovering(list[i])) return list[i];
     }
     return null;
   }
@@ -2093,7 +2195,7 @@
       }
       v2Vid.playbackRate = v2.reverse ? 1.0 : spd;
       v2Vid.volume = clamp(Number(v2.volume ?? 1), 0, 1);
-      v2Vid.muted = Boolean(v2.mute);
+      v2Vid.muted = Boolean(v2.mute) || Boolean(state.mutedTracks.v2);
       if (isPlaying) {
         if (v2Vid.paused) v2Vid.play().catch(() => {});
       } else if (!v2Vid.paused) {
@@ -2136,7 +2238,7 @@
       }
       srcVid.playbackRate = c.reverse ? 1.0 : spd;
       srcVid.volume = clamp(Number(c.volume ?? 1), 0, 1);
-      srcVid.muted = Boolean(c.mute);
+      srcVid.muted = Boolean(c.mute) || Boolean(state.mutedTracks.v1);
       if (isPlaying) {
         if (srcVid.paused) srcVid.play().catch(() => {});
       } else if (!srcVid.paused) {
@@ -2145,43 +2247,44 @@
     }
   }
 
-  function syncA1PreviewAudio(a1, isPlaying) {
-    const a1Aud = $("a1-preview-audio");
-    if (!a1Aud) return;
-    if (!a1) {
-      if (!a1Aud.paused) a1Aud.pause();
+  function syncAudioPreview(track, t, isPlaying = state.isPlaying) {
+    const aud = getAudioPreviewEl(track);
+    if (!aud) return;
+    const clip = getAudioClipAtTime(track, t);
+    if (!clip) {
+      if (!aud.paused) aud.pause();
       return;
     }
-    const localOffset = Math.max(0, state.playheadSec - (Number(a1.timeline_start) || 0));
-    const spd = clamp(Number(a1.speed) || 1, 0.25, 4.0);
-    const rawTarget = a1.reverse
-      ? (Number(a1.out_sec) || 0) - localOffset * spd
-      : (Number(a1.in_sec) || 0) + localOffset * spd;
-    const maxD = Number(a1.maxDur) || rawTarget;
+    const localOffset = Math.max(0, t - (Number(clip.timeline_start) || 0));
+    const spd = clamp(Number(clip.speed) || 1, 0.25, 4.0);
+    const rawTarget = clip.reverse
+      ? (Number(clip.out_sec) || 0) - localOffset * spd
+      : (Number(clip.in_sec) || 0) + localOffset * spd;
+    const maxD = Number(clip.maxDur) || rawTarget;
     const targetSec = clamp(rawTarget, 0, maxD);
-    const meta = getInputMetaByPath(a1.path);
-    const targetUrl = meta ? meta.url : `/${a1.path}`;
+    const meta = getInputMetaByPath(clip.path);
+    const targetUrl = meta ? meta.url : `/${clip.path}`;
 
-    if (a1Aud.dataset.clipSrc !== targetUrl) {
-      a1Aud.dataset.clipSrc = targetUrl;
-      state.pendingA1SeekOffset = targetSec;
-      a1Aud.src = targetUrl;
+    if (aud.dataset.clipSrc !== targetUrl) {
+      aud.dataset.clipSrc = targetUrl;
+      state.pendingAudioSeekOffsets[track] = targetSec;
+      aud.src = targetUrl;
       return;
     }
 
-    if (a1Aud.readyState >= 1) {
+    if (aud.readyState >= 1) {
       const threshold = isPlaying ? 0.15 : 0.03;
-      const clampedTarget = clamp(targetSec, 0, a1Aud.duration || targetSec);
-      if (Math.abs(a1Aud.currentTime - clampedTarget) > threshold) {
-        a1Aud.currentTime = clampedTarget;
+      const clampedTarget = clamp(targetSec, 0, aud.duration || targetSec);
+      if (Math.abs(aud.currentTime - clampedTarget) > threshold) {
+        aud.currentTime = clampedTarget;
       }
-      a1Aud.playbackRate = a1.reverse ? 1.0 : spd;
-      a1Aud.volume = clamp(Number(a1.volume ?? 1), 0, 1);
-      a1Aud.muted = Boolean(a1.mute);
+      aud.playbackRate = clip.reverse ? 1.0 : spd;
+      aud.volume = clamp(Number(clip.volume ?? 1), 0, 1);
+      aud.muted = Boolean(clip.mute) || Boolean(state.mutedTracks[track]);
       if (isPlaying) {
-        if (a1Aud.paused) a1Aud.play().catch(() => {});
-      } else if (!a1Aud.paused) {
-        a1Aud.pause();
+        if (aud.paused) aud.play().catch(() => {});
+      } else if (!aud.paused) {
+        aud.pause();
       }
     }
   }
@@ -2189,7 +2292,9 @@
   function syncAllTracksToPlayhead(isPlaying, forceSeek = false) {
     syncV1PreviewVideo(getV1ClipAtTime(state.playheadSec), isPlaying, forceSeek);
     syncV2PreviewVideo(getV2ClipAtTime(state.playheadSec), isPlaying, forceSeek);
-    syncA1PreviewAudio(getA1ClipAtTime(state.playheadSec), isPlaying);
+    for (const track of AUDIO_TRACKS) {
+      syncAudioPreview(track, state.playheadSec, isPlaying);
+    }
   }
 
   function getActiveHooksAtTime(t) {
@@ -2595,7 +2700,7 @@
       ctx.restore();
     }
 
-    if (state.liveFx) {
+    if (state.liveFx && !state.mutedTracks.fx) {
       const activeHooks = getActiveHooksAtTime(state.playheadSec);
       if (hasActiveVisualHooks(activeHooks)) {
         applyLiveCanvasFx(ctx, W, H, activeHooks, state.playheadSec);
@@ -2707,10 +2812,12 @@
     stopPreviewLoop();
     const srcVid = $("source-video");
     const v2Vid = $("v2-preview-video");
-    const a1Aud = $("a1-preview-audio");
     if (srcVid && !srcVid.paused) srcVid.pause();
     if (v2Vid && !v2Vid.paused) v2Vid.pause();
-    if (a1Aud && !a1Aud.paused) a1Aud.pause();
+    for (const track of AUDIO_TRACKS) {
+      const aud = getAudioPreviewEl(track);
+      if (aud && !aud.paused) aud.pause();
+    }
     if (state.syncAB) {
       const outVid = $("output-video");
       if (outVid && !outVid.paused) outVid.pause();
@@ -2811,6 +2918,79 @@
     renderRuler();
   }
 
+  function formatCompactMultiplier(val) {
+    return `${Number(val).toFixed(2).replace(/\.?0+$/, "")}\u00D7`;
+  }
+
+  function makeClipBadge(iconName, text = "", title = "") {
+    const badge = document.createElement("span");
+    badge.className = "nle-clip-badge";
+    if (title) badge.title = title;
+    if (iconName) badge.appendChild(svgIcon(iconName, 12));
+    if (text) {
+      const span = document.createElement("span");
+      span.textContent = text;
+      badge.appendChild(span);
+    }
+    return badge;
+  }
+
+  function buildClipBadges(trackType, c) {
+    const wrap = document.createElement("div");
+    wrap.className = "clip-badges";
+
+    if (trackType === "v2") {
+      wrap.appendChild(makeClipBadge(null, `${c.blend} \u00B7 ${Math.round((c.opacity ?? 1) * 100)}%`));
+    }
+
+    if (c.mute) {
+      wrap.appendChild(makeClipBadge("mute", "", "Muted"));
+    } else if (Number(c.volume ?? 1) > 1.05) {
+      wrap.appendChild(makeClipBadge("speaker", formatCompactMultiplier(c.volume), `Volume ${formatCompactMultiplier(c.volume)}`));
+    }
+
+    if (c.reverse) {
+      wrap.appendChild(makeClipBadge("reverse", "", "Reversed"));
+    }
+
+    if ((trackType === "v1" || trackType === "v2") && (c.flip_h || c.flip_v)) {
+      wrap.appendChild(makeClipBadge("flip", "", "Flipped"));
+    }
+
+    if (trackType === "v1" && (c.repeat || 1) > 1) {
+      wrap.appendChild(makeClipBadge("repeat", `${c.repeat}\u00D7`, `Repeat ${c.repeat}\u00D7`));
+    }
+
+    if (trackType === "v1" && c.pingpong) {
+      wrap.appendChild(makeClipBadge(null, "PP", "Ping-pong"));
+    }
+
+    const spd = Number(c.speed) || 1;
+    if (Math.abs(spd - 1.0) > 0.01) {
+      wrap.appendChild(makeClipBadge(null, formatCompactMultiplier(spd), `Speed ${formatCompactMultiplier(spd)}`));
+    }
+
+    return wrap;
+  }
+
+  function renderTrackMuteStates() {
+    for (const track of ALL_TRACKS) {
+      const muted = Boolean(state.mutedTracks[track]);
+      const btn = document.querySelector(`.track-mute-btn[data-track-mute="${track}"]`);
+      if (btn) {
+        btn.innerHTML = "";
+        btn.appendChild(svgIcon(track === "fx" ? (muted ? "bypass" : "fx") : (muted ? "mute" : "speaker"), 12));
+        btn.classList.toggle("muted", muted);
+        btn.setAttribute("aria-pressed", String(muted));
+        btn.title = track === "fx"
+          ? (muted ? "Enable FX" : "Bypass FX")
+          : (muted ? `Unmute ${track.toUpperCase()}` : `Mute ${track.toUpperCase()}`);
+      }
+      const lane = $(`nle-${track}-track`);
+      if (lane) lane.classList.toggle("track-muted", muted);
+    }
+  }
+
   function renderV2Track() {
     const track = $("nle-v2-track");
     track.innerHTML = "";
@@ -2834,9 +3014,7 @@
       lbl.className = "nle-clip-label";
       lbl.textContent = c.name;
 
-      const badge = document.createElement("span");
-      badge.className = "nle-clip-badge";
-      badge.textContent = `${c.blend} \u00B7 ${Math.round((c.opacity ?? 1) * 100)}%`;
+      const badges = buildClipBadges("v2", c);
 
       const hL = document.createElement("div");
       hL.className = "nle-handle-l";
@@ -2856,7 +3034,9 @@
         startClipTrimDrag(e, "v2", c, "right");
       });
 
-      el.append(hL, lbl, badge, hR);
+      el.append(hL, lbl);
+      if (badges.childElementCount > 0) el.appendChild(badges);
+      el.appendChild(hR);
       el.addEventListener("mousedown", (e) => {
         e.stopPropagation();
         selectItem("v2", c.id);
@@ -2891,11 +3071,7 @@
       lbl.className = "nle-clip-label";
       lbl.textContent = c.name;
 
-      const meta = [];
-      if (c.speed !== 1) meta.push(`${c.speed}x`);
-      if (c.reverse) meta.push("REV");
-      if (c.repeat > 1) meta.push(`x${c.repeat}`);
-      if (c.pingpong) meta.push("PP");
+      const badges = buildClipBadges("v1", c);
 
       const hL = document.createElement("div");
       hL.className = "nle-handle-l";
@@ -2917,12 +3093,7 @@
 
       el.appendChild(hL);
       el.appendChild(lbl);
-      if (meta.length > 0) {
-        const badge = document.createElement("span");
-        badge.className = "nle-clip-badge";
-        badge.textContent = meta.join(" ");
-        el.appendChild(badge);
-      }
+      if (badges.childElementCount > 0) el.appendChild(badges);
       el.appendChild(hR);
 
       el.addEventListener("mousedown", (e) => {
@@ -2942,7 +3113,7 @@
           if (c.mosh_after) seam.classList.add("mosh");
           if (state.selection.type === "seam" && state.selection.id === c.id) seam.classList.add("selected");
           seam.style.left = `${((clipEnd / dur) * 100).toFixed(3)}%`;
-          seam.textContent = c.mosh_after ? "\u26A1" : "\u2702";
+          seam.appendChild(svgIcon(c.mosh_after ? "fx" : "cut", 11));
           seam.title = c.mosh_after ? "Datamosh Cut" : "Clean Cut";
           seam.addEventListener("click", (e) => {
             e.stopPropagation();
@@ -2954,22 +3125,24 @@
     });
   }
 
-  function renderA1Track() {
-    const track = $("nle-a1-track");
+  function renderAudioTrack(trackType) {
+    const track = $(`nle-${trackType}-track`);
+    if (!track) return;
     track.innerHTML = "";
-    if (state.a1.length === 0) {
+    const list = getAudioTrackArray(trackType);
+    if (list.length === 0) {
       track.innerHTML = '<div class="nle-track-empty">Empty</div>';
       return;
     }
     const dur = getTimelineDuration();
-    for (const c of state.a1) {
+    for (const c of list) {
       const start = Math.max(0, c.timeline_start || 0);
       const eff = a1EffDur(c);
       const el = document.createElement("div");
-      el.className = "nle-clip nle-clip-a1";
-      el.dataset.clipTrack = "a1";
+      el.className = `nle-clip nle-clip-${trackType}`;
+      el.dataset.clipTrack = trackType;
       el.dataset.clipId = String(c.id);
-      if (state.selection.type === "a1" && state.selection.id === c.id) el.classList.add("selected");
+      if (state.selection.type === trackType && state.selection.id === c.id) el.classList.add("selected");
       el.style.left = `${((start / dur) * 100).toFixed(3)}%`;
       el.style.width = `${Math.max(1.2, (eff / dur) * 100).toFixed(3)}%`;
 
@@ -2977,17 +3150,15 @@
       lbl.className = "nle-clip-label";
       lbl.textContent = c.name;
 
-      const badge = document.createElement("span");
-      badge.className = "nle-clip-badge";
-      badge.textContent = `${Math.round((c.volume ?? 1) * 100)}%`;
+      const badges = buildClipBadges(trackType, c);
 
       const hL = document.createElement("div");
       hL.className = "nle-handle-l";
       hL.title = "Trim In";
       hL.addEventListener("mousedown", (e) => {
         e.stopPropagation();
-        selectItem("a1", c.id);
-        startClipTrimDrag(e, "a1", c, "left");
+        selectItem(trackType, c.id);
+        startClipTrimDrag(e, trackType, c, "left");
       });
 
       const hR = document.createElement("div");
@@ -2995,15 +3166,17 @@
       hR.title = "Trim Out";
       hR.addEventListener("mousedown", (e) => {
         e.stopPropagation();
-        selectItem("a1", c.id);
-        startClipTrimDrag(e, "a1", c, "right");
+        selectItem(trackType, c.id);
+        startClipTrimDrag(e, trackType, c, "right");
       });
 
-      el.append(hL, lbl, badge, hR);
+      el.append(hL, lbl);
+      if (badges.childElementCount > 0) el.appendChild(badges);
+      el.appendChild(hR);
       el.addEventListener("mousedown", (e) => {
         e.stopPropagation();
-        selectItem("a1", c.id);
-        startClipSlideDrag(e, "a1", c);
+        selectItem(trackType, c.id);
+        startClipSlideDrag(e, trackType, c);
       });
       track.appendChild(el);
     }
@@ -3061,8 +3234,9 @@
     renderRuler();
     renderV2Track();
     renderV1Track();
-    renderA1Track();
+    for (const track of AUDIO_TRACKS) renderAudioTrack(track);
     renderFxTrack();
+    renderTrackMuteStates();
     updatePlayheadUI();
   }
 
@@ -3106,7 +3280,7 @@
     if (clipEl) {
       const trackType = clipEl.dataset.clipTrack;
       const clipId = Number(clipEl.dataset.clipId);
-      const list = trackType === "v1" ? state.v1 : trackType === "v2" ? state.v2 : state.a1;
+      const list = trackType === "v1" ? state.v1 : trackType === "v2" ? state.v2 : getAudioTrackArray(trackType);
       const clip = list.find((c) => c.id === clipId);
       if (!clip) return [];
       selectItem(trackType, clipId);
@@ -3168,6 +3342,18 @@
               renderAll();
             },
           },
+          {
+            label: clip.mute ? "Unmute" : "Mute",
+            onClick: () => {
+              pushHistory();
+              clip.mute = !clip.mute;
+              renderAll();
+            },
+          }
+        );
+      } else if (isAudioTrack(trackType)) {
+        items.push(
+          { sep: true },
           {
             label: clip.mute ? "Unmute" : "Mute",
             onClick: () => {
@@ -3283,7 +3469,7 @@
       ];
     }
 
-    const trackEl = e.target.closest("#nle-v2-track, #nle-v1-track, #nle-a1-track, #nle-fx-track");
+    const trackEl = e.target.closest("#nle-v2-track, #nle-v1-track, #nle-a1-track, #nle-a2-track, #nle-a3-track, #nle-fx-track");
     if (!trackEl) return [];
 
     const trackId = trackEl.id;
@@ -3301,7 +3487,13 @@
       },
     ];
 
-    if (trackId === "nle-v2-track" || trackId === "nle-v1-track" || trackId === "nle-a1-track") {
+    if (
+      trackId === "nle-v2-track" ||
+      trackId === "nle-v1-track" ||
+      trackId === "nle-a1-track" ||
+      trackId === "nle-a2-track" ||
+      trackId === "nle-a3-track"
+    ) {
       items.push({
         label: `Add ${mediaLabel} Here`,
         disabled: !state.selectedMediaPath,
@@ -3309,7 +3501,9 @@
           if (!state.selectedMediaPath) return;
           if (trackId === "nle-v1-track") addV1Clip(state.selectedMediaPath);
           else if (trackId === "nle-v2-track") addV2Clip(state.selectedMediaPath, clickSec);
-          else if (trackId === "nle-a1-track") addA1Clip(state.selectedMediaPath, clickSec);
+          else if (trackId === "nle-a1-track") addAudioClip("a1", state.selectedMediaPath, clickSec);
+          else if (trackId === "nle-a2-track") addAudioClip("a2", state.selectedMediaPath, clickSec);
+          else if (trackId === "nle-a3-track") addAudioClip("a3", state.selectedMediaPath, clickSec);
         },
       });
     } else if (trackId === "nle-fx-track") {
@@ -3442,10 +3636,12 @@
       const s = Math.max(0, Number(c.timeline_start) || 0);
       pts.push(s, s + v2EffDur(c));
     }
-    for (const c of state.a1) {
-      if (exclude.trackType === "a1" && exclude.id === c.id) continue;
-      const s = Math.max(0, Number(c.timeline_start) || 0);
-      pts.push(s, s + a1EffDur(c));
+    for (const track of AUDIO_TRACKS) {
+      for (const c of getAudioTrackArray(track)) {
+        if (exclude.trackType === track && exclude.id === c.id) continue;
+        const s = Math.max(0, Number(c.timeline_start) || 0);
+        pts.push(s, s + a1EffDur(c));
+      }
     }
     for (const seg of state.segments) {
       if (exclude.trackType === "fx" && exclude.id === seg.id) continue;
@@ -3575,7 +3771,24 @@
     $("nle-v2-track").addEventListener("mousedown", () => { state.lastClickedTrack = "v2"; });
     $("nle-v1-track").addEventListener("mousedown", () => { state.lastClickedTrack = "v1"; });
     $("nle-a1-track").addEventListener("mousedown", () => { state.lastClickedTrack = "a1"; });
+    $("nle-a2-track")?.addEventListener("mousedown", () => { state.lastClickedTrack = "a2"; });
+    $("nle-a3-track")?.addEventListener("mousedown", () => { state.lastClickedTrack = "a3"; });
     $("nle-fx-track").addEventListener("mousedown", () => { state.lastClickedTrack = "fx"; });
+
+    document.querySelectorAll(".track-mute-btn[data-track-mute]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const track = btn.dataset.trackMute;
+        if (!ALL_TRACKS.includes(track)) return;
+        pushHistory();
+        state.mutedTracks[track] = !state.mutedTracks[track];
+        if (track === "fx") {
+          applyLiveFxState(!state.mutedTracks.fx);
+        }
+        renderAll();
+        syncAllTracksToPlayhead(state.isPlaying, false);
+      });
+    });
 
     document.addEventListener("mousemove", (e) => {
       const d = state.dragState;
@@ -3671,7 +3884,7 @@
             newIn = round2(clamp(newIn, Math.max(0, minInForStart), d.origOut - MIN_CLIP_LEN));
             const actualDt = ((newIn - d.origIn) * mult) / speed;
             c.timeline_start = round2(Math.max(prevEnd, d.origStart + actualDt));
-          } else if (d.trackType === "v2" || d.trackType === "a1") {
+          } else if (d.trackType === "v2" || isAudioTrack(d.trackType)) {
             const minInForStart = d.origIn - d.origStart * speed;
             newIn = round2(clamp(newIn, Math.max(0, minInForStart), d.origOut - MIN_CLIP_LEN));
             const actualDt = (newIn - d.origIn) / speed;
@@ -3782,7 +3995,10 @@
 
     bindTrackDrop($("nle-v1-track"), "v1");
     bindTrackDrop($("nle-v2-track"), "v2");
-    bindTrackDrop($("nle-a1-track"), "a1");
+    for (const track of AUDIO_TRACKS) {
+      const el = $(`nle-${track}-track`);
+      if (el) bindTrackDrop(el, track);
+    }
   }
 
   function bindTrackDrop(trackEl, trackType) {
@@ -3801,7 +4017,7 @@
       if (mediaPath) {
         if (trackType === "v1") addV1Clip(mediaPath);
         else if (trackType === "v2") addV2Clip(mediaPath, dropTime);
-        else if (trackType === "a1") addA1Clip(mediaPath, dropTime);
+        else if (isAudioTrack(trackType)) addAudioClip(trackType, mediaPath, dropTime);
         return;
       }
       const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
@@ -3847,15 +4063,18 @@
     $("v2-mute-input").checked = Boolean(clip.mute);
   }
 
-  function renderA1Inspector(clip) {
-    const idx = state.a1.findIndex((c) => c.id === clip.id) + 1;
-    $("a1-inspector-label").textContent = `A1 #${idx} \u00B7 ${clip.name}`;
+  function renderAudioInspector(track, clip) {
+    const idx = getAudioTrackArray(track).findIndex((c) => c.id === clip.id) + 1;
+    const lblEl = $("a1-inspector-label");
+    lblEl.textContent = `${track.toUpperCase()} #${idx} \u00B7 ${clip.name}`;
+    lblEl.className = `nle-inspector-id nle-${track}-id`;
     $("a1-start-input").value = String(clip.timeline_start);
     $("a1-in-input").value = String(clip.in_sec);
     $("a1-out-input").value = String(clip.out_sec);
     $("a1-speed-input").value = String(clip.speed);
     $("a1-volume-input").value = String(clip.volume);
     $("a1-reverse-input").checked = Boolean(clip.reverse);
+    if ($("a1-mute-input")) $("a1-mute-input").checked = Boolean(clip.mute);
   }
 
   function renderSeamInspector(clip) {
@@ -3913,11 +4132,11 @@
         renderV2Inspector(c);
         return;
       }
-    } else if (type === "a1") {
-      const c = state.a1.find((x) => x.id === id);
+    } else if (isAudioTrack(type)) {
+      const c = getAudioTrackArray(type).find((x) => x.id === id);
       if (c) {
         $("a1-inspector").classList.remove("hidden");
-        renderA1Inspector(c);
+        renderAudioInspector(type, c);
         return;
       }
     } else if (type === "seam") {
@@ -4294,8 +4513,10 @@
       renderAll();
     });
 
-    // A1
-    const getA1 = () => (state.selection.type === "a1" ? state.a1.find((c) => c.id === state.selection.id) : null);
+    // A1-A3 Audio Inspector
+    const getA1 = () => (isAudioTrack(state.selection.type)
+      ? getAudioTrackArray(state.selection.type).find((c) => c.id === state.selection.id)
+      : null);
     $("a1-start-input").addEventListener("change", () => {
       const c = getA1();
       if (!c) return;
@@ -4338,6 +4559,15 @@
       c.reverse = $("a1-reverse-input").checked;
       renderAll();
     });
+    if ($("a1-mute-input")) {
+      $("a1-mute-input").addEventListener("change", () => {
+        const c = getA1();
+        if (!c) return;
+        pushHistory();
+        c.mute = $("a1-mute-input").checked;
+        renderAll();
+      });
+    }
     $("a1-dup-btn").addEventListener("click", duplicateSelected);
     $("a1-delete-btn").addEventListener("click", deleteSelected);
 
@@ -4516,8 +4746,8 @@
       const probedDur = Number(data.probe && data.probe.format && data.probe.format.duration) || 0;
       if (targetTrack === "v2") {
         addV2Clip(data.path, dropTime, probedDur);
-      } else if (targetTrack === "a1") {
-        addA1Clip(data.path, dropTime, probedDur);
+      } else if (isAudioTrack(targetTrack)) {
+        addAudioClip(targetTrack, data.path, dropTime, probedDur);
       } else if (targetTrack === "v1" || state.v1.length === 0) {
         addV1Clip(data.path, probedDur);
       } else {
@@ -4596,7 +4826,29 @@
         speed: c.speed,
         volume: c.volume,
         reverse: Boolean(c.reverse),
+        mute: Boolean(c.mute),
       })),
+      a2: state.a2.map((c) => ({
+        path: c.path,
+        timeline_start: c.timeline_start,
+        in_sec: c.in_sec,
+        out_sec: c.out_sec,
+        speed: c.speed,
+        volume: c.volume,
+        reverse: Boolean(c.reverse),
+        mute: Boolean(c.mute),
+      })),
+      a3: state.a3.map((c) => ({
+        path: c.path,
+        timeline_start: c.timeline_start,
+        in_sec: c.in_sec,
+        out_sec: c.out_sec,
+        speed: c.speed,
+        volume: c.volume,
+        reverse: Boolean(c.reverse),
+        mute: Boolean(c.mute),
+      })),
+      muted_tracks: { ...state.mutedTracks },
       segments: state.segments
         .slice()
         .sort((a, b) => a.start - b.start)
@@ -4795,7 +5047,6 @@
   function setupTransportAndVideos() {
     const srcVid = $("source-video");
     const v2Vid = $("v2-preview-video");
-    const a1Aud = $("a1-preview-audio");
     const outVid = $("output-video");
 
     srcVid.addEventListener("loadedmetadata", () => {
@@ -4808,7 +5059,7 @@
         if (hit) {
           srcVid.playbackRate = hit.clip.reverse ? 1.0 : clamp(Number(hit.clip.speed) || 1, 0.25, 4.0);
           srcVid.volume = clamp(Number(hit.clip.volume ?? 1), 0, 1);
-          srcVid.muted = Boolean(hit.clip.mute);
+          srcVid.muted = Boolean(hit.clip.mute) || Boolean(state.mutedTracks.v1);
           srcVid.play().catch(() => {});
         }
       }
@@ -4827,7 +5078,7 @@
           if (v2) {
             v2Vid.playbackRate = v2.reverse ? 1.0 : clamp(Number(v2.speed) || 1, 0.25, 4.0);
             v2Vid.volume = clamp(Number(v2.volume ?? 1), 0, 1);
-            v2Vid.muted = Boolean(v2.mute);
+            v2Vid.muted = Boolean(v2.mute) || Boolean(state.mutedTracks.v2);
             v2Vid.play().catch(() => {});
           }
         }
@@ -4836,19 +5087,22 @@
       v2Vid.addEventListener("seeked", renderPreviewFrame);
     }
 
-    if (a1Aud) {
-      a1Aud.addEventListener("loadedmetadata", () => {
-        if (state.pendingA1SeekOffset !== null) {
-          a1Aud.currentTime = clamp(state.pendingA1SeekOffset, 0, a1Aud.duration || state.pendingA1SeekOffset);
-          state.pendingA1SeekOffset = null;
+    for (const track of AUDIO_TRACKS) {
+      const aud = getAudioPreviewEl(track);
+      if (!aud) continue;
+      aud.addEventListener("loadedmetadata", () => {
+        const pending = state.pendingAudioSeekOffsets[track];
+        if (pending !== null && pending !== undefined) {
+          aud.currentTime = clamp(pending, 0, aud.duration || pending);
+          state.pendingAudioSeekOffsets[track] = null;
         }
         if (state.isPlaying) {
-          const a1 = getA1ClipAtTime(state.playheadSec);
-          if (a1) {
-            a1Aud.playbackRate = a1.reverse ? 1.0 : clamp(Number(a1.speed) || 1, 0.25, 4.0);
-            a1Aud.volume = clamp(Number(a1.volume ?? 1), 0, 1);
-            a1Aud.muted = Boolean(a1.mute);
-            a1Aud.play().catch(() => {});
+          const clip = getAudioClipAtTime(track, state.playheadSec);
+          if (clip) {
+            aud.playbackRate = clip.reverse ? 1.0 : clamp(Number(clip.speed) || 1, 0.25, 4.0);
+            aud.volume = clamp(Number(clip.volume ?? 1), 0, 1);
+            aud.muted = Boolean(clip.mute) || Boolean(state.mutedTracks[track]);
+            aud.play().catch(() => {});
           }
         }
       });
@@ -5306,6 +5560,9 @@
       v1: state.v1.map((c) => ({ ...c })),
       v2: state.v2.map((c) => ({ ...c })),
       a1: state.a1.map((c) => ({ ...c })),
+      a2: state.a2.map((c) => ({ ...c })),
+      a3: state.a3.map((c) => ({ ...c })),
+      mutedTracks: { ...state.mutedTracks },
       segments: segs,
       fx: segs.map((s) => ({ ...s, hooks: cloneHooks(s.hooks) })),
       globalHooks: cloneHooks(state.globalHooks),
@@ -5342,12 +5599,15 @@
       state.v1 = filterClips(proj.v1);
       state.v2 = filterClips(proj.v2);
       state.a1 = filterClips(proj.a1);
+      state.a2 = filterClips(proj.a2);
+      state.a3 = filterClips(proj.a3);
+      state.mutedTracks = { ...createDefaultMutedTracks(), ...(proj.mutedTracks || proj.muted_tracks || {}) };
       state.segments = segsSrc.map((s) => ({ ...s, hooks: cloneHooks(s.hooks) }));
       state.globalHooks = cloneHooks(proj.globalHooks);
       state.selection = { type: null, id: null };
 
       let maxId = state.nextId - 1;
-      for (const item of [...state.v1, ...state.v2, ...state.a1, ...state.segments]) {
+      for (const item of [...state.v1, ...state.v2, ...state.a1, ...state.a2, ...state.a3, ...state.segments]) {
         if (item && typeof item.id === "number" && item.id > maxId) maxId = item.id;
       }
       state.nextId = maxId + 1;

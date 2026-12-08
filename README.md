@@ -170,12 +170,13 @@ Click `+ Upload` to upload video or audio files into `samples/uploads/`.
 Supported formats include `.mp4`, `.mkv`, `.webm`, `.mov`, `.avi`, `.mp3`, `.wav`, `.ogg`, `.flac`, `.m4a`, `.aac`, and `.opus`.
 Audio files show a `♪` badge in the Media Bin.
 
-#### 4-Track NLE Timeline and Zoom
+#### 6-Track NLE Timeline and Zoom
 
 - `V2`: Place overlay clips with blend mode, opacity, scale, and X/Y position controls.
-- `V1`: Place sequential video clips and toggle clean cuts (`✂`) or datamosh seams (`⚡`).
-- `A1`: Place audio clips at any timeline start position with speed, reverse, and volume controls.
+- `V1`: Place sequential video clips and set clean cuts or datamosh seams.
+- `A1` to `A3`: Place audio clips on three tracks with start, speed, reverse, mute, and volume controls.
 - `FX`: Place non-overlapping runtime hook segments across the sequence.
+- Click a track header icon to mute track audio on `V2`, `V1`, and `A1` to `A3`, or to bypass `FX`.
 - Use `-`, `+`, `Fit`, or `Ctrl+Wheel` / `Alt+Wheel` to zoom the timeline between `1.0×` and `10.0×`.
 
 #### Server-Side Projects
