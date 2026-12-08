@@ -40,6 +40,8 @@
   --accent-hover: #fbbf24;
   --cyan: #f59e0b;
   --cyan-dim: rgba(245, 158, 11, 0.16);
+  --amber: #fb7185;
+  --amber-dim: rgba(251, 113, 133, 0.18);
 }
 
 :root[data-accent="crimson"] {
@@ -511,6 +513,10 @@ html, body {
 .btn-amber:hover:not(:disabled) {
   background: rgba(245, 158, 11, 0.25);
   border-color: var(--amber);
+}
+
+:root[data-accent="amber"] .btn-amber {
+  color: #fda4af;
 }
 
 .toggle-btn.active,
@@ -1476,6 +1482,31 @@ input[type="checkbox"] {
   background: rgba(139, 149, 167, 0.24);
 }
 
+.fx-kf-diamond {
+  position: absolute;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  background: var(--amber);
+  border: 1px solid var(--bg);
+  transform: translate(-50%, -50%) rotate(45deg);
+  cursor: pointer;
+  z-index: 6;
+  pointer-events: auto;
+  transition: transform 0.1s ease, background-color 0.1s ease, box-shadow 0.1s ease;
+}
+
+.fx-kf-diamond:hover {
+  transform: translate(-50%, -50%) rotate(45deg) scale(1.25);
+}
+
+.fx-kf-diamond.active {
+  background: #fff;
+  border-color: var(--amber);
+  box-shadow: 0 0 6px var(--amber);
+  transform: translate(-50%, -50%) rotate(45deg) scale(1.25);
+}
+
 .nle-handle-l,
 .nle-handle-r {
   position: absolute;
@@ -1614,6 +1645,20 @@ input[type="checkbox"] {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
+}
+
+.fx-kf-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.fx-kf-count {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
 }
 
 .hooks-group,

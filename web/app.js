@@ -214,6 +214,54 @@
     return out;
   }
 
+  function cloneKeyframes(kfs) {
+    if (!Array.isArray(kfs)) return [];
+    return kfs
+      .filter((kf) => kf && typeof kf === "object")
+      .map((kf) => ({
+        t: round2(Number(kf.t) || 0),
+        hooks: cloneHooks(kf.hooks),
+      }))
+      .sort((a, b) => a.t - b.t);
+  }
+
+  function cloneSegment(s) {
+    return {
+      ...s,
+      hooks: cloneHooks(s.hooks),
+    };
+  }
+
+  function interpolateGlobalKeyframes(t) {
+    const kfs = state.globalKeyframes;
+    if (!Array.isArray(kfs) || kfs.length === 0) return state.globalHooks;
+    if (kfs.length === 1) return kfs[0].hooks;
+    const sorted = kfs.slice().sort((a, b) => a.t - b.t);
+    if (t <= sorted[0].t) return sorted[0].hooks;
+    if (t >= sorted[sorted.length - 1].t) return sorted[sorted.length - 1].hooks;
+    let a = sorted[0];
+    let b = sorted[sorted.length - 1];
+    for (let i = 0; i < sorted.length - 1; i++) {
+      if (t >= sorted[i].t && t <= sorted[i + 1].t) {
+        a = sorted[i];
+        b = sorted[i + 1];
+        break;
+      }
+    }
+    const span = b.t - a.t;
+    if (span <= 1e-6) return a.hooks;
+    const alpha = clamp((t - a.t) / span, 0, 1);
+    const intA = Number(a.hooks.intensity ?? 1.0);
+    const intB = Number(b.hooks.intensity ?? 1.0);
+    const out = { intensity: intA + (intB - intA) * alpha };
+    for (const cfg of HOOK_CONFIG) {
+      const va = Number(a.hooks[cfg.key] ?? 0);
+      const vb = Number(b.hooks[cfg.key] ?? 0);
+      out[cfg.key] = va + (vb - va) * alpha;
+    }
+    return out;
+  }
+
   const AUDIO_TRACKS = ["a1", "a2", "a3"];
   const ALL_TRACKS = ["v2", "v1", "a1", "a2", "a3", "fx"];
   const SVG_NS = "http://www.w3.org/2000/svg";
@@ -298,6 +346,7 @@
     hookFilter: "all",
     hookSearch: "",
     globalHooks: createDefaultHooks(1.0),
+    globalKeyframes: [],
     v1: [],
     v2: [],
     a1: [],
@@ -346,8 +395,9 @@
       a2: state.a2.map((c) => ({ ...c })),
       a3: state.a3.map((c) => ({ ...c })),
       mutedTracks: { ...state.mutedTracks },
-      segments: state.segments.map((s) => ({ ...s, hooks: cloneHooks(s.hooks) })),
+      segments: state.segments.map(cloneSegment),
       globalHooks: cloneHooks(state.globalHooks),
+      globalKeyframes: cloneKeyframes(state.globalKeyframes),
       elfMode: $("elf-mode-select") ? $("elf-mode-select").value : "none",
       elfIntensity: $("elf-intensity-input") ? Number($("elf-intensity-input").value) : 0.25,
       elfLibs: getCheckedLibs(),
@@ -365,8 +415,9 @@
     state.a2 = (snap.a2 || []).map((c) => ({ ...c }));
     state.a3 = (snap.a3 || []).map((c) => ({ ...c }));
     state.mutedTracks = { ...createDefaultMutedTracks(), ...(snap.mutedTracks || {}) };
-    state.segments = snap.segments.map((s) => ({ ...s, hooks: cloneHooks(s.hooks) }));
+    state.segments = (snap.segments || []).map(cloneSegment);
     state.globalHooks = cloneHooks(snap.globalHooks);
+    state.globalKeyframes = cloneKeyframes(snap.globalKeyframes);
     state.selection = snap.selected ? { ...snap.selected } : { type: null, id: null };
     state.nextId = Math.max(state.nextId, snap.nextId || 1);
 
@@ -382,9 +433,9 @@
 
     if (state.selection.type === "fx") {
       const seg = getSelectedFxSegment();
-      loadHooksIntoUI(seg ? seg.hooks : state.globalHooks);
+      syncHooksUI(seg ? seg.hooks : state.globalHooks);
     } else {
-      loadHooksIntoUI(state.globalHooks);
+      syncHooksUI(state.globalKeyframes.length >= 1 ? interpolateGlobalKeyframes(state.playheadSec) : state.globalHooks);
     }
     renderAll();
   }
@@ -952,13 +1003,10 @@
     if (card) card.classList.toggle("active", Number(val) > 0);
   }
 
-  function loadHooksIntoUI(hooks, forceDisable = false) {
-    const target = getActiveTargetHooks();
+  function syncHooksUI(hooks, forceDisable = false) {
     const src = cloneHooks(hooks);
-    target.intensity = src.intensity;
     setHookSliderValue("intensity", src.intensity);
     for (const cfg of HOOK_CONFIG) {
-      target[cfg.key] = src[cfg.key];
       setHookSliderValue(cfg.key, src[cfg.key]);
     }
     if (forceDisable) {
@@ -966,7 +1014,153 @@
     }
     updateHookCounts();
     applyHookFilter();
+  }
+
+  function upsertGlobalKeyframeAt(t, hooks) {
+    if (!Array.isArray(state.globalKeyframes)) state.globalKeyframes = [];
+    const dur = Math.max(0, totalDuration());
+    const clampedT = round2(clamp(t, 0, dur));
+    let kf = state.globalKeyframes.find((k) => Math.abs(k.t - clampedT) <= 0.05);
+    if (kf) {
+      kf.hooks = cloneHooks(hooks);
+    } else {
+      kf = { t: clampedT, hooks: cloneHooks(hooks) };
+      state.globalKeyframes.push(kf);
+      state.globalKeyframes.sort((a, b) => a.t - b.t);
+    }
+    return kf;
+  }
+
+  function applySingleHookEdit(key, value) {
+    const seg = getSelectedFxSegment();
+    if (seg) {
+      seg.hooks[key] = value;
+      renderFxTrack();
+      renderFxInspector();
+      return;
+    }
+    state.globalHooks[key] = value;
+    if (Array.isArray(state.globalKeyframes) && state.globalKeyframes.length >= 1) {
+      const dur = Math.max(0, totalDuration());
+      const t = round2(clamp(state.playheadSec, 0, dur));
+      let kf = state.globalKeyframes.find((k) => Math.abs(k.t - t) <= 0.05);
+      if (!kf) {
+        kf = { t, hooks: cloneHooks(interpolateGlobalKeyframes(t)) };
+        state.globalKeyframes.push(kf);
+        state.globalKeyframes.sort((a, b) => a.t - b.t);
+      }
+      kf.hooks[key] = value;
+      renderFxTrack();
+      updateGlobalKeyframeControlsState();
+    }
+  }
+
+  function updateGlobalKeyframeDiamondsActive() {
+    const track = $("nle-fx-track");
+    if (!track) return;
+    track.querySelectorAll(".fx-kf-diamond").forEach((el) => {
+      const kfT = Number(el.dataset.kfT);
+      el.classList.toggle("active", Number.isFinite(kfT) && Math.abs(kfT - state.playheadSec) <= 0.05);
+    });
+  }
+
+  function updateGlobalKeyframeControlsState() {
+    const kfs = Array.isArray(state.globalKeyframes) ? state.globalKeyframes : [];
+    const countText = `${kfs.length} kf`;
+    if ($("global-kf-count")) $("global-kf-count").textContent = countText;
+    const hasPrev = kfs.some((k) => k.t < state.playheadSec - 0.05);
+    const hasNext = kfs.some((k) => k.t > state.playheadSec + 0.05);
+    const hasAt = kfs.some((k) => Math.abs(k.t - state.playheadSec) <= 0.05);
+    if ($("global-kf-prev-btn")) $("global-kf-prev-btn").disabled = !hasPrev;
+    if ($("global-kf-next-btn")) $("global-kf-next-btn").disabled = !hasNext;
+    if ($("global-kf-del-btn")) $("global-kf-del-btn").disabled = !hasAt;
+  }
+
+  function syncSlidersToPlayhead() {
+    if (!getSelectedFxSegment() && Array.isArray(state.globalKeyframes) && state.globalKeyframes.length > 0) {
+      syncHooksUI(interpolateGlobalKeyframes(state.playheadSec));
+    }
+    updateGlobalKeyframeDiamondsActive();
+    updateGlobalKeyframeControlsState();
+  }
+
+  function addOrUpdateGlobalKeyframe() {
+    const dur = Math.max(0, totalDuration());
+    const t = round2(clamp(state.playheadSec, 0, dur));
+    pushHistory();
+    const baseHooks = state.globalKeyframes.length === 0 ? state.globalHooks : interpolateGlobalKeyframes(t);
+    upsertGlobalKeyframeAt(t, baseHooks);
+    if (state.selection.type === "fx") {
+      state.selection = { type: null, id: null };
+      updateHooksTargetUI();
+      renderInspector();
+    }
     renderFxTrack();
+    syncSlidersToPlayhead();
+    renderPreviewFrame();
+    scheduleAutosave();
+  }
+
+  function deleteGlobalKeyframeAtPlayhead() {
+    if (!Array.isArray(state.globalKeyframes) || state.globalKeyframes.length === 0) return;
+    const idx = state.globalKeyframes.findIndex((k) => Math.abs(k.t - state.playheadSec) <= 0.05);
+    if (idx < 0) return;
+    pushHistory();
+    state.globalKeyframes.splice(idx, 1);
+    if (state.globalKeyframes.length === 0) {
+      if (!getSelectedFxSegment()) syncHooksUI(state.globalHooks);
+    } else {
+      syncSlidersToPlayhead();
+    }
+    renderFxTrack();
+    updateGlobalKeyframeControlsState();
+    renderPreviewFrame();
+    scheduleAutosave();
+  }
+
+  function jumpToGlobalKeyframe(dir) {
+    if (!Array.isArray(state.globalKeyframes) || state.globalKeyframes.length === 0) return;
+    const sorted = state.globalKeyframes.slice().sort((a, b) => a.t - b.t);
+    let target = null;
+    if (dir < 0) {
+      for (let i = sorted.length - 1; i >= 0; i--) {
+        if (sorted[i].t < state.playheadSec - 0.05) {
+          target = sorted[i];
+          break;
+        }
+      }
+    } else {
+      for (let i = 0; i < sorted.length; i++) {
+        if (sorted[i].t > state.playheadSec + 0.05) {
+          target = sorted[i];
+          break;
+        }
+      }
+    }
+    if (target) seekSequenceTo(target.t);
+  }
+
+  function loadHooksIntoUI(hooks, forceDisable = false) {
+    const seg = getSelectedFxSegment();
+    const src = cloneHooks(hooks);
+    if (seg) {
+      seg.hooks.intensity = src.intensity;
+      for (const cfg of HOOK_CONFIG) {
+        seg.hooks[cfg.key] = src[cfg.key];
+      }
+    } else {
+      state.globalHooks.intensity = src.intensity;
+      for (const cfg of HOOK_CONFIG) {
+        state.globalHooks[cfg.key] = src[cfg.key];
+      }
+      if (Array.isArray(state.globalKeyframes) && state.globalKeyframes.length >= 1) {
+        upsertGlobalKeyframeAt(state.playheadSec, src);
+      }
+    }
+    syncHooksUI(src, forceDisable);
+    renderFxTrack();
+    renderFxInspector();
+    updateGlobalKeyframeControlsState();
     renderPreviewFrame();
   }
 
@@ -1026,7 +1220,7 @@
       const v = Number(intensityInput.value);
       $("val-intensity").textContent = v.toFixed(2);
       updateRangePct(intensityInput);
-      getActiveTargetHooks().intensity = v;
+      applySingleHookEdit("intensity", v);
       markSelectedSegmentCustom();
       scheduleAutosave();
       renderPreviewFrame();
@@ -1034,7 +1228,7 @@
     intensityInput.addEventListener("dblclick", () => {
       pushHistory();
       setHookSliderValue("intensity", 1.0);
-      getActiveTargetHooks().intensity = 1.0;
+      applySingleHookEdit("intensity", 1.0);
       markSelectedSegmentCustom();
       renderPreviewFrame();
     });
@@ -1088,7 +1282,7 @@
         out.textContent = v.toFixed(2);
         updateRangePct(input);
         item.classList.toggle("active", v > 0);
-        getActiveTargetHooks()[cfg.key] = v;
+        applySingleHookEdit(cfg.key, v);
         markSelectedSegmentCustom();
         updateHookCounts();
         if (state.hookFilter === "active") applyHookFilter();
@@ -1100,7 +1294,7 @@
       input.addEventListener("dblclick", () => {
         pushHistory();
         setHookSliderValue(cfg.key, 0);
-        getActiveTargetHooks()[cfg.key] = 0;
+        applySingleHookEdit(cfg.key, 0);
         markSelectedSegmentCustom();
         updateHookCounts();
         if (state.hookFilter === "active") applyHookFilter();
@@ -1852,14 +2046,15 @@
       const existing = state.segments.find((s) => t > s.start + MIN_SEG_LEN && t < s.end - MIN_SEG_LEN);
       if (existing) {
         pushHistory();
+        const splitT = round2(t);
         const right = {
           id: state.nextId++,
-          start: round2(t),
+          start: splitT,
           end: existing.end,
           mode: existing.mode,
           hooks: cloneHooks(existing.hooks),
         };
-        existing.end = round2(t);
+        existing.end = splitT;
         state.segments.push(right);
         sortSegments();
         selectItem("fx", right.id);
@@ -1902,14 +2097,15 @@
     const existingFx = state.segments.find((s) => t > s.start + MIN_SEG_LEN && t < s.end - MIN_SEG_LEN);
     if (existingFx) {
       pushHistory();
+      const splitT = round2(t);
       const right = {
         id: state.nextId++,
-        start: round2(t),
+        start: splitT,
         end: existingFx.end,
         mode: existingFx.mode,
         hooks: cloneHooks(existingFx.hooks),
       };
-      existingFx.end = round2(t);
+      existingFx.end = splitT;
       state.segments.push(right);
       sortSegments();
       selectItem("fx", right.id);
@@ -1919,12 +2115,13 @@
 
   function clearSequence() {
     const hasAudio = AUDIO_TRACKS.some((t) => state[t].length > 0);
-    if (state.v1.length === 0 && state.v2.length === 0 && !hasAudio && state.segments.length === 0) return;
+    if (state.v1.length === 0 && state.v2.length === 0 && !hasAudio && state.segments.length === 0 && state.globalKeyframes.length === 0) return;
     pushHistory();
     state.v1 = [];
     state.v2 = [];
     for (const track of AUDIO_TRACKS) state[track] = [];
     state.segments = [];
+    state.globalKeyframes = [];
     state.selection = { type: null, id: null };
     state.playheadSec = 0;
     renderAll();
@@ -2195,9 +2392,11 @@
     else if (type === "fx") state.lastClickedTrack = "fx";
     if (type === "fx") {
       const seg = getSelectedFxSegment();
-      if (seg) loadHooksIntoUI(seg.hooks);
+      if (seg) {
+        syncHooksUI(seg.hooks);
+      }
     } else {
-      loadHooksIntoUI(state.globalHooks);
+      syncHooksUI(state.globalKeyframes.length >= 1 ? interpolateGlobalKeyframes(state.playheadSec) : state.globalHooks);
     }
     updateHooksTargetUI();
     renderInspector();
@@ -2279,7 +2478,7 @@
       state.segments = state.segments.filter((s) => s.id !== id);
     }
     state.selection = { type: null, id: null };
-    loadHooksIntoUI(state.globalHooks);
+    syncHooksUI(state.globalKeyframes.length >= 1 ? interpolateGlobalKeyframes(state.playheadSec) : state.globalHooks);
     updateHooksTargetUI();
     renderAll();
   }
@@ -2514,6 +2713,9 @@
     if (seg) {
       if (seg.mode === "none") return null;
       if (seg.mode === "custom") return seg.hooks;
+    }
+    if (Array.isArray(state.globalKeyframes) && state.globalKeyframes.length >= 1) {
+      return interpolateGlobalKeyframes(t);
     }
     return state.globalHooks;
   }
@@ -3047,6 +3249,7 @@
     const tc = `${formatTimecode(t)} / ${formatTimecode(totalDuration())}`;
     if ($("nle-playhead-readout")) $("nle-playhead-readout").textContent = tc;
     if ($("transport-timecode")) $("transport-timecode").textContent = tc;
+    syncSlidersToPlayhead();
   }
 
   function seekSequenceTo(t, autoPlay = false) {
@@ -3395,8 +3598,10 @@
   function renderFxTrack() {
     const track = $("nle-fx-track");
     track.innerHTML = "";
-    if (state.segments.length === 0) {
+    const kfs = Array.isArray(state.globalKeyframes) ? state.globalKeyframes : [];
+    if (state.segments.length === 0 && kfs.length === 0) {
       track.innerHTML = '<div class="nle-track-empty">Pass-through</div>';
+      updateGlobalKeyframeControlsState();
       return;
     }
     const dur = getTimelineDuration();
@@ -3438,6 +3643,26 @@
       el.append(hL, hR);
       track.appendChild(el);
     });
+
+    const sortedKfs = kfs.slice().sort((a, b) => a.t - b.t);
+    for (const kf of sortedKfs) {
+      const diamond = document.createElement("div");
+      diamond.className = "fx-kf-diamond";
+      if (Math.abs(kf.t - state.playheadSec) <= 0.05) {
+        diamond.classList.add("active");
+      }
+      const pct = dur > 0 ? clamp((kf.t / dur) * 100, 0, 100) : 0;
+      diamond.style.left = `${pct.toFixed(3)}%`;
+      diamond.dataset.kfT = String(kf.t);
+      diamond.title = `Global Keyframe @ ${kf.t.toFixed(2)}s`;
+      diamond.addEventListener("mousedown", (e) => {
+        e.stopPropagation();
+        selectItem(null, null);
+        seekSequenceTo(kf.t);
+      });
+      track.appendChild(diamond);
+    }
+    updateGlobalKeyframeControlsState();
   }
 
   function renderTimeline() {
@@ -3623,14 +3848,15 @@
           disabled: !canSplitFx,
           onClick: () => {
             pushHistory();
+            const splitT = round2(clickSec);
             const right = {
               id: state.nextId++,
-              start: round2(clickSec),
+              start: splitT,
               end: seg.end,
               mode: seg.mode,
               hooks: cloneHooks(seg.hooks),
             };
-            seg.end = round2(clickSec);
+            seg.end = splitT;
             state.segments.push(right);
             sortSegments();
             selectItem("fx", right.id);
@@ -4837,6 +5063,7 @@
       if (!s) return;
       pushHistory();
       s.start = round2(clamp(Number(val) || 0, 0, s.end - MIN_SEG_LEN));
+      clampSegmentKeyframes(s);
       renderAll();
     };
     const setFxEnd = (val) => {
@@ -4844,6 +5071,7 @@
       if (!s) return;
       pushHistory();
       s.end = round2(clamp(Number(val) || getTimelineDuration(), s.start + MIN_SEG_LEN, getTimelineDuration()));
+      clampSegmentKeyframes(s);
       renderAll();
     };
     const setFxClean = (checked) => {
@@ -4864,6 +5092,11 @@
     $("fx-dock-end").addEventListener("change", () => setFxEnd($("fx-dock-end").value));
     $("fx-dock-clean").addEventListener("change", () => setFxClean($("fx-dock-clean").checked));
     $("fx-dock-delete-btn").addEventListener("click", deleteSelected);
+
+    $("global-kf-prev-btn")?.addEventListener("click", () => jumpToGlobalKeyframe(-1));
+    $("global-kf-add-btn")?.addEventListener("click", addOrUpdateGlobalKeyframe);
+    $("global-kf-next-btn")?.addEventListener("click", () => jumpToGlobalKeyframe(1));
+    $("global-kf-del-btn")?.addEventListener("click", deleteGlobalKeyframeAtPlayhead);
   }
 
   function renderAll() {
@@ -5072,6 +5305,7 @@
           mode: s.mode === "none" ? "none" : "custom",
           hooks: cloneHooks(s.hooks),
         })),
+      global_keyframes: cloneKeyframes(state.globalKeyframes),
       hooks: cloneHooks(state.globalHooks),
       elf_mode: $("elf-mode-select").value,
       elf_intensity: Number($("elf-intensity-input").value),
@@ -5456,6 +5690,7 @@
     { id: "mute", label: "Toggle Mute", defaultCombo: "KeyU" },
     { id: "flip_h", label: "Toggle Flip H", defaultCombo: "KeyH" },
     { id: "add_fx", label: "Add FX Segment", defaultCombo: "KeyF" },
+    { id: "add_keyframe", label: "Add Global Keyframe", defaultCombo: "KeyK" },
     { id: "duplicate", label: "Duplicate Selected", defaultCombo: "Ctrl+KeyD" },
     { id: "delete", label: "Delete Selected", defaultCombo: "Delete" },
     { id: "ripple_delete", label: "Ripple Delete V1", defaultCombo: "Shift+Delete" },
@@ -5722,6 +5957,9 @@
       case "add_fx":
         addFxSegment();
         break;
+      case "add_keyframe":
+        addOrUpdateGlobalKeyframe();
+        break;
       case "duplicate":
         duplicateSelected();
         break;
@@ -5848,7 +6086,7 @@
   // --- Server-Side Projects ---
 
   function buildProjectPayload() {
-    const segs = state.segments.map((s) => ({ ...s, hooks: cloneHooks(s.hooks) }));
+    const segs = state.segments.map(cloneSegment);
     return {
       v1: state.v1.map((c) => ({ ...c })),
       v2: state.v2.map((c) => ({ ...c })),
@@ -5857,8 +6095,9 @@
       a3: state.a3.map((c) => ({ ...c })),
       mutedTracks: { ...state.mutedTracks },
       segments: segs,
-      fx: segs.map((s) => ({ ...s, hooks: cloneHooks(s.hooks) })),
+      fx: segs.map(cloneSegment),
       globalHooks: cloneHooks(state.globalHooks),
+      globalKeyframes: cloneKeyframes(state.globalKeyframes),
       elfMode: $("elf-mode-select") ? $("elf-mode-select").value : "none",
       elfIntensity: $("elf-intensity-input") ? Number($("elf-intensity-input").value) : 0.25,
       elfLibs: getCheckedLibs(),
@@ -5896,8 +6135,9 @@
       state.a2 = filterClips(proj.a2);
       state.a3 = filterClips(proj.a3);
       state.mutedTracks = { ...createDefaultMutedTracks(), ...(proj.mutedTracks || proj.muted_tracks || {}) };
-      state.segments = segsSrc.map((s) => ({ ...s, hooks: cloneHooks(s.hooks) }));
+      state.segments = segsSrc.map(cloneSegment);
       state.globalHooks = cloneHooks(proj.globalHooks);
+      state.globalKeyframes = cloneKeyframes(proj.globalKeyframes || proj.global_keyframes);
       state.selection = { type: null, id: null };
 
       let maxId = state.nextId - 1;
@@ -5922,7 +6162,7 @@
         $("project-name-input").value = projectName;
       }
 
-      loadHooksIntoUI(state.globalHooks);
+      syncHooksUI(state.globalKeyframes.length >= 1 ? interpolateGlobalKeyframes(state.playheadSec) : state.globalHooks);
       renderAll();
       if (pushUndo) switchTab("transcode");
     } finally {
@@ -6339,11 +6579,12 @@
       });
     });
     $("nle-clear-fx-btn").addEventListener("click", () => {
-      if (state.segments.length === 0) return;
+      if (state.segments.length === 0 && state.globalKeyframes.length === 0) return;
       pushHistory();
       state.segments = [];
+      state.globalKeyframes = [];
       if (state.selection.type === "fx") state.selection = { type: null, id: null };
-      loadHooksIntoUI(state.globalHooks);
+      syncHooksUI(state.globalHooks);
       renderAll();
     });
 

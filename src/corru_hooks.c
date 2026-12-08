@@ -3,6 +3,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +26,7 @@
 
 #define CTX_TABLE_CAP 64
 #define CORRU_MAX_SEGMENTS 32
+#define CORRU_MAX_SEG_FIELDS 48
 #define CORRU_MAX_MOSH_CUTS 16
 #define ECHO_MAX_BYTES (16u * 1024u * 1024u)
 #define AUDIO_RING_CAP 4096u
@@ -80,10 +82,18 @@ typedef struct {
 } CorruConfig;
 
 typedef struct {
+    size_t offset;
+    double val_start;
+    double val_end;
+} CorruSegField;
+
+typedef struct {
     double start_sec;
     double end_sec;
     int is_none;
     CorruConfig cfg;
+    CorruSegField overrides[CORRU_MAX_SEG_FIELDS];
+    int num_overrides;
 } CorruSegment;
 
 typedef struct {
@@ -422,61 +432,60 @@ static double corru_eff(double raw, double intensity) {
     return pow(x, 1.45);
 }
 
-static void corru_set_field_by_name(CorruConfig *cfg, const char *key, double val) {
-    if (!cfg || !key) return;
-    struct {
-        const char *name;
-        double *ptr;
-        double lo;
-        double hi;
-    } fields[] = {
-        {"intensity", &cfg->intensity, 0.0, 4.0},
-        {"chroma_shift", &cfg->chroma_shift, 0.0, 2.0},
-        {"luma_quant", &cfg->luma_quant, 0.0, 1.0},
-        {"color_matrix", &cfg->color_matrix, 0.0, 2.0},
-        {"slice_jitter", &cfg->slice_jitter, 0.0, 2.0},
-        {"temporal_echo", &cfg->temporal_echo, 0.0, 1.0},
-        {"bitplane_rot", &cfg->bitplane_rot, 0.0, 1.0},
-        {"block_scramble", &cfg->block_scramble, 0.0, 1.0},
-        {"scanline_tear", &cfg->scanline_tear, 0.0, 1.0},
-        {"frame_chaos", &cfg->frame_chaos, 0.0, 1.0},
-        {"header_pts", &cfg->header_pts, 0.0, 1.0},
-        {"header_meta", &cfg->header_meta, 0.0, 1.0},
-        {"audio_drift", &cfg->audio_drift, 0.0, 2.0},
-        {"audio_crush", &cfg->audio_crush, 0.0, 1.0},
-        {"audio_stutter", &cfg->audio_stutter, 0.0, 1.0},
-        {"audio_feedback", &cfg->audio_feedback, 0.0, 1.0},
-        {"audio_fold", &cfg->audio_fold, 0.0, 1.0},
-        {"audio_stereo", &cfg->audio_stereo, 0.0, 1.0},
-        {"audio_pitch", &cfg->audio_pitch, 0.0, 1.0},
-        {"packet_nibble", &cfg->packet_nibble, 0.0, 1.0},
-        {"chroma_swap", &cfg->chroma_swap, 0.0, 1.0},
-        {"feedback_trail", &cfg->feedback_trail, 0.0, 1.0},
-        {"edge_ring", &cfg->edge_ring, 0.0, 1.0},
-        {"pixel_melt", &cfg->pixel_melt, 0.0, 1.0},
-        {"interlace_hell", &cfg->interlace_hell, 0.0, 1.0},
-        {"audio_robot", &cfg->audio_robot, 0.0, 1.0},
-        {"audio_reverse", &cfg->audio_reverse, 0.0, 1.0},
-        {"audio_clip", &cfg->audio_clip, 0.0, 1.0},
-        {"demux_rot", &cfg->demux_rot, 0.0, 1.0},
-        {"decode_skip", &cfg->decode_skip, 0.0, 1.0},
-        {"nal_smash", &cfg->nal_smash, 0.0, 1.0},
-        {"ref_desync", &cfg->ref_desync, 0.0, 1.0},
-        {"bitstream_chop", &cfg->bitstream_chop, 0.0, 1.0},
-        {"mem_poison", &cfg->mem_poison, 0.0, 1.0},
-        {"datamosh", &cfg->datamosh, 0.0, 1.0},
-        {"mosh_cut", &cfg->mosh_cut, -1.0, 86400.0},
-    };
-    if (strcmp(key, "seed") == 0) {
-        cfg->seed = (uint64_t)val;
-        return;
-    }
-    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
-        if (strcmp(key, fields[i].name) == 0) {
-            *fields[i].ptr = clamp_d(val, fields[i].lo, fields[i].hi);
-            return;
+typedef struct {
+    const char *name;
+    size_t offset;
+    double lo;
+    double hi;
+} CorruFieldMeta;
+
+static const CorruFieldMeta g_corru_fields[] = {
+    {"intensity", offsetof(CorruConfig, intensity), 0.0, 4.0},
+    {"chroma_shift", offsetof(CorruConfig, chroma_shift), 0.0, 2.0},
+    {"luma_quant", offsetof(CorruConfig, luma_quant), 0.0, 1.0},
+    {"color_matrix", offsetof(CorruConfig, color_matrix), 0.0, 2.0},
+    {"slice_jitter", offsetof(CorruConfig, slice_jitter), 0.0, 2.0},
+    {"temporal_echo", offsetof(CorruConfig, temporal_echo), 0.0, 1.0},
+    {"bitplane_rot", offsetof(CorruConfig, bitplane_rot), 0.0, 1.0},
+    {"block_scramble", offsetof(CorruConfig, block_scramble), 0.0, 1.0},
+    {"scanline_tear", offsetof(CorruConfig, scanline_tear), 0.0, 1.0},
+    {"frame_chaos", offsetof(CorruConfig, frame_chaos), 0.0, 1.0},
+    {"header_pts", offsetof(CorruConfig, header_pts), 0.0, 1.0},
+    {"header_meta", offsetof(CorruConfig, header_meta), 0.0, 1.0},
+    {"audio_drift", offsetof(CorruConfig, audio_drift), 0.0, 2.0},
+    {"audio_crush", offsetof(CorruConfig, audio_crush), 0.0, 1.0},
+    {"audio_stutter", offsetof(CorruConfig, audio_stutter), 0.0, 1.0},
+    {"audio_feedback", offsetof(CorruConfig, audio_feedback), 0.0, 1.0},
+    {"audio_fold", offsetof(CorruConfig, audio_fold), 0.0, 1.0},
+    {"audio_stereo", offsetof(CorruConfig, audio_stereo), 0.0, 1.0},
+    {"audio_pitch", offsetof(CorruConfig, audio_pitch), 0.0, 1.0},
+    {"packet_nibble", offsetof(CorruConfig, packet_nibble), 0.0, 1.0},
+    {"chroma_swap", offsetof(CorruConfig, chroma_swap), 0.0, 1.0},
+    {"feedback_trail", offsetof(CorruConfig, feedback_trail), 0.0, 1.0},
+    {"edge_ring", offsetof(CorruConfig, edge_ring), 0.0, 1.0},
+    {"pixel_melt", offsetof(CorruConfig, pixel_melt), 0.0, 1.0},
+    {"interlace_hell", offsetof(CorruConfig, interlace_hell), 0.0, 1.0},
+    {"audio_robot", offsetof(CorruConfig, audio_robot), 0.0, 1.0},
+    {"audio_reverse", offsetof(CorruConfig, audio_reverse), 0.0, 1.0},
+    {"audio_clip", offsetof(CorruConfig, audio_clip), 0.0, 1.0},
+    {"demux_rot", offsetof(CorruConfig, demux_rot), 0.0, 1.0},
+    {"decode_skip", offsetof(CorruConfig, decode_skip), 0.0, 1.0},
+    {"nal_smash", offsetof(CorruConfig, nal_smash), 0.0, 1.0},
+    {"ref_desync", offsetof(CorruConfig, ref_desync), 0.0, 1.0},
+    {"bitstream_chop", offsetof(CorruConfig, bitstream_chop), 0.0, 1.0},
+    {"mem_poison", offsetof(CorruConfig, mem_poison), 0.0, 1.0},
+    {"datamosh", offsetof(CorruConfig, datamosh), 0.0, 1.0},
+    {"mosh_cut", offsetof(CorruConfig, mosh_cut), -1.0, 86400.0},
+};
+
+static const CorruFieldMeta *corru_find_field(const char *key) {
+    if (!key) return NULL;
+    for (size_t i = 0; i < sizeof(g_corru_fields) / sizeof(g_corru_fields[0]); i++) {
+        if (strcmp(key, g_corru_fields[i].name) == 0) {
+            return &g_corru_fields[i];
         }
     }
+    return NULL;
 }
 
 static void corru_parse_segments(const char *env_str) {
@@ -528,10 +537,44 @@ static void corru_parse_segments(const char *env_str) {
                 if (!eq) continue;
                 *eq = '\0';
                 char *val_str = eq + 1;
-                char *end_v = NULL;
-                double v = strtod(val_str, &end_v);
-                if (end_v != val_str) {
-                    corru_set_field_by_name(&seg->cfg, kv, v);
+                char *tilde = strchr(val_str, '~');
+                double v_start = 0.0, v_end = 0.0;
+                int valid = 0;
+                if (tilde) {
+                    *tilde = '\0';
+                    char *end_a = NULL, *end_b = NULL;
+                    v_start = strtod(val_str, &end_a);
+                    v_end = strtod(tilde + 1, &end_b);
+                    if (end_a != val_str && end_b != tilde + 1) {
+                        valid = 1;
+                    }
+                } else {
+                    char *end_v = NULL;
+                    v_start = strtod(val_str, &end_v);
+                    if (end_v != val_str) {
+                        v_end = v_start;
+                        valid = 1;
+                    }
+                }
+                if (!valid) continue;
+
+                if (strcmp(kv, "seed") == 0) {
+                    seg->cfg.seed = (uint64_t)v_start;
+                    continue;
+                }
+                const CorruFieldMeta *f = corru_find_field(kv);
+                if (!f) continue;
+
+                v_start = clamp_d(v_start, f->lo, f->hi);
+                v_end = clamp_d(v_end, f->lo, f->hi);
+                double *base_ptr = (double *)((char *)&seg->cfg + f->offset);
+                *base_ptr = v_start;
+
+                if (seg->num_overrides < CORRU_MAX_SEG_FIELDS) {
+                    CorruSegField *ov = &seg->overrides[seg->num_overrides++];
+                    ov->offset = f->offset;
+                    ov->val_start = v_start;
+                    ov->val_end = v_end;
                 }
             }
         }
@@ -580,8 +623,20 @@ static void corru_parse_mosh_cuts(const char *env_str) {
 
 static CorruConfig corru_active_cfg(double t_sec) {
     for (int i = 0; i < g_num_segments; i++) {
-        if (t_sec >= g_segments[i].start_sec && t_sec < g_segments[i].end_sec) {
-            return g_segments[i].cfg;
+        const CorruSegment *seg = &g_segments[i];
+        if (t_sec >= seg->start_sec && t_sec < seg->end_sec) {
+            CorruConfig out = seg->cfg;
+            if (!seg->is_none && seg->num_overrides > 0) {
+                double u = (seg->end_sec > seg->start_sec)
+                    ? clamp_d((t_sec - seg->start_sec) / (seg->end_sec - seg->start_sec), 0.0, 1.0)
+                    : 0.0;
+                for (int j = 0; j < seg->num_overrides; j++) {
+                    const CorruSegField *ov = &seg->overrides[j];
+                    double *ptr = (double *)((char *)&out + ov->offset);
+                    *ptr = ov->val_start + (ov->val_end - ov->val_start) * u;
+                }
+            }
+            return out;
         }
     }
     return g_cfg;

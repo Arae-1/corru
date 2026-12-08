@@ -217,16 +217,88 @@ def _run_ffmpeg_streaming(
     return returncode, "".join(collected)
 
 
-def _serialize_segments(raw_segments: Any, global_hooks: dict[str, Any]) -> str:
-    """Serialize request segments list or string into CORRU_SEGMENTS format."""
-    if not raw_segments:
-        return ""
+def _serialize_flat_hooks(seg_hooks: dict[str, Any]) -> str:
+    kvs: list[str] = []
+    intensity_val = seg_hooks.get("intensity", seg_hooks.get("CORRU_INTENSITY"))
+    if intensity_val is not None:
+        kvs.append(f"intensity={float(intensity_val)}")
+    for field in HOOK_FIELDS:
+        val = seg_hooks.get(field, seg_hooks.get(f"CORRU_{field.upper()}"))
+        if val is not None and float(val) > 0.0:
+            kvs.append(f"{field}={float(val)}")
+    return ",".join(kvs) if kvs else "none"
+
+
+def _serialize_ramp_hooks(hooks_a: dict[str, Any], hooks_b: dict[str, Any]) -> str:
+    kvs: list[str] = []
+    int_a = hooks_a.get("intensity", hooks_a.get("CORRU_INTENSITY"))
+    int_b = hooks_b.get("intensity", hooks_b.get("CORRU_INTENSITY"))
+    if int_a is not None or int_b is not None:
+        va = float(int_a if int_a is not None else 1.0)
+        vb = float(int_b if int_b is not None else 1.0)
+        if abs(va - vb) < 1e-4:
+            kvs.append(f"intensity={va:g}")
+        else:
+            kvs.append(f"intensity={va:g}~{vb:g}")
+    for field in HOOK_FIELDS:
+        raw_a = hooks_a.get(field, hooks_a.get(f"CORRU_{field.upper()}"))
+        raw_b = hooks_b.get(field, hooks_b.get(f"CORRU_{field.upper()}"))
+        va = float(raw_a) if raw_a is not None else 0.0
+        vb = float(raw_b) if raw_b is not None else 0.0
+        if va <= 0.0 and vb <= 0.0:
+            continue
+        if abs(va - vb) < 1e-4:
+            kvs.append(f"{field}={va:g}")
+        else:
+            kvs.append(f"{field}={va:g}~{vb:g}")
+    return ",".join(kvs) if kvs else "none"
+
+
+def _lerp_hooks(hooks_a: dict[str, Any], hooks_b: dict[str, Any], alpha: float) -> dict[str, float]:
+    u = max(0.0, min(1.0, float(alpha)))
+    int_a = float(hooks_a.get("intensity", hooks_a.get("CORRU_INTENSITY", 1.0)))
+    int_b = float(hooks_b.get("intensity", hooks_b.get("CORRU_INTENSITY", 1.0)))
+    out: dict[str, float] = {"intensity": int_a + (int_b - int_a) * u}
+    for field in HOOK_FIELDS:
+        raw_a = hooks_a.get(field, hooks_a.get(f"CORRU_{field.upper()}"))
+        raw_b = hooks_b.get(field, hooks_b.get(f"CORRU_{field.upper()}"))
+        va = float(raw_a) if raw_a is not None else 0.0
+        vb = float(raw_b) if raw_b is not None else 0.0
+        val = va + (vb - va) * u
+        if val > 0.0:
+            out[field] = val
+    return out
+
+
+def _serialize_segments(
+    raw_segments: Any,
+    global_hooks: dict[str, Any],
+    global_keyframes: Any = None,
+    total_dur: float = 0.0,
+) -> str:
+    """Serialize request segments and global keyframes into CORRU_SEGMENTS format."""
     if isinstance(raw_segments, str):
         return raw_segments.strip()
+    if raw_segments is None:
+        raw_segments = []
     if not isinstance(raw_segments, list):
         raise ValueError("segments must be a list or string")
 
-    parts: list[str] = []
+    if global_keyframes is not None and not isinstance(global_keyframes, list):
+        raise ValueError("global_keyframes must be a list")
+
+    raw_kfs: list[tuple[float, dict[str, Any]]] = []
+    for kf in (global_keyframes or []):
+        if not isinstance(kf, dict):
+            continue
+        t_val = max(0.0, float(kf.get("t", 0.0)))
+        kf_hooks = kf.get("hooks") if isinstance(kf.get("hooks"), dict) else {}
+        raw_kfs.append((t_val, kf_hooks))
+
+    if len(raw_kfs) <= 1 and len(raw_segments) == 0:
+        return ""
+
+    explicit_segs: list[tuple[float, float, str]] = []
     for seg in raw_segments:
         if not isinstance(seg, dict):
             raise ValueError("each segment must be an object")
@@ -237,28 +309,74 @@ def _serialize_segments(raw_segments: Any, global_hooks: dict[str, Any]) -> str:
 
         mode = str(seg.get("mode", "none")).strip()
         if mode == "none":
-            spec = "none"
+            explicit_segs.append((start, end, "none"))
         elif mode == "preset":
             preset_name = str(seg.get("preset") or "").strip()
             if not preset_name:
                 raise ValueError("preset segment requires a preset name")
-            spec = f"preset={preset_name}"
+            explicit_segs.append((start, end, f"preset={preset_name}"))
         elif mode in ("sliders", "current", "custom"):
             seg_hooks = seg.get("hooks") if isinstance(seg.get("hooks"), dict) else global_hooks
-            kvs: list[str] = []
-            intensity_val = seg_hooks.get("intensity", seg_hooks.get("CORRU_INTENSITY"))
-            if intensity_val is not None:
-                kvs.append(f"intensity={float(intensity_val)}")
-            for field in HOOK_FIELDS:
-                val = seg_hooks.get(field, seg_hooks.get(f"CORRU_{field.upper()}"))
-                if val is not None and float(val) > 0.0:
-                    kvs.append(f"{field}={float(val)}")
-            spec = ",".join(kvs) if kvs else "none"
+            explicit_segs.append((start, end, _serialize_flat_hooks(seg_hooks)))
         else:
             raise ValueError(f"unknown segment mode: {mode}")
 
-        parts.append(f"{start:g}-{end:g}:{spec}")
-    return ";".join(parts)
+    if len(raw_kfs) == 0:
+        return ";".join(f"{s:g}-{e:g}:{body}" for s, e, body in explicit_segs)
+
+    end_dur = float(total_dur) if total_dur and total_dur > 0.0 else 0.0
+    if end_dur <= 0.0:
+        end_dur = max([t for t, _ in raw_kfs] + [e for _, e, _ in explicit_segs] + [0.0])
+
+    clamped_kfs = sorted(
+        ((min(end_dur, max(0.0, t)), h) for t, h in raw_kfs),
+        key=lambda item: item[0],
+    )
+    kfs: list[tuple[float, dict[str, Any]]] = []
+    for t_val, h_val in clamped_kfs:
+        if kfs and abs(t_val - kfs[-1][0]) <= 1e-4:
+            kfs[-1] = (kfs[-1][0], h_val)
+        else:
+            kfs.append((t_val, h_val))
+
+    base_spans: list[tuple[float, float, dict[str, Any], dict[str, Any]]] = []
+    if len(kfs) == 1:
+        if end_dur > 1e-4:
+            base_spans.append((0.0, end_dur, kfs[0][1], kfs[0][1]))
+    else:
+        if kfs[0][0] > 1e-4:
+            base_spans.append((0.0, kfs[0][0], kfs[0][1], kfs[0][1]))
+        for idx in range(len(kfs) - 1):
+            t_a, hooks_a = kfs[idx]
+            t_b, hooks_b = kfs[idx + 1]
+            if t_b > t_a + 1e-4:
+                base_spans.append((t_a, t_b, hooks_a, hooks_b))
+        if kfs[-1][0] < end_dur - 1e-4:
+            base_spans.append((kfs[-1][0], end_dur, kfs[-1][1], kfs[-1][1]))
+
+    for seg_s, seg_e, _ in explicit_segs:
+        next_spans: list[tuple[float, float, dict[str, Any], dict[str, Any]]] = []
+        for a, b, ha, hb in base_spans:
+            if seg_e <= a + 1e-4 or seg_s >= b - 1e-4:
+                next_spans.append((a, b, ha, hb))
+                continue
+            span = b - a
+            if a < seg_s - 1e-4:
+                u_s = (seg_s - a) / span
+                next_spans.append((a, seg_s, ha, _lerp_hooks(ha, hb, u_s)))
+            if seg_e < b - 1e-4:
+                u_e = (seg_e - a) / span
+                next_spans.append((seg_e, b, _lerp_hooks(ha, hb, u_e), hb))
+        base_spans = next_spans
+
+    combined: list[tuple[float, str]] = []
+    for a, b, ha, hb in base_spans:
+        if b - a > 1e-4:
+            combined.append((a, f"{a:g}-{b:g}:{_serialize_ramp_hooks(ha, hb)}"))
+    for s, e, body in explicit_segs:
+        combined.append((s, f"{s:g}-{e:g}:{body}"))
+    combined.sort(key=lambda item: item[0])
+    return ";".join(part for _, part in combined)
 
 
 def _safe_filename(name: str, default: str = "upload.mp4") -> str:
@@ -2280,7 +2398,12 @@ class CorruHandler(BaseHTTPRequestHandler):
             segments_str = ""
         else:
             try:
-                segments_str = _serialize_segments(body.get("segments"), hooks)
+                segments_str = _serialize_segments(
+                    body.get("segments"),
+                    hooks,
+                    global_keyframes=body.get("global_keyframes"),
+                    total_dur=expected_duration,
+                )
             except (TypeError, ValueError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid segments: {exc}"})
                 return

@@ -455,6 +455,13 @@
                     <button type="button" id="chaos-btn" class="btn btn-sm btn-amber" title="Randomize every slider">Chaos</button>
                   </div>
                 </div>
+                <div class="fx-kf-bar">
+                  <button type="button" id="global-kf-prev-btn" class="btn btn-sm" title="Previous global keyframe">&lt;</button>
+                  <button type="button" id="global-kf-add-btn" class="btn btn-sm" title="Add or update global keyframe at playhead (K)">+ Key [K]</button>
+                  <button type="button" id="global-kf-next-btn" class="btn btn-sm" title="Next global keyframe">&gt;</button>
+                  <button type="button" id="global-kf-del-btn" class="btn btn-sm" title="Delete global keyframe at playhead">- Key</button>
+                  <span id="global-kf-count" class="fx-kf-count">0 kf</span>
+                </div>
 
                 <div class="hook-filters-row">
                   <div class="hook-filters" id="hook-filters" role="tablist">
@@ -649,6 +656,7 @@
                 <tr><td><strong>A1&ndash;A3</strong></td><td>Multi-track audio &middot; start, speed, reverse, mute, volume</td></tr>
                 <tr><td><strong>Track Mute / FX Bypass</strong></td><td>Header icons on V2, V1, A1&ndash;A3 mute track audio; FX header icon bypasses FX</td></tr>
                 <tr><td><strong>FX</strong></td><td>34 hook segments &middot; unsegmented regions pass clean</td></tr>
+                <tr><td><strong>Keyframe</strong></td><td>Add global keyframe at playhead (<code>K</code>) &middot; click diamond to seek</td></tr>
                 <tr><td><strong>Live FX</strong></td><td>Preview-canvas approximation for hooks marked with a green dot (<code>Live FX</code> toggle in Transport Bar)</td></tr>
                 <tr><td><strong>Snap</strong></td><td>Magnetic playhead &amp; edge snapping (<code>Alt</code> bypasses while dragging)</td></tr>
                 <tr><td><strong>Context Menu</strong></td><td>Right-click clips, seams, FX segments, or empty track space</td></tr>
