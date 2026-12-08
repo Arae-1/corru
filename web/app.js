@@ -1689,10 +1689,20 @@
     return next;
   }
 
-  function randomizeTranscode() {
+  function buildChaosHooks() {
+    const next = createDefaultHooks(Number((0.50 + Math.random() * 1.50).toFixed(2)));
+    for (const cfg of HOOK_CONFIG) {
+      next[cfg.key] = Number((Math.random() * cfg.max).toFixed(2));
+    }
+    return next;
+  }
+
+  function applyRandomizedHooks(buildHooksFn) {
+    $("use-hooks-input").checked = true;
+
     const seg = getSelectedSegment();
     if (seg) {
-      seg.hooks = buildRandomHooks();
+      seg.hooks = buildHooksFn();
       seg.mode = "custom";
       seg.label = "custom";
       loadHooksIntoUI(seg.hooks, false);
@@ -1702,7 +1712,6 @@
     }
 
     $("preset-select").value = "";
-    $("use-hooks-input").checked = true;
 
     const modePool = state.elfModes.filter((m) => m !== "none");
     const useElf = modePool.length > 0 && Math.random() > 0.15;
@@ -1731,8 +1740,16 @@
     updateRangePct(elfInput);
     $("seed-input").value = String(Math.floor(1 + Math.random() * 999999));
 
-    state.globalHooks = buildRandomHooks();
+    state.globalHooks = buildHooksFn();
     loadHooksIntoUI(state.globalHooks, false);
+  }
+
+  function randomizeTranscode() {
+    applyRandomizedHooks(buildRandomHooks);
+  }
+
+  function chaosTranscode() {
+    applyRandomizedHooks(buildChaosHooks);
   }
 
   function setupDropZone(dropZone, onFile, onMediaPath = null) {
@@ -1970,6 +1987,7 @@
     $("reset-btn").addEventListener("click", resetLibs);
     $("run-transcode-btn").addEventListener("click", runTranscode);
     $("randomize-btn").addEventListener("click", randomizeTranscode);
+    $("chaos-btn").addEventListener("click", chaosTranscode);
 
     loadState().catch((err) => {
       $("log-output").textContent = String(err);
