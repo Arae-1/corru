@@ -72,7 +72,7 @@
 
   const FRIENDLY_NAMES_STORAGE_KEY = "corru_friendly_names";
   const ACCENT_STORAGE_KEY = "corru_accent";
-  const ACCENT_PRESETS = new Set(["cyan", "amber", "crimson", "emerald", "violet"]);
+  const ACCENT_PRESETS = new Set(["cyan", "amber", "crimson", "emerald", "violet", "grey"]);
   const MIN_SEG_LEN = 0.05;
   const MIN_CLIP_LEN = 0.05;
   const MAX_HISTORY = 50;

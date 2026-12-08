@@ -66,6 +66,22 @@
   --cyan-dim: rgba(167, 139, 250, 0.16);
 }
 
+:root[data-accent="grey"] {
+  --accent: #a1a1aa;
+  --accent-dim: rgba(161, 161, 170, 0.16);
+  --accent-hover: #d4d4d8;
+  --cyan: #a1a1aa;
+  --cyan-dim: rgba(161, 161, 170, 0.16);
+  --amber: #a1a1aa;
+  --amber-dim: rgba(161, 161, 170, 0.14);
+  --coral: #a1a1aa;
+  --coral-dim: rgba(161, 161, 170, 0.14);
+  --violet: #9ca3af;
+  --violet-dim: rgba(156, 163, 175, 0.15);
+  --emerald: #94a3b8;
+  --emerald-dim: rgba(148, 163, 184, 0.15);
+}
+
 * {
   box-sizing: border-box;
 }
@@ -275,6 +291,7 @@ html, body {
 .accent-swatch[data-accent="crimson"] { background: #f43f5e; }
 .accent-swatch[data-accent="emerald"] { background: #34d399; }
 .accent-swatch[data-accent="violet"] { background: #a78bfa; }
+.accent-swatch[data-accent="grey"] { background: #a1a1aa; }
 
 #run-transcode-btn {
   white-space: nowrap;
@@ -472,6 +489,10 @@ input[type="number"]:focus,
 select:focus {
   outline: none;
   border-color: var(--accent);
+}
+
+input[type="checkbox"] {
+  accent-color: var(--accent);
 }
 
 .checkbox-inline {
@@ -998,38 +1019,38 @@ select:focus {
 }
 
 .nle-clip-v1 {
-  background: rgba(56, 189, 248, 0.14);
-  border-color: rgba(56, 189, 248, 0.45);
+  background: var(--accent-dim);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
   color: var(--text);
   cursor: grab;
 }
 
 .nle-clip-v1.selected {
-  background: rgba(56, 189, 248, 0.28);
-  border-color: var(--cyan);
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+  border-color: var(--accent);
 }
 
 .nle-clip-v2 {
   background: var(--violet-dim);
-  border-color: rgba(167, 139, 250, 0.45);
+  border-color: color-mix(in srgb, var(--violet) 45%, transparent);
   color: var(--text);
   cursor: grab;
 }
 
 .nle-clip-v2.selected {
-  background: rgba(167, 139, 250, 0.28);
+  background: color-mix(in srgb, var(--violet) 28%, transparent);
   border-color: var(--violet);
 }
 
 .nle-clip-a1 {
   background: var(--emerald-dim);
-  border-color: rgba(52, 211, 153, 0.45);
+  border-color: color-mix(in srgb, var(--emerald) 45%, transparent);
   color: var(--text);
   cursor: grab;
 }
 
 .nle-clip-a1.selected {
-  background: rgba(52, 211, 153, 0.28);
+  background: color-mix(in srgb, var(--emerald) 28%, transparent);
   border-color: var(--emerald);
 }
 
@@ -1095,8 +1116,8 @@ select:focus {
   top: 4px;
   bottom: 4px;
   border-radius: 4px;
-  background: var(--amber-dim);
-  border: 1px solid rgba(245, 158, 11, 0.5);
+  background: var(--accent-dim);
+  border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
   color: var(--text);
   display: flex;
   align-items: center;
@@ -1114,8 +1135,8 @@ select:focus {
 }
 
 .nle-segment.selected {
-  border-color: var(--amber);
-  background: rgba(245, 158, 11, 0.28);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
 .nle-segment.clean.selected {
@@ -1146,7 +1167,7 @@ select:focus {
   top: 0;
   bottom: 0;
   width: 2px;
-  background: var(--coral);
+  background: var(--accent);
   pointer-events: none;
   z-index: 15;
 }
@@ -1158,7 +1179,7 @@ select:focus {
   left: -4px;
   border-left: 5px solid transparent;
   border-right: 5px solid transparent;
-  border-top: 6px solid var(--coral);
+  border-top: 6px solid var(--accent);
 }
 
 /* --- Bottom Deck: Inspector + 34-Hook Rack --- */
@@ -1441,8 +1462,8 @@ select:focus {
 }
 
 .slider-item.active {
-  border-color: rgba(56, 189, 248, 0.55);
-  background: rgba(56, 189, 248, 0.06);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
 }
 
 .slider-top {
@@ -1493,7 +1514,7 @@ input[type="range"]::-webkit-slider-thumb {
   width: 12px;
   height: 12px;
   border-radius: 2px;
-  background: var(--text);
+  background: var(--accent);
   border: 1px solid var(--bg);
 }
 
@@ -1501,7 +1522,7 @@ input[type="range"]::-moz-range-thumb {
   width: 12px;
   height: 12px;
   border-radius: 2px;
-  background: var(--text);
+  background: var(--accent);
   border: 1px solid var(--bg);
 }
 
