@@ -471,10 +471,10 @@
       }
       renderLibCheckboxes("elf-libs-list", state.libs);
       renderLibCheckboxes("mutate-libs-list", state.libs);
-      if (state.presets["subtle-rot"]) {
-        presetSel.value = "subtle-rot";
-        applyPreset("subtle-rot");
-      }
+      presetSel.value = "";
+      setElfModeValue(state.elfModes.includes("none") ? "none" : (state.elfModes[0] || "none"));
+      state.globalHooks = createDefaultHooks(1.0);
+      loadHooksIntoUI(state.globalHooks, false);
     }
 
     renderInputs(selectedInput);
@@ -507,7 +507,7 @@
     const seg = getSelectedSegment();
 
     if (!seg) {
-      badge.textContent = "Global";
+      badge.textContent = "Editing: Global";
       badge.classList.remove("is-segment");
       doneBtn.classList.add("hidden");
       globalBtn.classList.add("active");
@@ -562,10 +562,18 @@
       return;
     }
     const idx = state.segments.indexOf(seg) + 1;
+    const dur = getTimelineDuration();
+    const { prevEnd, nextStart } = getNeighborBounds(seg, dur);
     insp.classList.remove("hidden");
     $("nle-inspector-label").textContent = `Seg #${idx}`;
-    $("nle-seg-start").value = seg.start.toFixed(2);
-    $("nle-seg-end").value = seg.end.toFixed(2);
+    const startInput = $("nle-seg-start");
+    const endInput = $("nle-seg-end");
+    startInput.min = prevEnd.toFixed(2);
+    startInput.max = Math.max(prevEnd, seg.end - MIN_SEG_LEN).toFixed(2);
+    startInput.value = seg.start.toFixed(2);
+    endInput.min = Math.min(nextStart, seg.start + MIN_SEG_LEN).toFixed(2);
+    endInput.max = nextStart.toFixed(2);
+    endInput.value = seg.end.toFixed(2);
     $("nle-seg-clean").checked = seg.mode === "none";
   }
 
@@ -623,50 +631,77 @@
     state.segments.sort((a, b) => a.start - b.start || a.id - b.id);
   }
 
-  function findNextGap(fromTime, dur) {
+  function getNeighborBounds(seg, dur) {
+    sortSegments();
+    const idx = state.segments.indexOf(seg);
+    const prevEnd = idx > 0 ? state.segments[idx - 1].end : 0;
+    const nextStart = idx >= 0 && idx < state.segments.length - 1 ? state.segments[idx + 1].start : dur;
+    return { prevEnd, nextStart };
+  }
+
+  function findFreeGaps(dur) {
     const sorted = state.segments.slice().sort((a, b) => a.start - b.start);
     const gaps = [];
     let cursor = 0;
     for (const s of sorted) {
-      if (s.start > cursor + MIN_SEG_LEN) {
+      if (s.start >= cursor + MIN_SEG_LEN) {
         gaps.push([cursor, s.start]);
       }
       cursor = Math.max(cursor, s.end);
     }
-    if (dur > cursor + MIN_SEG_LEN) {
+    if (dur >= cursor + MIN_SEG_LEN) {
       gaps.push([cursor, dur]);
     }
-    if (gaps.length === 0) return null;
-
-    const containing = gaps.find(([gs, ge]) => fromTime >= gs && fromTime <= ge - MIN_SEG_LEN);
-    if (containing) {
-      const start = round2(fromTime);
-      const end = round2(Math.min(containing[1], start + Math.max(0.5, dur * 0.25)));
-      return [start, Math.max(round2(start + MIN_SEG_LEN), end)];
-    }
-
-    const after = gaps.find(([gs]) => gs >= fromTime) || gaps[0];
-    const start = round2(after[0]);
-    const end = round2(Math.min(after[1], start + Math.max(0.5, dur * 0.25)));
-    return [start, Math.max(round2(start + MIN_SEG_LEN), end)];
+    return gaps;
   }
 
   function addSegment() {
     const dur = getTimelineDuration();
     const video = $("source-video");
     const t = clamp(Number.isFinite(video.currentTime) ? video.currentTime : 0, 0, dur);
+    const gaps = findFreeGaps(dur);
 
-    let range = findNextGap(t, dur);
-    if (!range) {
-      const start = round2(clamp(t, 0, Math.max(0, dur - MIN_SEG_LEN)));
-      const end = round2(clamp(start + Math.max(0.5, dur * 0.25), start + MIN_SEG_LEN, dur));
-      range = [start, end];
+    if (gaps.length === 0) {
+      const longest = state.segments
+        .filter((s) => s.end - s.start >= 2 * MIN_SEG_LEN)
+        .sort((a, b) => (b.end - b.start) - (a.end - a.start))[0];
+      if (!longest) return;
+      const mid = round2((longest.start + longest.end) / 2);
+      const right = {
+        id: state.nextSegmentId++,
+        start: mid,
+        end: longest.end,
+        mode: longest.mode,
+        label: longest.label,
+        hooks: cloneHooks(longest.hooks),
+      };
+      longest.end = mid;
+      state.segments.push(right);
+      sortSegments();
+      selectSegment(right.id);
+      return;
+    }
+
+    const defaultLen = Math.max(0.5, dur * 0.25);
+    const containing = gaps.find(([gs, ge]) => t >= gs && t <= ge);
+    let start;
+    let end;
+    if (containing) {
+      const [gs, ge] = containing;
+      start = round2(clamp(t, gs, ge - MIN_SEG_LEN));
+      end = round2(Math.min(ge, start + defaultLen));
+      if (end < start + MIN_SEG_LEN) end = round2(ge);
+    } else {
+      const largest = gaps.reduce((best, g) => ((g[1] - g[0]) > (best[1] - best[0]) ? g : best), gaps[0]);
+      start = round2(largest[0]);
+      end = round2(Math.min(largest[1], start + defaultLen));
+      if (end < start + MIN_SEG_LEN) end = round2(largest[1]);
     }
 
     const seg = {
       id: state.nextSegmentId++,
-      start: range[0],
-      end: range[1],
+      start,
+      end,
       mode: "custom",
       label: "custom",
       hooks: cloneHooks(state.globalHooks),
@@ -698,29 +733,38 @@
       return;
     }
 
-    if (state.segments.length === 0) {
-      const splitPoint = clamp(t, MIN_SEG_LEN, dur - MIN_SEG_LEN);
-      if (splitPoint >= MIN_SEG_LEN && dur - splitPoint >= MIN_SEG_LEN) {
-        const left = {
-          id: state.nextSegmentId++,
-          start: 0,
-          end: round2(splitPoint),
-          mode: "custom",
-          label: "custom",
-          hooks: cloneHooks(state.globalHooks),
-        };
-        const right = {
-          id: state.nextSegmentId++,
-          start: round2(splitPoint),
-          end: round2(dur),
-          mode: "none",
-          label: "Clean",
-          hooks: cloneHooks(state.globalHooks),
-        };
-        state.segments.push(left, right);
-        selectSegment(left.id);
-      }
+    const insideAny = state.segments.some((s) => t > s.start && t < s.end);
+    if (insideAny) return;
+
+    sortSegments();
+    const prevSeg = [...state.segments].reverse().find((s) => s.end <= t + 1e-6);
+    const nextSeg = state.segments.find((s) => s.start >= t - 1e-6);
+    const gapStart = prevSeg ? prevSeg.end : 0;
+    const gapEnd = nextSeg ? nextSeg.start : dur;
+
+    let segStart;
+    let segEnd;
+    if (t - gapStart >= MIN_SEG_LEN) {
+      segStart = round2(gapStart);
+      segEnd = round2(t);
+    } else if (gapEnd - t >= MIN_SEG_LEN) {
+      segStart = round2(t);
+      segEnd = round2(gapEnd);
+    } else {
+      return;
     }
+
+    const seg = {
+      id: state.nextSegmentId++,
+      start: segStart,
+      end: segEnd,
+      mode: "custom",
+      label: "custom",
+      hooks: cloneHooks(state.globalHooks),
+    };
+    state.segments.push(seg);
+    sortSegments();
+    selectSegment(seg.id);
   }
 
   function clearSegments() {
@@ -794,18 +838,20 @@
       const origEnd = seg.end;
       const dur = getTimelineDuration();
       const trackWidth = track.getBoundingClientRect().width || 1;
+      const { prevEnd, nextStart } = getNeighborBounds(seg, dur);
 
       const onMove = (ev) => {
         const dt = ((ev.clientX - startX) / trackWidth) * dur;
         if (mode === "resize-l") {
-          seg.start = round2(clamp(origStart + dt, 0, origEnd - MIN_SEG_LEN));
+          seg.start = round2(clamp(origStart + dt, prevEnd, origEnd - MIN_SEG_LEN));
         } else if (mode === "resize-r") {
-          seg.end = round2(clamp(origEnd + dt, origStart + MIN_SEG_LEN, dur));
+          seg.end = round2(clamp(origEnd + dt, origStart + MIN_SEG_LEN, nextStart));
         } else {
           const len = origEnd - origStart;
-          const nextStart = round2(clamp(origStart + dt, 0, dur - len));
-          seg.start = nextStart;
-          seg.end = round2(nextStart + len);
+          const maxStart = Math.max(prevEnd, nextStart - len);
+          const nextSegStart = round2(clamp(origStart + dt, prevEnd, maxStart));
+          seg.start = nextSegStart;
+          seg.end = round2(Math.min(nextStart, nextSegStart + len));
         }
 
         const activeEl = track.querySelector(`.nle-segment[data-id="${seg.id}"]`);
@@ -840,7 +886,8 @@
       const seg = getSelectedSegment();
       if (!seg) return;
       const dur = getTimelineDuration();
-      seg.start = round2(clamp(Number(e.target.value) || 0, 0, seg.end - MIN_SEG_LEN));
+      const { prevEnd } = getNeighborBounds(seg, dur);
+      seg.start = round2(clamp(Number(e.target.value) || 0, prevEnd, seg.end - MIN_SEG_LEN));
       sortSegments();
       renderTimeline();
       renderInspector();
@@ -851,7 +898,8 @@
       const seg = getSelectedSegment();
       if (!seg) return;
       const dur = getTimelineDuration();
-      seg.end = round2(clamp(Number(e.target.value) || 0, seg.start + MIN_SEG_LEN, dur));
+      const { nextStart } = getNeighborBounds(seg, dur);
+      seg.end = round2(clamp(Number(e.target.value) || 0, seg.start + MIN_SEG_LEN, nextStart));
       sortSegments();
       renderTimeline();
       renderInspector();

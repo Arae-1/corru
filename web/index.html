@@ -21,95 +21,169 @@
     </div>
   </header>
 
-  <main class="layout">
-    <section class="panel left-panel">
-      <div class="tabs-row">
-        <div class="tabs">
-          <button type="button" class="tab active" data-tab="transcode">Transcode</button>
-          <button type="button" class="tab" data-tab="mutate">Mutate</button>
-        </div>
+  <main class="workspace">
+    <div class="tabs-row">
+      <div class="tabs">
+        <button type="button" class="tab active" data-tab="transcode">Transcode</button>
+        <button type="button" class="tab" data-tab="mutate">Mutate</button>
       </div>
+    </div>
 
-      <div id="tab-transcode" class="tab-content active">
-        <fieldset class="group">
-          <legend>Codec &amp; ELF</legend>
-          <div class="form-grid">
-            <label class="field">
-              <span>Preset</span>
-              <select id="preset-select">
-                <option value="">-- custom --</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>Codec</span>
-              <select id="codec-select">
-                <option value="libx264">libx264 (mp4)</option>
-                <option value="mpeg4">mpeg4 (mp4)</option>
-                <option value="libvpx">libvpx (webm)</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>ELF Mode</span>
-              <select id="elf-mode-select"></select>
-            </label>
-            <label class="field">
-              <span>ELF Intensity <output id="elf-intensity-val">0.25</output></span>
-              <input type="range" id="elf-intensity-input" min="0" max="1" step="0.01" value="0.25" />
-            </label>
-            <label class="field">
-              <span>Seed</span>
-              <input type="number" id="seed-input" value="42" step="1" />
-            </label>
-            <label class="field">
-              <span>Manifest</span>
-              <select id="manifest-select">
-                <option value="">none</option>
-              </select>
-            </label>
-          </div>
-          <div class="field">
-            <span>Libraries</span>
-            <div id="elf-libs-list" class="pill-checks"></div>
-          </div>
-        </fieldset>
-
-        <fieldset class="group hooks-group">
-          <legend class="hooks-legend">
-            <span>Runtime Hooks</span>
-            <span id="hooks-target-badge" class="hooks-target-badge">Global</span>
-            <button type="button" id="hooks-done-btn" class="btn btn-sm hidden">Done / Global</button>
-          </legend>
-          <div class="hooks-toolbar">
-            <label class="checkbox-inline">
-              <input type="checkbox" id="use-hooks-input" checked />
-              <span>Enable Hooks</span>
-            </label>
-            <div class="global-intensity">
-              <label for="hook-intensity">Global Intensity</label>
-              <input type="range" id="hook-intensity" data-hook="intensity" min="0" max="4" step="0.05" value="1.0" />
-              <output id="val-intensity">1.00</output>
+    <div id="tab-transcode" class="tab-content active">
+      <section class="panel top-stage">
+        <div class="players-grid">
+          <div class="player-card" id="source-player-card">
+            <div class="player-header">
+              <span>Source</span>
+              <span id="source-meta" class="meta-text"></span>
             </div>
-            <button type="button" id="zero-hooks-btn" class="btn btn-sm">Zero All</button>
+            <video id="source-video" controls preload="metadata"></video>
           </div>
-
-          <div class="hook-filters" id="hook-filters" role="tablist">
-            <button type="button" class="filter-pill active" data-filter="all">All <span class="pill-count" data-count="all">0</span></button>
-            <button type="button" class="filter-pill" data-filter="video">Video <span class="pill-count" data-count="video">0</span></button>
-            <button type="button" class="filter-pill" data-filter="audio">Audio <span class="pill-count" data-count="audio">0</span></button>
-            <button type="button" class="filter-pill" data-filter="stream">Stream <span class="pill-count" data-count="stream">0</span></button>
-            <button type="button" class="filter-pill" data-filter="active">Active <span class="pill-count" data-count="active">0</span></button>
+          <div class="player-card">
+            <div class="player-header">
+              <span>Output</span>
+              <a id="download-link" class="download-link hidden" download>Download</a>
+            </div>
+            <video id="output-video" controls preload="metadata"></video>
           </div>
-
-          <div class="slider-grid" id="hook-sliders"></div>
-        </fieldset>
-
-        <div class="actions">
-          <button type="button" id="run-transcode-btn" class="btn btn-primary">Run Transcode</button>
-          <button type="button" id="randomize-btn" class="btn">Randomize</button>
         </div>
-      </div>
 
-      <div id="tab-mutate" class="tab-content">
+        <div class="metrics-bar">
+          <div class="metric"><span>PSNR</span><strong id="metric-psnr">-</strong></div>
+          <div class="metric"><span>SSIM</span><strong id="metric-ssim">-</strong></div>
+          <div class="metric"><span>AudRMS</span><strong id="metric-audrms">-</strong></div>
+          <div class="metric"><span>Size</span><strong id="metric-size">-</strong></div>
+          <div class="metric"><span>Duration</span><strong id="metric-duration">-</strong></div>
+        </div>
+
+        <details id="log-details" class="log-box">
+          <summary>FFmpeg Log</summary>
+          <pre id="log-output" class="log-pre"></pre>
+        </details>
+      </section>
+
+      <section class="nle-card" id="nle-card">
+        <div class="nle-toolbar">
+          <div class="nle-toolbar-actions">
+            <button type="button" id="nle-global-btn" class="btn btn-sm active">Global</button>
+            <button type="button" id="nle-add-btn" class="btn btn-sm">+ Add</button>
+            <button type="button" id="nle-split-btn" class="btn btn-sm">Split</button>
+            <button type="button" id="nle-clear-btn" class="btn btn-sm">Clear</button>
+          </div>
+
+          <div class="nle-inspector hidden" id="nle-inspector">
+            <span id="nle-inspector-label" class="nle-inspector-id">Seg #1</span>
+            <label class="nle-insp-field">
+              <span>Start</span>
+              <input type="number" id="nle-seg-start" min="0" step="0.05" />
+            </label>
+            <label class="nle-insp-field">
+              <span>End</span>
+              <input type="number" id="nle-seg-end" min="0" step="0.05" />
+            </label>
+            <label class="checkbox-inline nle-clean-toggle">
+              <input type="checkbox" id="nle-seg-clean" />
+              <span>Clean</span>
+            </label>
+            <button type="button" id="nle-seg-delete" class="btn btn-sm nle-seg-delete" aria-label="Delete segment">Delete</button>
+          </div>
+
+          <span id="nle-playhead-readout" class="nle-readout">0.00s / 3.00s</span>
+        </div>
+
+        <div class="nle-timeline" id="nle-timeline">
+          <div class="nle-ruler" id="nle-ruler"></div>
+          <div class="nle-track" id="nle-track"></div>
+          <div class="nle-playhead" id="nle-playhead" style="left: 0%;"></div>
+        </div>
+      </section>
+
+      <section class="bottom-deck">
+        <div class="panel deck-left">
+          <fieldset class="group">
+            <legend>Codec &amp; ELF</legend>
+            <div class="form-grid">
+              <label class="field">
+                <span>Preset</span>
+                <select id="preset-select">
+                  <option value="">-- custom --</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Codec</span>
+                <select id="codec-select">
+                  <option value="libx264">libx264 (mp4)</option>
+                  <option value="mpeg4">mpeg4 (mp4)</option>
+                  <option value="libvpx">libvpx (webm)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>ELF Mode</span>
+                <select id="elf-mode-select"></select>
+              </label>
+              <label class="field">
+                <span>ELF Intensity <output id="elf-intensity-val">0.25</output></span>
+                <input type="range" id="elf-intensity-input" min="0" max="1" step="0.01" value="0.25" />
+              </label>
+              <label class="field">
+                <span>Seed</span>
+                <input type="number" id="seed-input" value="42" step="1" />
+              </label>
+              <label class="field">
+                <span>Manifest</span>
+                <select id="manifest-select">
+                  <option value="">none</option>
+                </select>
+              </label>
+            </div>
+            <div class="field">
+              <span>Libraries</span>
+              <div id="elf-libs-list" class="pill-checks"></div>
+            </div>
+          </fieldset>
+
+          <div class="actions">
+            <button type="button" id="run-transcode-btn" class="btn btn-primary">Run Transcode</button>
+            <button type="button" id="randomize-btn" class="btn">Randomize</button>
+          </div>
+        </div>
+
+        <div class="panel deck-right">
+          <fieldset class="group hooks-group">
+            <legend class="hooks-legend">
+              <span>Runtime Hooks</span>
+              <span id="hooks-target-badge" class="hooks-target-badge">Editing: Global</span>
+              <button type="button" id="hooks-done-btn" class="btn btn-sm hidden">Done / Global</button>
+            </legend>
+            <div class="hooks-toolbar">
+              <label class="checkbox-inline">
+                <input type="checkbox" id="use-hooks-input" checked />
+                <span>Enable Hooks</span>
+              </label>
+              <div class="global-intensity">
+                <label for="hook-intensity">Global Intensity</label>
+                <input type="range" id="hook-intensity" data-hook="intensity" min="0" max="4" step="0.05" value="1.0" />
+                <output id="val-intensity">1.00</output>
+              </div>
+              <button type="button" id="zero-hooks-btn" class="btn btn-sm">Zero All</button>
+            </div>
+
+            <div class="hook-filters" id="hook-filters" role="tablist">
+              <button type="button" class="filter-pill active" data-filter="all">All <span class="pill-count" data-count="all">(0)</span></button>
+              <button type="button" class="filter-pill" data-filter="video">Video <span class="pill-count" data-count="video">(0)</span></button>
+              <button type="button" class="filter-pill" data-filter="audio">Audio <span class="pill-count" data-count="audio">(0)</span></button>
+              <button type="button" class="filter-pill" data-filter="stream">Stream <span class="pill-count" data-count="stream">(0)</span></button>
+              <button type="button" class="filter-pill" data-filter="active">Active <span class="pill-count" data-count="active">(0)</span></button>
+            </div>
+
+            <div class="slider-grid" id="hook-sliders"></div>
+          </fieldset>
+        </div>
+      </section>
+    </div>
+
+    <div id="tab-mutate" class="tab-content">
+      <section class="panel mutate-panel">
         <fieldset class="group">
           <legend>Target Libraries</legend>
           <div id="mutate-libs-list" class="pill-checks"></div>
@@ -167,75 +241,8 @@
           <legend>Saved Manifests</legend>
           <div id="manifest-list" class="manifest-list"></div>
         </fieldset>
-      </div>
-    </section>
-
-    <section class="panel right-panel">
-      <div class="players-grid">
-        <div class="player-card" id="source-player-card">
-          <div class="player-header">
-            <span>Source</span>
-            <span id="source-meta" class="meta-text"></span>
-          </div>
-          <video id="source-video" controls preload="metadata"></video>
-        </div>
-        <div class="player-card">
-          <div class="player-header">
-            <span>Output</span>
-            <a id="download-link" class="download-link hidden" download>Download</a>
-          </div>
-          <video id="output-video" controls preload="metadata"></video>
-        </div>
-      </div>
-
-      <div class="nle-card" id="nle-card">
-        <div class="nle-toolbar">
-          <div class="nle-toolbar-actions">
-            <button type="button" id="nle-global-btn" class="btn btn-sm active">Global</button>
-            <button type="button" id="nle-add-btn" class="btn btn-sm">+ Add</button>
-            <button type="button" id="nle-split-btn" class="btn btn-sm">Split</button>
-            <button type="button" id="nle-clear-btn" class="btn btn-sm">Clear</button>
-          </div>
-          <span id="nle-playhead-readout" class="nle-readout">0.00s / 0.00s</span>
-        </div>
-
-        <div class="nle-timeline" id="nle-timeline">
-          <div class="nle-ruler" id="nle-ruler"></div>
-          <div class="nle-track" id="nle-track"></div>
-          <div class="nle-playhead" id="nle-playhead" style="left: 0%;"></div>
-        </div>
-
-        <div class="nle-inspector hidden" id="nle-inspector">
-          <span id="nle-inspector-label" class="nle-inspector-id">Seg #1</span>
-          <label class="nle-insp-field">
-            <span>Start (s)</span>
-            <input type="number" id="nle-seg-start" min="0" step="0.05" />
-          </label>
-          <label class="nle-insp-field">
-            <span>End (s)</span>
-            <input type="number" id="nle-seg-end" min="0" step="0.05" />
-          </label>
-          <label class="checkbox-inline nle-clean-toggle">
-            <input type="checkbox" id="nle-seg-clean" />
-            <span>Clean</span>
-          </label>
-          <button type="button" id="nle-seg-delete" class="btn btn-sm nle-seg-delete" aria-label="Delete segment">×</button>
-        </div>
-      </div>
-
-      <div class="metrics-bar">
-        <div class="metric"><span>PSNR</span><strong id="metric-psnr">-</strong></div>
-        <div class="metric"><span>SSIM</span><strong id="metric-ssim">-</strong></div>
-        <div class="metric"><span>AudRMS</span><strong id="metric-audrms">-</strong></div>
-        <div class="metric"><span>Size</span><strong id="metric-size">-</strong></div>
-        <div class="metric"><span>Duration</span><strong id="metric-duration">-</strong></div>
-      </div>
-
-      <details id="log-details" class="log-box" open>
-        <summary>Log</summary>
-        <pre id="log-output" class="log-pre"></pre>
-      </details>
-    </section>
+      </section>
+    </div>
   </main>
 
   <script src="/app.js"></script>
