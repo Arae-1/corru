@@ -74,7 +74,11 @@
         </fieldset>
 
         <fieldset class="group hooks-group">
-          <legend>Runtime Hooks</legend>
+          <legend class="hooks-legend">
+            <span>Runtime Hooks</span>
+            <span id="hooks-target-badge" class="hooks-target-badge">Global</span>
+            <button type="button" id="hooks-done-btn" class="btn btn-sm hidden">Done / Global</button>
+          </legend>
           <div class="hooks-toolbar">
             <label class="checkbox-inline">
               <input type="checkbox" id="use-hooks-input" checked />
@@ -97,14 +101,6 @@
           </div>
 
           <div class="slider-grid" id="hook-sliders"></div>
-        </fieldset>
-
-        <fieldset class="group segments-group">
-          <legend>Timeline Segments</legend>
-          <div class="segments-toolbar">
-            <button type="button" id="add-segment-btn" class="btn btn-sm">+ Add Segment</button>
-          </div>
-          <div id="segments-list" class="segments-list"></div>
         </fieldset>
 
         <div class="actions">
@@ -189,6 +185,41 @@
             <a id="download-link" class="download-link hidden" download>Download</a>
           </div>
           <video id="output-video" controls preload="metadata"></video>
+        </div>
+      </div>
+
+      <div class="nle-card" id="nle-card">
+        <div class="nle-toolbar">
+          <div class="nle-toolbar-actions">
+            <button type="button" id="nle-global-btn" class="btn btn-sm active">Global</button>
+            <button type="button" id="nle-add-btn" class="btn btn-sm">+ Add</button>
+            <button type="button" id="nle-split-btn" class="btn btn-sm">Split</button>
+            <button type="button" id="nle-clear-btn" class="btn btn-sm">Clear</button>
+          </div>
+          <span id="nle-playhead-readout" class="nle-readout">0.00s / 0.00s</span>
+        </div>
+
+        <div class="nle-timeline" id="nle-timeline">
+          <div class="nle-ruler" id="nle-ruler"></div>
+          <div class="nle-track" id="nle-track"></div>
+          <div class="nle-playhead" id="nle-playhead" style="left: 0%;"></div>
+        </div>
+
+        <div class="nle-inspector hidden" id="nle-inspector">
+          <span id="nle-inspector-label" class="nle-inspector-id">Seg #1</span>
+          <label class="nle-insp-field">
+            <span>Start (s)</span>
+            <input type="number" id="nle-seg-start" min="0" step="0.05" />
+          </label>
+          <label class="nle-insp-field">
+            <span>End (s)</span>
+            <input type="number" id="nle-seg-end" min="0" step="0.05" />
+          </label>
+          <label class="checkbox-inline nle-clean-toggle">
+            <input type="checkbox" id="nle-seg-clean" />
+            <span>Clean</span>
+          </label>
+          <button type="button" id="nle-seg-delete" class="btn btn-sm nle-seg-delete" aria-label="Delete segment">×</button>
         </div>
       </div>
 

@@ -631,48 +631,243 @@ video {
   color: var(--text);
 }
 
-.segments-toolbar {
-  display: flex;
-  justify-content: flex-start;
-  margin-bottom: 8px;
-}
-
-.segments-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.segment-row {
-  display: grid;
-  grid-template-columns: 76px 76px minmax(0, 1fr) 28px;
-  gap: 6px;
+.hooks-legend {
+  display: inline-flex;
   align-items: center;
+  gap: 6px;
+}
+
+.hooks-target-badge {
+  font-family: var(--mono);
+  font-size: 10px;
+  text-transform: none;
+  letter-spacing: 0;
+  padding: 1px 6px;
+  border-radius: 3px;
   background: var(--panel-alt);
   border: 1px solid var(--border);
-  border-radius: 3px;
-  padding: 6px;
-}
-
-.segment-field {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: 10px;
   color: var(--muted);
 }
 
-.segment-field input,
-.segment-field select {
-  width: 100%;
-  font-size: 11px;
-  padding: 4px 6px;
+.hooks-target-badge.is-segment {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+  color: var(--text);
 }
 
-.segment-remove {
-  align-self: end;
-  height: 26px;
-  padding: 0;
+.nle-card {
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nle-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nle-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+#nle-global-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+  color: var(--text);
+}
+
+.nle-readout {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.nle-timeline {
+  position: relative;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  user-select: none;
+  overflow: hidden;
+}
+
+.nle-ruler {
+  position: relative;
+  height: 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  cursor: pointer;
+}
+
+.nle-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px solid var(--border);
+  pointer-events: none;
+}
+
+.nle-tick-label {
+  position: absolute;
+  top: 2px;
+  left: 3px;
+  font-family: var(--mono);
+  font-size: 9px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.nle-track {
+  position: relative;
+  height: 40px;
+  background: var(--bg);
+  cursor: pointer;
+}
+
+.nle-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--err);
+  pointer-events: none;
+  z-index: 10;
+  transform: translateX(-1px);
+}
+
+.nle-playhead::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -4px;
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-top: 6px solid var(--err);
+}
+
+.nle-segment {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  cursor: grab;
+  z-index: 2;
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 0 6px;
+}
+
+.nle-segment:active {
+  cursor: grabbing;
+}
+
+.nle-segment.corrupt {
+  background: rgba(76, 141, 255, 0.28);
+  border-color: rgba(76, 141, 255, 0.72);
+  color: var(--text);
+}
+
+.nle-segment.clean {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(140, 149, 166, 0.14),
+    rgba(140, 149, 166, 0.14) 4px,
+    rgba(140, 149, 166, 0.04) 4px,
+    rgba(140, 149, 166, 0.04) 8px
+  );
+  border-color: var(--muted);
+  color: var(--muted);
+}
+
+.nle-segment.selected {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 1px var(--accent), inset 0 0 0 1px rgba(255, 255, 255, 0.35);
+  z-index: 4;
+}
+
+.nle-seg-label {
+  pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nle-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: ew-resize;
+  z-index: 3;
+}
+
+.nle-handle:hover,
+.nle-segment.selected .nle-handle {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.nle-handle-l {
+  left: 0;
+}
+
+.nle-handle-r {
+  right: 0;
+}
+
+.nle-inspector {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+}
+
+.nle-inspector.hidden {
+  display: none;
+}
+
+.nle-inspector-id {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-hover);
+}
+
+.nle-insp-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.nle-insp-field input {
+  width: 72px;
+  padding: 3px 6px;
+  font-size: 11px;
+}
+
+.nle-seg-delete {
+  margin-left: auto;
+  padding: 2px 8px;
   font-size: 14px;
-  line-height: 1;
+  line-height: 1.2;
 }

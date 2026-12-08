@@ -36,6 +36,25 @@
     { key: "mem_poison", env: "CORRU_MEM_POISON", max: 1.0, group: "stream" },
   ];
 
+  const MIN_SEG_LEN = 0.05;
+
+  function createDefaultHooks(intensity = 1.0) {
+    const hooks = { intensity };
+    for (const cfg of HOOK_CONFIG) {
+      hooks[cfg.key] = 0;
+    }
+    return hooks;
+  }
+
+  function cloneHooks(hooks) {
+    const src = hooks || {};
+    const out = { intensity: Number(src.intensity ?? 1.0) };
+    for (const cfg of HOOK_CONFIG) {
+      out[cfg.key] = Number(src[cfg.key] ?? 0);
+    }
+    return out;
+  }
+
   const state = {
     presets: {},
     inputs: [],
@@ -44,6 +63,11 @@
     libs: [],
     busy: false,
     hookFilter: "all",
+    globalHooks: createDefaultHooks(1.0),
+    segments: [],
+    selectedSegmentId: null,
+    nextSegmentId: 1,
+    duration: 0,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -116,19 +140,70 @@
     if (row) row.classList.toggle("is-active", num > 0);
   }
 
-  function zeroAllHooks() {
+  function getSelectedSegment() {
+    if (state.selectedSegmentId === null) return null;
+    return state.segments.find((s) => s.id === state.selectedSegmentId) || null;
+  }
+
+  function getActiveTargetHooks() {
+    const seg = getSelectedSegment();
+    return seg ? seg.hooks : state.globalHooks;
+  }
+
+  function countActiveHooks(hooks) {
+    let count = 0;
     for (const cfg of HOOK_CONFIG) {
+      if (Number(hooks[cfg.key] ?? 0) > 0) count += 1;
+    }
+    return count;
+  }
+
+  function loadHooksIntoUI(hooks, forceDisable = false) {
+    const gInt = Number(hooks.intensity ?? 1.0);
+    $("hook-intensity").value = String(gInt);
+    $("val-intensity").textContent = gInt.toFixed(2);
+
+    for (const cfg of HOOK_CONFIG) {
+      setHookSliderValue(cfg.key, hooks[cfg.key] ?? 0);
+    }
+    const disabled = !$("use-hooks-input").checked || forceDisable;
+    $("hook-sliders").classList.toggle("disabled", disabled);
+    updateHookCounts();
+    applyHookFilter();
+  }
+
+  function markSelectedSegmentCustom() {
+    const seg = getSelectedSegment();
+    if (!seg) return false;
+    seg.mode = "custom";
+    seg.label = "custom";
+    return true;
+  }
+
+  function zeroAllHooks() {
+    const target = getActiveTargetHooks();
+    for (const cfg of HOOK_CONFIG) {
+      target[cfg.key] = 0;
       setHookSliderValue(cfg.key, 0);
     }
     updateHookCounts();
     applyHookFilter();
+    if (markSelectedSegmentCustom()) {
+      renderTimeline();
+      renderInspector();
+    }
   }
 
   function buildHookSliders() {
     const container = $("hook-sliders");
     const intensityInput = $("hook-intensity");
     intensityInput.addEventListener("input", () => {
-      $("val-intensity").textContent = Number(intensityInput.value).toFixed(2);
+      const num = Number(intensityInput.value);
+      $("val-intensity").textContent = num.toFixed(2);
+      getActiveTargetHooks().intensity = num;
+      if (markSelectedSegmentCustom()) {
+        renderTimeline();
+      }
     });
 
     for (const cfg of HOOK_CONFIG) {
@@ -163,7 +238,11 @@
         const num = Number(input.value);
         out.textContent = num.toFixed(2);
         row.classList.toggle("is-active", num > 0);
+        getActiveTargetHooks()[cfg.key] = num;
         updateHookCounts();
+        if (markSelectedSegmentCustom()) {
+          renderTimeline();
+        }
       });
 
       row.append(head, input);
@@ -171,7 +250,9 @@
     }
 
     $("use-hooks-input").addEventListener("change", () => {
-      container.classList.toggle("disabled", !$("use-hooks-input").checked);
+      const seg = getSelectedSegment();
+      const disabled = !$("use-hooks-input").checked || Boolean(seg && seg.mode === "none");
+      container.classList.toggle("disabled", disabled);
     });
 
     $("zero-hooks-btn").addEventListener("click", zeroAllHooks);
@@ -233,6 +314,25 @@
     const preset = state.presets[name];
     if (!preset) return;
 
+    const hooks = preset.hooks || {};
+    const nextHooks = {
+      intensity: Number(hooks.CORRU_INTENSITY ?? 1.0),
+    };
+    for (const cfg of HOOK_CONFIG) {
+      nextHooks[cfg.key] = Number(hooks[cfg.env] ?? 0);
+    }
+
+    const seg = getSelectedSegment();
+    if (seg) {
+      seg.hooks = nextHooks;
+      seg.mode = "custom";
+      seg.label = name;
+      loadHooksIntoUI(seg.hooks, false);
+      renderTimeline();
+      renderInspector();
+      return;
+    }
+
     $("manifest-select").value = "";
 
     const rawMode = preset.elf_mode;
@@ -247,19 +347,9 @@
 
     const useHooks = preset.use_hooks !== false;
     $("use-hooks-input").checked = useHooks;
-    $("hook-sliders").classList.toggle("disabled", !useHooks);
 
-    const hooks = preset.hooks || {};
-    const gInt = hooks.CORRU_INTENSITY ?? 1.0;
-    $("hook-intensity").value = String(gInt);
-    $("val-intensity").textContent = Number(gInt).toFixed(2);
-
-    for (const cfg of HOOK_CONFIG) {
-      const val = hooks[cfg.env] ?? 0;
-      setHookSliderValue(cfg.key, val);
-    }
-    updateHookCounts();
-    applyHookFilter();
+    state.globalHooks = nextHooks;
+    loadHooksIntoUI(state.globalHooks, false);
   }
 
   function renderInputs(selectedPath) {
@@ -389,98 +479,409 @@
 
     renderInputs(selectedInput);
     renderManifests();
-    refreshSegmentPresetOptions();
   }
 
-  function populateSegmentTargetSelect(sel, selectedVal = "none") {
-    sel.innerHTML = "";
-    const optNone = document.createElement("option");
-    optNone.value = "none";
-    optNone.textContent = "Clean (None)";
-    sel.appendChild(optNone);
+  function clamp(v, lo, hi) {
+    return Math.max(lo, Math.min(hi, v));
+  }
 
-    const optSliders = document.createElement("option");
-    optSliders.value = "sliders";
-    optSliders.textContent = "Current Sliders";
-    sel.appendChild(optSliders);
+  function round2(v) {
+    return Math.round(v * 100) / 100;
+  }
 
-    for (const name of Object.keys(state.presets)) {
-      const opt = document.createElement("option");
-      opt.value = `preset:${name}`;
-      opt.textContent = `Preset: ${name}`;
-      sel.appendChild(opt);
+  function getTimelineDuration() {
+    return state.duration > 0 ? state.duration : 3.0;
+  }
+
+  function getSegmentLabel(seg) {
+    if (seg.mode === "none") return "Clean";
+    if (seg.label && seg.label !== "custom") return seg.label;
+    const count = countActiveHooks(seg.hooks);
+    return count > 0 ? `${count} hook${count === 1 ? "" : "s"}` : "custom";
+  }
+
+  function updateHooksTargetUI() {
+    const badge = $("hooks-target-badge");
+    const doneBtn = $("hooks-done-btn");
+    const globalBtn = $("nle-global-btn");
+    const seg = getSelectedSegment();
+
+    if (!seg) {
+      badge.textContent = "Global";
+      badge.classList.remove("is-segment");
+      doneBtn.classList.add("hidden");
+      globalBtn.classList.add("active");
+      return;
     }
 
-    if ([...sel.options].some((o) => o.value === selectedVal)) {
-      sel.value = selectedVal;
+    const idx = state.segments.indexOf(seg) + 1;
+    badge.textContent = `Seg #${idx} (${seg.start.toFixed(2)}–${seg.end.toFixed(2)}s)`;
+    badge.classList.add("is-segment");
+    doneBtn.classList.remove("hidden");
+    globalBtn.classList.remove("active");
+  }
+
+  function updatePlayheadUI() {
+    const video = $("source-video");
+    const dur = getTimelineDuration();
+    const t = clamp(Number.isFinite(video.currentTime) ? video.currentTime : 0, 0, dur);
+    const pct = dur > 0 ? (t / dur) * 100 : 0;
+    $("nle-playhead").style.left = `${pct}%`;
+    $("nle-playhead-readout").textContent = `${t.toFixed(2)}s / ${dur.toFixed(2)}s`;
+  }
+
+  function renderRuler() {
+    const ruler = $("nle-ruler");
+    const dur = getTimelineDuration();
+    ruler.innerHTML = "";
+
+    const targetTicks = 6;
+    const rawStep = dur / targetTicks;
+    const niceSteps = [0.25, 0.5, 1, 2, 5, 10, 15, 30, 60];
+    const step = niceSteps.find((s) => s >= rawStep) || Math.ceil(rawStep);
+
+    for (let t = 0; t <= dur + 1e-6; t += step) {
+      const pct = (t / dur) * 100;
+      if (pct > 99.5) continue;
+      const tick = document.createElement("div");
+      tick.className = "nle-tick";
+      tick.style.left = `${pct}%`;
+      const lbl = document.createElement("span");
+      lbl.className = "nle-tick-label";
+      lbl.textContent = `${Number(t.toFixed(2))}s`;
+      tick.appendChild(lbl);
+      ruler.appendChild(tick);
     }
   }
 
-  function refreshSegmentPresetOptions() {
-    for (const sel of document.querySelectorAll("#segments-list .segment-target")) {
-      populateSegmentTargetSelect(sel, sel.value || "none");
+  function renderInspector() {
+    const insp = $("nle-inspector");
+    const seg = getSelectedSegment();
+    if (!seg) {
+      insp.classList.add("hidden");
+      return;
     }
+    const idx = state.segments.indexOf(seg) + 1;
+    insp.classList.remove("hidden");
+    $("nle-inspector-label").textContent = `Seg #${idx}`;
+    $("nle-seg-start").value = seg.start.toFixed(2);
+    $("nle-seg-end").value = seg.end.toFixed(2);
+    $("nle-seg-clean").checked = seg.mode === "none";
   }
 
-  function addSegmentRow(startVal = null, endVal = null, targetVal = "none") {
-    const list = $("segments-list");
-    const rows = list.querySelectorAll(".segment-row");
-    let defaultStart = 0;
-    if (rows.length > 0) {
-      const prevEnd = Number(rows[rows.length - 1].querySelector(".segment-end").value);
-      if (Number.isFinite(prevEnd)) defaultStart = prevEnd;
+  function renderTimeline() {
+    const track = $("nle-track");
+    const dur = getTimelineDuration();
+    track.innerHTML = "";
+
+    for (const seg of state.segments) {
+      const leftPct = clamp((seg.start / dur) * 100, 0, 100);
+      const widthPct = clamp(((seg.end - seg.start) / dur) * 100, 0, 100 - leftPct);
+
+      const el = document.createElement("div");
+      el.className = `nle-segment ${seg.mode === "none" ? "clean" : "corrupt"}`;
+      if (seg.id === state.selectedSegmentId) {
+        el.classList.add("selected");
+      }
+      el.dataset.id = String(seg.id);
+      el.style.left = `${leftPct}%`;
+      el.style.width = `${widthPct}%`;
+
+      const handleL = document.createElement("div");
+      handleL.className = "nle-handle nle-handle-l";
+      handleL.dataset.action = "resize-l";
+
+      const label = document.createElement("span");
+      label.className = "nle-seg-label";
+      label.textContent = getSegmentLabel(seg);
+
+      const handleR = document.createElement("div");
+      handleR.className = "nle-handle nle-handle-r";
+      handleR.dataset.action = "resize-r";
+
+      el.append(handleL, label, handleR);
+      track.appendChild(el);
     }
-    const start = startVal !== null ? startVal : defaultStart;
-    const end = endVal !== null ? endVal : Number((start + 1.5).toFixed(2));
 
-    const row = document.createElement("div");
-    row.className = "segment-row";
-
-    const startLabel = document.createElement("label");
-    startLabel.className = "segment-field";
-    startLabel.innerHTML = '<span>Start (s)</span><input type="number" class="segment-start" min="0" step="0.1" />';
-    startLabel.querySelector("input").value = String(start);
-
-    const endLabel = document.createElement("label");
-    endLabel.className = "segment-field";
-    endLabel.innerHTML = '<span>End (s)</span><input type="number" class="segment-end" min="0" step="0.1" />';
-    endLabel.querySelector("input").value = String(end);
-
-    const targetLabel = document.createElement("label");
-    targetLabel.className = "segment-field";
-    targetLabel.innerHTML = '<span>Target</span><select class="segment-target"></select>';
-    const targetSel = targetLabel.querySelector("select");
-    populateSegmentTargetSelect(targetSel, targetVal);
-
-    const removeBtn = document.createElement("button");
-    removeBtn.type = "button";
-    removeBtn.className = "btn btn-sm segment-remove";
-    removeBtn.textContent = "×";
-    removeBtn.setAttribute("aria-label", "Remove segment");
-    removeBtn.addEventListener("click", () => row.remove());
-
-    row.appendChild(startLabel);
-    row.appendChild(endLabel);
-    row.appendChild(targetLabel);
-    row.appendChild(removeBtn);
-    list.appendChild(row);
+    updatePlayheadUI();
   }
 
-  function collectSegments() {
-    const segments = [];
-    for (const row of document.querySelectorAll("#segments-list .segment-row")) {
-      const start = Number(row.querySelector(".segment-start").value);
-      const end = Number(row.querySelector(".segment-end").value);
-      const target = row.querySelector(".segment-target").value;
-      if (target === "none") {
-        segments.push({ start, end, mode: "none" });
-      } else if (target === "sliders") {
-        segments.push({ start, end, mode: "sliders" });
-      } else if (target.startsWith("preset:")) {
-        segments.push({ start, end, mode: "preset", preset: target.slice("preset:".length) });
+  function selectSegment(id) {
+    const found = id === null ? null : state.segments.find((s) => s.id === id) || null;
+    state.selectedSegmentId = found ? found.id : null;
+    if (found) {
+      loadHooksIntoUI(found.hooks, found.mode === "none");
+    } else {
+      loadHooksIntoUI(state.globalHooks, false);
+    }
+    updateHooksTargetUI();
+    renderTimeline();
+    renderInspector();
+  }
+
+  function sortSegments() {
+    state.segments.sort((a, b) => a.start - b.start || a.id - b.id);
+  }
+
+  function findNextGap(fromTime, dur) {
+    const sorted = state.segments.slice().sort((a, b) => a.start - b.start);
+    const gaps = [];
+    let cursor = 0;
+    for (const s of sorted) {
+      if (s.start > cursor + MIN_SEG_LEN) {
+        gaps.push([cursor, s.start]);
+      }
+      cursor = Math.max(cursor, s.end);
+    }
+    if (dur > cursor + MIN_SEG_LEN) {
+      gaps.push([cursor, dur]);
+    }
+    if (gaps.length === 0) return null;
+
+    const containing = gaps.find(([gs, ge]) => fromTime >= gs && fromTime <= ge - MIN_SEG_LEN);
+    if (containing) {
+      const start = round2(fromTime);
+      const end = round2(Math.min(containing[1], start + Math.max(0.5, dur * 0.25)));
+      return [start, Math.max(round2(start + MIN_SEG_LEN), end)];
+    }
+
+    const after = gaps.find(([gs]) => gs >= fromTime) || gaps[0];
+    const start = round2(after[0]);
+    const end = round2(Math.min(after[1], start + Math.max(0.5, dur * 0.25)));
+    return [start, Math.max(round2(start + MIN_SEG_LEN), end)];
+  }
+
+  function addSegment() {
+    const dur = getTimelineDuration();
+    const video = $("source-video");
+    const t = clamp(Number.isFinite(video.currentTime) ? video.currentTime : 0, 0, dur);
+
+    let range = findNextGap(t, dur);
+    if (!range) {
+      const start = round2(clamp(t, 0, Math.max(0, dur - MIN_SEG_LEN)));
+      const end = round2(clamp(start + Math.max(0.5, dur * 0.25), start + MIN_SEG_LEN, dur));
+      range = [start, end];
+    }
+
+    const seg = {
+      id: state.nextSegmentId++,
+      start: range[0],
+      end: range[1],
+      mode: "custom",
+      label: "custom",
+      hooks: cloneHooks(state.globalHooks),
+    };
+    state.segments.push(seg);
+    sortSegments();
+    selectSegment(seg.id);
+  }
+
+  function splitAtPlayhead() {
+    const dur = getTimelineDuration();
+    const video = $("source-video");
+    const t = round2(clamp(Number.isFinite(video.currentTime) ? video.currentTime : 0, 0, dur));
+
+    const target = state.segments.find((s) => t >= s.start + MIN_SEG_LEN && t <= s.end - MIN_SEG_LEN);
+    if (target) {
+      const right = {
+        id: state.nextSegmentId++,
+        start: t,
+        end: target.end,
+        mode: target.mode,
+        label: target.label,
+        hooks: cloneHooks(target.hooks),
+      };
+      target.end = t;
+      state.segments.push(right);
+      sortSegments();
+      selectSegment(right.id);
+      return;
+    }
+
+    if (state.segments.length === 0) {
+      const splitPoint = clamp(t, MIN_SEG_LEN, dur - MIN_SEG_LEN);
+      if (splitPoint >= MIN_SEG_LEN && dur - splitPoint >= MIN_SEG_LEN) {
+        const left = {
+          id: state.nextSegmentId++,
+          start: 0,
+          end: round2(splitPoint),
+          mode: "custom",
+          label: "custom",
+          hooks: cloneHooks(state.globalHooks),
+        };
+        const right = {
+          id: state.nextSegmentId++,
+          start: round2(splitPoint),
+          end: round2(dur),
+          mode: "none",
+          label: "Clean",
+          hooks: cloneHooks(state.globalHooks),
+        };
+        state.segments.push(left, right);
+        selectSegment(left.id);
       }
     }
-    return segments;
+  }
+
+  function clearSegments() {
+    state.segments = [];
+    selectSegment(null);
+  }
+
+  function setupTimelineInteractions() {
+    const video = $("source-video");
+    const ruler = $("nle-ruler");
+    const track = $("nle-track");
+
+    const syncDuration = () => {
+      if (Number.isFinite(video.duration) && video.duration > 0) {
+        state.duration = video.duration;
+        renderRuler();
+        renderTimeline();
+      } else {
+        updatePlayheadUI();
+      }
+    };
+
+    video.addEventListener("loadedmetadata", syncDuration);
+    video.addEventListener("durationchange", syncDuration);
+    video.addEventListener("timeupdate", updatePlayheadUI);
+    video.addEventListener("seeking", updatePlayheadUI);
+    video.addEventListener("seeked", updatePlayheadUI);
+
+    const seekFromClientX = (clientX) => {
+      const rect = ruler.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const frac = clamp((clientX - rect.left) / rect.width, 0, 1);
+      const dur = getTimelineDuration();
+      const targetTime = frac * dur;
+      if (Number.isFinite(video.duration) && video.duration > 0) {
+        video.currentTime = targetTime;
+      }
+      $("nle-playhead").style.left = `${frac * 100}%`;
+      $("nle-playhead-readout").textContent = `${targetTime.toFixed(2)}s / ${dur.toFixed(2)}s`;
+    };
+
+    ruler.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      seekFromClientX(e.clientX);
+      const onMove = (ev) => seekFromClientX(ev.clientX);
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+
+    track.addEventListener("pointerdown", (e) => {
+      const segEl = e.target.closest(".nle-segment");
+      if (!segEl) {
+        seekFromClientX(e.clientX);
+        return;
+      }
+
+      e.preventDefault();
+      const id = Number(segEl.dataset.id);
+      selectSegment(id);
+      const seg = getSelectedSegment();
+      if (!seg) return;
+
+      const handleEl = e.target.closest(".nle-handle");
+      const mode = handleEl ? handleEl.dataset.action : "move";
+      const startX = e.clientX;
+      const origStart = seg.start;
+      const origEnd = seg.end;
+      const dur = getTimelineDuration();
+      const trackWidth = track.getBoundingClientRect().width || 1;
+
+      const onMove = (ev) => {
+        const dt = ((ev.clientX - startX) / trackWidth) * dur;
+        if (mode === "resize-l") {
+          seg.start = round2(clamp(origStart + dt, 0, origEnd - MIN_SEG_LEN));
+        } else if (mode === "resize-r") {
+          seg.end = round2(clamp(origEnd + dt, origStart + MIN_SEG_LEN, dur));
+        } else {
+          const len = origEnd - origStart;
+          const nextStart = round2(clamp(origStart + dt, 0, dur - len));
+          seg.start = nextStart;
+          seg.end = round2(nextStart + len);
+        }
+
+        const activeEl = track.querySelector(`.nle-segment[data-id="${seg.id}"]`);
+        if (activeEl) {
+          activeEl.style.left = `${(seg.start / dur) * 100}%`;
+          activeEl.style.width = `${((seg.end - seg.start) / dur) * 100}%`;
+        }
+        renderInspector();
+        updateHooksTargetUI();
+      };
+
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        sortSegments();
+        renderTimeline();
+        renderInspector();
+        updateHooksTargetUI();
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+
+    $("nle-global-btn").addEventListener("click", () => selectSegment(null));
+    $("hooks-done-btn").addEventListener("click", () => selectSegment(null));
+    $("nle-add-btn").addEventListener("click", addSegment);
+    $("nle-split-btn").addEventListener("click", splitAtPlayhead);
+    $("nle-clear-btn").addEventListener("click", clearSegments);
+
+    $("nle-seg-start").addEventListener("change", (e) => {
+      const seg = getSelectedSegment();
+      if (!seg) return;
+      const dur = getTimelineDuration();
+      seg.start = round2(clamp(Number(e.target.value) || 0, 0, seg.end - MIN_SEG_LEN));
+      sortSegments();
+      renderTimeline();
+      renderInspector();
+      updateHooksTargetUI();
+    });
+
+    $("nle-seg-end").addEventListener("change", (e) => {
+      const seg = getSelectedSegment();
+      if (!seg) return;
+      const dur = getTimelineDuration();
+      seg.end = round2(clamp(Number(e.target.value) || 0, seg.start + MIN_SEG_LEN, dur));
+      sortSegments();
+      renderTimeline();
+      renderInspector();
+      updateHooksTargetUI();
+    });
+
+    $("nle-seg-clean").addEventListener("change", (e) => {
+      const seg = getSelectedSegment();
+      if (!seg) return;
+      if (e.target.checked) {
+        seg.mode = "none";
+        seg.label = "Clean";
+      } else {
+        seg.mode = "custom";
+        if (seg.label === "Clean") seg.label = "custom";
+      }
+      loadHooksIntoUI(seg.hooks, seg.mode === "none");
+      renderTimeline();
+    });
+
+    $("nle-seg-delete").addEventListener("click", () => {
+      const seg = getSelectedSegment();
+      if (!seg) return;
+      state.segments = state.segments.filter((s) => s.id !== seg.id);
+      selectSegment(null);
+    });
+
+    renderRuler();
+    renderTimeline();
+    updateHooksTargetUI();
   }
 
   async function handleUpload(file) {
@@ -520,17 +921,21 @@
     const input = $("input-select").value;
     if (!input) return;
 
-    const hooks = {
-      intensity: Number($("hook-intensity").value),
-    };
-    for (const cfg of HOOK_CONFIG) {
-      hooks[cfg.key] = Number($(`hook-${cfg.key}`).value);
-    }
+    const hooks = cloneHooks(state.globalHooks);
 
     const selectedLibs = getCheckedLibs("elf-libs-list");
     const elfLibs = selectedLibs.length === state.libs.length ? [] : selectedLibs;
 
-    const segments = collectSegments();
+    const segments = state.segments
+      .slice()
+      .sort((a, b) => a.start - b.start)
+      .map((s) => ({
+        start: s.start,
+        end: s.end,
+        mode: s.mode === "none" ? "none" : "custom",
+        hooks: cloneHooks(s.hooks),
+      }));
+
     const payload = {
       input,
       preset: $("preset-select").value || null,
@@ -644,10 +1049,34 @@
     }
   }
 
+  function buildRandomHooks() {
+    const next = createDefaultHooks(Number((0.70 + Math.random() * 0.80).toFixed(2)));
+    const shuffled = [...HOOK_CONFIG].sort(() => Math.random() - 0.5);
+    const activeCount = Math.min(HOOK_CONFIG.length, 4 + Math.floor(Math.random() * 7));
+    const activeKeys = new Set(shuffled.slice(0, activeCount).map((c) => c.key));
+
+    for (const cfg of HOOK_CONFIG) {
+      next[cfg.key] = activeKeys.has(cfg.key)
+        ? Number(Math.min(cfg.max, 0.15 + Math.random() * 0.60).toFixed(2))
+        : 0;
+    }
+    return next;
+  }
+
   function randomizeTranscode() {
+    const seg = getSelectedSegment();
+    if (seg) {
+      seg.hooks = buildRandomHooks();
+      seg.mode = "custom";
+      seg.label = "custom";
+      loadHooksIntoUI(seg.hooks, false);
+      renderTimeline();
+      renderInspector();
+      return;
+    }
+
     $("preset-select").value = "";
     $("use-hooks-input").checked = true;
-    $("hook-sliders").classList.remove("disabled");
 
     const modePool = state.elfModes.filter((m) => m !== "none");
     const useElf = modePool.length > 0 && Math.random() > 0.15;
@@ -674,22 +1103,8 @@
     $("elf-intensity-val").textContent = elfInt;
     $("seed-input").value = String(Math.floor(1 + Math.random() * 999999));
 
-    const hookInt = (0.70 + Math.random() * 0.80).toFixed(2);
-    $("hook-intensity").value = hookInt;
-    $("val-intensity").textContent = hookInt;
-
-    const shuffled = [...HOOK_CONFIG].sort(() => Math.random() - 0.5);
-    const activeCount = Math.min(HOOK_CONFIG.length, 4 + Math.floor(Math.random() * 7));
-    const activeKeys = new Set(shuffled.slice(0, activeCount).map((c) => c.key));
-
-    for (const cfg of HOOK_CONFIG) {
-      const v = activeKeys.has(cfg.key)
-        ? Math.min(cfg.max, 0.15 + Math.random() * 0.60)
-        : 0;
-      setHookSliderValue(cfg.key, v.toFixed(2));
-    }
-    updateHookCounts();
-    applyHookFilter();
+    state.globalHooks = buildRandomHooks();
+    loadHooksIntoUI(state.globalHooks, false);
   }
 
   function setupDragAndDrop() {
@@ -736,6 +1151,7 @@
 
   function init() {
     buildHookSliders();
+    setupTimelineInteractions();
 
     for (const tab of document.querySelectorAll(".tab")) {
       tab.addEventListener("click", () => switchTab(tab.dataset.tab));
@@ -758,7 +1174,6 @@
     setupDragAndDrop();
 
     $("reset-btn").addEventListener("click", resetLibs);
-    $("add-segment-btn").addEventListener("click", () => addSegmentRow());
     $("run-transcode-btn").addEventListener("click", runTranscode);
     $("randomize-btn").addEventListener("click", randomizeTranscode);
     $("run-mutate-btn").addEventListener("click", runMutate);
