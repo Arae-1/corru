@@ -451,6 +451,7 @@
     snap: loadSnapPref(),
     liveFx: loadLiveFxPref(),
     dragState: null,
+    draggingMedia: null,
     outputFilename: "",
     lastOutputFilename: "",
     activeTab: "transcode",
@@ -1607,6 +1608,17 @@
         if (!e.dataTransfer) return;
         e.dataTransfer.setData("application/x-corru-media", item.path);
         e.dataTransfer.effectAllowed = "copy";
+        state.draggingMedia = {
+          path: item.path,
+          name: item.name || item.path.split("/").pop(),
+          duration: Math.max(MIN_CLIP_LEN, Number(item.duration) || 3.0),
+        };
+      });
+      row.addEventListener("dragend", () => {
+        state.draggingMedia = null;
+        clearDropGhosts();
+        hideSnapLine();
+        hideDragTooltip();
       });
 
       row.addEventListener("click", (e) => {
@@ -3881,6 +3893,7 @@
       diamond.style.left = `${pct.toFixed(3)}%`;
       diamond.dataset.v2KfT = String(kf.t);
       diamond.title = formatV2KfTooltip(kf);
+      showDragTooltip(me.clientX, me.clientY, `\u25C6 ${kf.t.toFixed(2)}s`);
       syncV2InspectorToPlayhead();
       renderPreviewFrame();
     };
@@ -3889,6 +3902,7 @@
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
       hideSnapLine();
+      hideDragTooltip();
       diamond.classList.remove("dragging");
       if (!moved) {
         seekSequenceTo(round2(clipStart + kf.t));
@@ -3935,6 +3949,7 @@
       diamond.style.left = `${pct.toFixed(3)}%`;
       diamond.dataset.kfT = String(kf.t);
       diamond.title = formatKfTooltip(kf);
+      showDragTooltip(me.clientX, me.clientY, `\u25C6 ${kf.t.toFixed(2)}s`);
       renderFxRampSvg();
       syncSlidersToPlayhead();
       renderPreviewFrame();
@@ -3944,6 +3959,7 @@
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
       hideSnapLine();
+      hideDragTooltip();
       diamond.classList.remove("dragging");
       if (!moved) {
         seekSequenceTo(kf.t);
@@ -4562,6 +4578,46 @@
     if (line) line.classList.add("hidden");
   }
 
+  function showDragTooltip(clientX, clientY, text) {
+    const tip = $("nle-drag-tooltip");
+    if (!tip) return;
+    tip.textContent = text;
+    tip.classList.remove("hidden");
+    const x = clamp(clientX + 12, 6, Math.max(6, window.innerWidth - 240));
+    const y = clamp(clientY - 28, 6, Math.max(6, window.innerHeight - 32));
+    tip.style.left = `${x}px`;
+    tip.style.top = `${y}px`;
+  }
+
+  function hideDragTooltip() {
+    const tip = $("nle-drag-tooltip");
+    if (tip) tip.classList.add("hidden");
+  }
+
+  function clearDropGhosts(exceptTrackEl = null) {
+    for (const ghost of document.querySelectorAll(".nle-drop-ghost")) {
+      if (!exceptTrackEl || !exceptTrackEl.contains(ghost)) {
+        ghost.remove();
+      }
+    }
+  }
+
+  function computeSnappedDropSec(e) {
+    let dropSec = timeFromClientX(e.clientX);
+    if (state.snap && !e.altKey) {
+      const res = snapTime(dropSec, getSnapPoints());
+      if (res.snappedTo !== null) {
+        dropSec = res.time;
+        showSnapLine(res.snappedTo);
+      } else {
+        hideSnapLine();
+      }
+    } else {
+      hideSnapLine();
+    }
+    return round2(Math.max(0, dropSec));
+  }
+
   function getSnapPoints(exclude = {}) {
     const pts = [0, totalDuration()];
     if (!exclude.playhead) {
@@ -4793,6 +4849,9 @@
           }
           d.clip.timeline_start = round2(newStart);
         }
+        const slideStart = d.clip.timeline_start || 0;
+        const slideEff = d.trackType === "v1" ? v1EffDur(d.clip) : (d.trackType === "v2" ? v2EffDur(d.clip) : a1EffDur(d.clip));
+        showDragTooltip(e.clientX, e.clientY, `${slideStart.toFixed(2)}s \u2013 ${(slideStart + slideEff).toFixed(2)}s (${slideEff.toFixed(2)}s)`);
         renderTimeline();
         renderInspector();
         return;
@@ -4869,6 +4928,9 @@
             hideSnapLine();
           }
         }
+        const trimStart = d.trackType === "v1" ? v1ClipStart(c) : (c.timeline_start || 0);
+        const trimEff = d.trackType === "v1" ? v1EffDur(c) : (d.trackType === "v2" ? v2EffDur(c) : a1EffDur(c));
+        showDragTooltip(e.clientX, e.clientY, `${trimStart.toFixed(2)}s \u2013 ${(trimStart + trimEff).toFixed(2)}s (${trimEff.toFixed(2)}s)`);
         renderTimeline();
         renderInspector();
         return;
@@ -4919,6 +4981,8 @@
         }
         if (snappedTo !== null) showSnapLine(snappedTo);
         else hideSnapLine();
+        const fxLen = Math.max(0, d.seg.end - d.seg.start);
+        showDragTooltip(e.clientX, e.clientY, `${d.seg.start.toFixed(2)}s \u2013 ${d.seg.end.toFixed(2)}s (${fxLen.toFixed(2)}s)`);
         renderFxTrack();
         renderFxInspector();
         updatePlayheadUI();
@@ -4928,10 +4992,21 @@
     const clearDrag = () => {
       state.dragState = null;
       hideSnapLine();
+      hideDragTooltip();
     };
     document.addEventListener("mouseup", clearDrag);
     document.addEventListener("pointerup", clearDrag);
-    window.addEventListener("blur", clearDrag);
+    window.addEventListener("blur", () => {
+      clearDrag();
+      state.draggingMedia = null;
+      clearDropGhosts();
+    });
+    document.addEventListener("dragend", () => {
+      state.draggingMedia = null;
+      clearDropGhosts();
+      hideSnapLine();
+      hideDragTooltip();
+    });
 
     bindTrackDrop($("nle-v1-track"), "v1");
     bindTrackDrop($("nle-v2-track"), "v2");
@@ -4945,15 +5020,41 @@
     trackEl.addEventListener("dragover", (e) => {
       e.preventDefault();
       trackEl.classList.add("drag-over");
+      clearDropGhosts(trackEl);
+      const dropSec = computeSnappedDropSec(e);
+      if (state.draggingMedia) {
+        const dur = getTimelineDuration();
+        const clipDur = Math.max(MIN_CLIP_LEN, state.draggingMedia.duration || 3.0);
+        let ghost = trackEl.querySelector(".nle-drop-ghost");
+        if (!ghost) {
+          ghost = document.createElement("div");
+          ghost.className = "nle-drop-ghost";
+          trackEl.appendChild(ghost);
+        }
+        ghost.style.left = `${((dropSec / dur) * 100).toFixed(3)}%`;
+        ghost.style.width = `${Math.max(1.2, (clipDur / dur) * 100).toFixed(3)}%`;
+        ghost.textContent = `${state.draggingMedia.name} \u00B7 ${dropSec.toFixed(2)}s`;
+        showDragTooltip(e.clientX, e.clientY, `+ ${state.draggingMedia.name} @ ${dropSec.toFixed(2)}s`);
+      }
     });
-    trackEl.addEventListener("dragleave", () => {
+    trackEl.addEventListener("dragleave", (e) => {
+      if (e.relatedTarget && trackEl.contains(e.relatedTarget)) return;
       trackEl.classList.remove("drag-over");
+      const ghost = trackEl.querySelector(".nle-drop-ghost");
+      if (ghost) ghost.remove();
+      hideSnapLine();
+      hideDragTooltip();
     });
     trackEl.addEventListener("drop", async (e) => {
       e.preventDefault();
       trackEl.classList.remove("drag-over");
-      const dropTime = timeFromClientX(e.clientX);
-      const mediaPath = e.dataTransfer && e.dataTransfer.getData("application/x-corru-media");
+      clearDropGhosts();
+      const dropTime = computeSnappedDropSec(e);
+      hideSnapLine();
+      hideDragTooltip();
+      const mediaPath = (e.dataTransfer && e.dataTransfer.getData("application/x-corru-media"))
+        || (state.draggingMedia && state.draggingMedia.path);
+      state.draggingMedia = null;
       if (mediaPath) {
         if (trackType === "v1") addV1Clip(mediaPath);
         else if (trackType === "v2") addV2Clip(mediaPath, dropTime);
