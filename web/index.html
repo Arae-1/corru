@@ -110,7 +110,7 @@
       </nav>
       <span class="menubar-sep" aria-hidden="true"></span>
       <div class="menubar-tabs" role="tablist" aria-label="Workspace View">
-        <button type="button" class="tab active" data-tab="transcode">NLE</button>
+        <button type="button" class="tab active" data-tab="transcode">Editor</button>
         <button type="button" class="tab" data-tab="output">Output <span id="output-ready-dot" class="output-ready-dot hidden" aria-hidden="true"></span></button>
         <button type="button" class="tab" data-tab="projects">Projects</button>
         <button type="button" class="tab" data-tab="help">Help</button>
@@ -506,7 +506,7 @@
                   <div id="elf-libs-list" class="pill-checks"></div>
                 </div>
                 <div class="field">
-                  <label class="checkbox-inline"><input type="checkbox" id="sanitize-output-input" /><span>Discord-Safe Re-encode</span></label>
+                  <label class="checkbox-inline" title="Clean second-pass re-encode for compatibility"><input type="checkbox" id="sanitize-output-input" /><span>Sanitize Re-encode</span></label>
                 </div>
               </div>
             </div>
@@ -586,7 +586,7 @@
           <div class="output-toolbar-left">
             <button type="button" id="output-play-btn" class="btn btn-sm transport-play">Play</button>
             <a id="download-link" class="btn btn-sm download-link hidden" download>Download</a>
-            <button type="button" id="output-sanitize-btn" class="btn btn-sm hidden">Sanitize for Discord</button>
+            <button type="button" id="output-sanitize-btn" class="btn btn-sm hidden">Sanitize</button>
           </div>
           <div class="output-toolbar-right">
             <div class="metrics-inline" aria-label="Render Metrics">
@@ -597,6 +597,13 @@
               <span class="metric-pill"><span>Dur</span><strong id="metric-duration">-</strong></span>
             </div>
           </div>
+        </div>
+
+        <div id="output-progress" class="transcode-progress hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="transcode-progress-track">
+            <div id="output-progress-fill" class="transcode-progress-fill"></div>
+          </div>
+          <span id="output-progress-label" class="transcode-progress-label">Preparing 0%</span>
         </div>
 
         <details id="log-details" class="output-log-drawer" open>
@@ -650,7 +657,7 @@
                 <tr><td><strong>Autosave</strong></td><td>Automatic per-browser server autosave (<code>corru_sid</code> cookie)</td></tr>
                 <tr><td><strong>Projects</strong></td><td>Server save / load / delete &middot; JSON import / export</td></tr>
                 <tr><td><strong>Output</strong></td><td>Top-bar tab for full-size rendered player, download, metrics, and FFmpeg log</td></tr>
-                <tr><td><strong>Discord-Safe Re-encode</strong></td><td>Clean H.264/AAC MP4 re-encode in <code>Codec &amp; ELF</code> or via <code>Sanitize for Discord</code> in Output</td></tr>
+                <tr><td><strong>Sanitize Re-encode</strong></td><td>Clean H.264/AAC MP4 re-encode in <code>ELF &amp; Codec</code> or via <code>Sanitize</code> in Output</td></tr>
               </tbody>
             </table>
           </div>

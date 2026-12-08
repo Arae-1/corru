@@ -2319,7 +2319,8 @@ input[type="range"]::-moz-range-thumb {
   }
 
   .monitor-stage > .transport-bar,
-  .monitor-stage > .transcode-progress {
+  .monitor-stage > .transcode-progress,
+  .output-stage > .transcode-progress {
     flex-shrink: 0;
   }
 

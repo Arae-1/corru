@@ -4768,17 +4768,21 @@
     }
   }
 
-  function setTranscodeProgress(visible, progress = 0, stage = "preparing") {
-    const bar = $("transcode-progress");
-    const fill = $("transcode-progress-fill");
-    const label = $("transcode-progress-label");
-    if (!bar || !fill || !label) return;
+  function setTranscodeProgress(visible, progress = 0, stage = "preparing", target = "both") {
     const pct = clamp(Math.round((Number(progress) || 0) * 100), 0, 100);
-    bar.classList.toggle("hidden", !visible);
-    bar.setAttribute("aria-valuenow", String(pct));
-    fill.style.width = `${pct}%`;
     const st = String(stage || "preparing").trim();
-    label.textContent = `${st.charAt(0).toUpperCase() + st.slice(1)} ${pct}%`;
+    const labelText = `${st.charAt(0).toUpperCase() + st.slice(1)} ${pct}%`;
+    const prefixes = target === "output" ? ["output"] : target === "transcode" ? ["transcode"] : ["transcode", "output"];
+    for (const prefix of prefixes) {
+      const bar = $(`${prefix}-progress`);
+      const fill = $(`${prefix}-progress-fill`);
+      const label = $(`${prefix}-progress-label`);
+      if (!bar || !fill || !label) continue;
+      bar.classList.toggle("hidden", !visible);
+      bar.setAttribute("aria-valuenow", String(pct));
+      fill.style.width = `${pct}%`;
+      label.textContent = labelText;
+    }
   }
 
   async function runTranscode() {
@@ -4873,7 +4877,7 @@
     };
 
     setBusy(true, "transcoding");
-    setTranscodeProgress(true, 0, "preparing");
+    setTranscodeProgress(true, 0, "preparing", "both");
     try {
       const res = await fetch("/api/transcode", {
         method: "POST",
@@ -4896,7 +4900,7 @@
           setStatus("failed", "err");
           return;
         }
-        setTranscodeProgress(true, job.progress, job.stage);
+        setTranscodeProgress(true, job.progress, job.stage, "both");
         if (job.status === "done" || job.status === "error") break;
         await new Promise((r) => setTimeout(r, 250));
       }
@@ -4931,7 +4935,7 @@
       $("log-output").textContent = String(err);
       setStatus("error", "err");
     } finally {
-      setTranscodeProgress(false, 0, "preparing");
+      setTranscodeProgress(false, 0, "preparing", "both");
       state.busy = false;
       $("run-transcode-btn").disabled = false;
       $("upload-btn").disabled = false;
@@ -4943,7 +4947,7 @@
   async function sanitizeOutput() {
     if (state.busy || !state.lastOutputFilename) return;
     setBusy(true, "sanitizing");
-    setTranscodeProgress(true, 0, "sanitizing");
+    setTranscodeProgress(true, 0, "sanitizing", "output");
     try {
       const res = await fetch("/api/sanitize", {
         method: "POST",
@@ -4966,7 +4970,7 @@
           setStatus("failed", "err");
           return;
         }
-        setTranscodeProgress(true, job.progress, job.stage);
+        setTranscodeProgress(true, job.progress, job.stage, "output");
         if (job.status === "done" || job.status === "error") break;
         await new Promise((r) => setTimeout(r, 250));
       }
@@ -4994,7 +4998,7 @@
       $("log-output").textContent = String(err);
       setStatus("error", "err");
     } finally {
-      setTranscodeProgress(false, 0, "preparing");
+      setTranscodeProgress(false, 0, "preparing", "output");
       state.busy = false;
       $("run-transcode-btn").disabled = false;
       $("upload-btn").disabled = false;
