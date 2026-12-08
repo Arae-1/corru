@@ -1343,15 +1343,26 @@ input[type="checkbox"] {
 .v2-kf-diamond {
   position: absolute;
   bottom: 2px;
-  width: 6px;
-  height: 6px;
+  width: 9px;
+  height: 9px;
   background: var(--violet);
   border: 1px solid var(--bg);
   transform: translateX(-50%) rotate(45deg);
-  cursor: pointer;
-  z-index: 5;
+  cursor: grab;
+  z-index: 16;
   pointer-events: auto;
   transition: transform 0.1s ease, background-color 0.1s ease, box-shadow 0.1s ease;
+}
+
+.v2-kf-diamond::after,
+.fx-kf-diamond::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 18px;
+  height: 18px;
+  transform: translate(-50%, -50%);
 }
 
 .v2-kf-diamond:hover,
@@ -1360,6 +1371,14 @@ input[type="checkbox"] {
   border-color: var(--violet);
   box-shadow: 0 0 6px var(--violet);
   transform: translateX(-50%) rotate(45deg) scale(1.25);
+}
+
+.v2-kf-diamond.dragging {
+  cursor: grabbing;
+  background: #fff;
+  border-color: var(--violet);
+  box-shadow: 0 0 8px var(--violet);
+  transform: translateX(-50%) rotate(45deg) scale(1.3);
 }
 
 .nle-clip-a1 {
@@ -1527,13 +1546,13 @@ input[type="checkbox"] {
 .fx-kf-diamond {
   position: absolute;
   top: 50%;
-  width: 7px;
-  height: 7px;
+  width: 10px;
+  height: 10px;
   background: var(--amber);
   border: 1px solid var(--bg);
   transform: translate(-50%, -50%) rotate(45deg);
   cursor: grab;
-  z-index: 6;
+  z-index: 16;
   pointer-events: auto;
   transition: transform 0.1s ease, background-color 0.1s ease, box-shadow 0.1s ease;
 }

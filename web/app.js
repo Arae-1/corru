@@ -3621,26 +3621,7 @@
 
       el.append(hL, lbl);
       if (badges.childElementCount > 0) el.appendChild(badges);
-      const v2Kfs = Array.isArray(c.keyframes) ? c.keyframes.slice().sort((a, b) => a.t - b.t) : [];
-      for (const kf of v2Kfs) {
-        const kfEl = document.createElement("div");
-        kfEl.className = "v2-kf-diamond";
-        const absT = round2(start + kf.t);
-        if (Math.abs(absT - state.playheadSec) <= 0.05) kfEl.classList.add("active");
-        const kfPct = eff > 0 ? clamp((kf.t / eff) * 100, 0, 100) : 0;
-        kfEl.style.left = `${kfPct.toFixed(3)}%`;
-        kfEl.dataset.v2Id = String(c.id);
-        kfEl.dataset.v2KfT = String(kf.t);
-        const easeLbl = EASE_LABELS[normalizeEase(kf.ease)] || "Linear";
-        kfEl.title = `${kf.t.toFixed(2)}s [${easeLbl}] \u00B7 X:${kf.x.toFixed(2)} Y:${kf.y.toFixed(2)} Op:${kf.opacity.toFixed(2)}`;
-        kfEl.addEventListener("mousedown", (e) => {
-          if (e.button !== 0) return;
-          e.stopPropagation();
-          selectItem("v2", c.id);
-          seekSequenceTo(absT);
-        });
-        el.appendChild(kfEl);
-      }
+      appendV2KeyframeDiamonds(el, c, start, eff);
       el.appendChild(hR);
       el.addEventListener("mousedown", (e) => {
         e.stopPropagation();
@@ -3777,26 +3758,7 @@
 
       el.append(hL, lbl);
       if (badges.childElementCount > 0) el.appendChild(badges);
-      const v2Kfs = Array.isArray(c.keyframes) ? c.keyframes.slice().sort((a, b) => a.t - b.t) : [];
-      for (const kf of v2Kfs) {
-        const kfEl = document.createElement("div");
-        kfEl.className = "v2-kf-diamond";
-        const absT = round2(start + kf.t);
-        if (Math.abs(absT - state.playheadSec) <= 0.05) kfEl.classList.add("active");
-        const kfPct = eff > 0 ? clamp((kf.t / eff) * 100, 0, 100) : 0;
-        kfEl.style.left = `${kfPct.toFixed(3)}%`;
-        kfEl.dataset.v2Id = String(c.id);
-        kfEl.dataset.v2KfT = String(kf.t);
-        const easeLbl = EASE_LABELS[normalizeEase(kf.ease)] || "Linear";
-        kfEl.title = `${kf.t.toFixed(2)}s [${easeLbl}] \u00B7 X:${kf.x.toFixed(2)} Y:${kf.y.toFixed(2)} Op:${kf.opacity.toFixed(2)}`;
-        kfEl.addEventListener("mousedown", (e) => {
-          if (e.button !== 0) return;
-          e.stopPropagation();
-          selectItem("v2", c.id);
-          seekSequenceTo(absT);
-        });
-        el.appendChild(kfEl);
-      }
+      appendV2KeyframeDiamonds(el, c, start, eff);
       el.appendChild(hR);
       el.addEventListener("mousedown", (e) => {
         e.stopPropagation();
@@ -3862,6 +3824,87 @@
     svg.innerHTML = `<path class="fx-ramp-fill" d="${fillD}"></path><path class="fx-ramp-stroke" d="${lineD}"></path>`;
   }
 
+  function formatV2KfTooltip(kf) {
+    const easeLbl = EASE_LABELS[normalizeEase(kf.ease)] || "Linear";
+    return `${kf.t.toFixed(2)}s [${easeLbl}] \u00B7 X:${kf.x.toFixed(2)} Y:${kf.y.toFixed(2)} Op:${kf.opacity.toFixed(2)}`;
+  }
+
+  function appendV2KeyframeDiamonds(el, clip, start, eff) {
+    const v2Kfs = Array.isArray(clip.keyframes) ? clip.keyframes.slice().sort((a, b) => a.t - b.t) : [];
+    for (const kf of v2Kfs) {
+      const kfEl = document.createElement("div");
+      kfEl.className = "v2-kf-diamond";
+      const absT = round2(start + kf.t);
+      if (Math.abs(absT - state.playheadSec) <= 0.05) kfEl.classList.add("active");
+      const kfPct = eff > 0 ? clamp((kf.t / eff) * 100, 0, 100) : 0;
+      kfEl.style.left = `${kfPct.toFixed(3)}%`;
+      kfEl.dataset.v2Id = String(clip.id);
+      kfEl.dataset.v2KfT = String(kf.t);
+      kfEl.title = formatV2KfTooltip(kf);
+      kfEl.addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        selectItem("v2", clip.id);
+        startV2KeyframeDrag(e, clip, kf, kfEl);
+      });
+      el.appendChild(kfEl);
+    }
+  }
+
+  function startV2KeyframeDrag(e, clip, kf, diamond) {
+    const startX = e.clientX;
+    let moved = false;
+    let pushedHistory = false;
+    const clipStart = Math.max(0, Number(clip.timeline_start) || 0);
+    const effDur = Math.max(0, v2EffDur(clip));
+
+    const onMove = (me) => {
+      if (!moved && Math.abs(me.clientX - startX) < 3) return;
+      moved = true;
+      if (!pushedHistory) {
+        pushHistory();
+        pushedHistory = true;
+        diamond.classList.add("dragging");
+      }
+      let nextT = clamp(timeFromClientX(me.clientX) - clipStart, 0, effDur);
+      if (state.snap && !me.altKey) {
+        const pts = getSnapPoints({ trackType: "v2kf" });
+        const snapped = snapTime(clipStart + nextT, pts, 10);
+        nextT = clamp(snapped.time - clipStart, 0, effDur);
+        if (snapped.snappedTo !== null) showSnapLine(snapped.snappedTo);
+        else hideSnapLine();
+      } else {
+        hideSnapLine();
+      }
+      kf.t = round2(nextT);
+      const pct = effDur > 0 ? clamp((kf.t / effDur) * 100, 0, 100) : 0;
+      diamond.style.left = `${pct.toFixed(3)}%`;
+      diamond.dataset.v2KfT = String(kf.t);
+      diamond.title = formatV2KfTooltip(kf);
+      syncV2InspectorToPlayhead();
+      renderPreviewFrame();
+    };
+
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      hideSnapLine();
+      diamond.classList.remove("dragging");
+      if (!moved) {
+        seekSequenceTo(round2(clipStart + kf.t));
+        return;
+      }
+      if (Array.isArray(clip.keyframes)) clip.keyframes.sort((a, b) => a.t - b.t);
+      renderV2Track();
+      syncV2InspectorToPlayhead();
+      renderPreviewFrame();
+      scheduleAutosave();
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }
+
   function startFxKeyframeDrag(e, kf, diamond) {
     const startX = e.clientX;
     let moved = false;
@@ -3878,13 +3921,13 @@
       }
       let nextT = clamp(timeFromClientX(me.clientX), 0, maxDur);
       if (state.snap && !me.altKey) {
-        const pts = collectSnapPoints({ trackType: "fxkf" });
+        const pts = getSnapPoints({ trackType: "fxkf" });
         const snapped = snapTime(nextT, pts, 10);
         nextT = clamp(snapped.time, 0, maxDur);
-        if (snapped.snappedTo !== null) showSnapGuide(snapped.snappedTo);
-        else hideSnapGuide();
+        if (snapped.snappedTo !== null) showSnapLine(snapped.snappedTo);
+        else hideSnapLine();
       } else {
-        hideSnapGuide();
+        hideSnapLine();
       }
       kf.t = round2(nextT);
       const tlDur = Math.max(0.01, getTimelineDuration());
@@ -3900,7 +3943,7 @@
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
-      hideSnapGuide();
+      hideSnapLine();
       diamond.classList.remove("dragging");
       if (!moved) {
         seekSequenceTo(kf.t);
@@ -4023,6 +4066,69 @@
   }
 
   function buildNleContextMenuItems(e, clickSec) {
+    const v2KfEl = e.target.closest(".v2-kf-diamond");
+    if (v2KfEl) {
+      const v2Id = Number(v2KfEl.dataset.v2Id);
+      const kfT = Number(v2KfEl.dataset.v2KfT);
+      const clip = state.v2.find((c) => c.id === v2Id);
+      const kfs = clip && Array.isArray(clip.keyframes) ? clip.keyframes : [];
+      const kf = kfs.find((k) => Math.abs(k.t - kfT) <= 0.02);
+      if (!clip || !kf) return [];
+      const clipStart = Math.max(0, Number(clip.timeline_start) || 0);
+      const curEase = normalizeEase(kf.ease);
+      return [
+        {
+          label: "Jump Here",
+          onClick: () => seekSequenceTo(round2(clipStart + kf.t)),
+        },
+        {
+          label: "Duplicate to Playhead",
+          onClick: () => {
+            pushHistory();
+            upsertV2KeyframeAtPlayhead(clip, {
+              x: kf.x,
+              y: kf.y,
+              opacity: kf.opacity,
+              ease: kf.ease,
+            });
+            renderV2Track();
+            syncV2InspectorToPlayhead();
+            renderPreviewFrame();
+            scheduleAutosave();
+          },
+        },
+        { sep: true },
+        ...VALID_EASES.map((mode) => ({
+          label: `Ease: ${EASE_LABELS[mode]}`,
+          checked: curEase === mode,
+          onClick: () => {
+            pushHistory();
+            kf.ease = mode;
+            state.defaultV2Ease = mode;
+            renderV2Track();
+            syncV2InspectorToPlayhead();
+            renderPreviewFrame();
+            scheduleAutosave();
+          },
+        })),
+        { sep: true },
+        {
+          label: "Delete Keyframe",
+          danger: true,
+          onClick: () => {
+            const idx = clip.keyframes.indexOf(kf);
+            if (idx < 0) return;
+            pushHistory();
+            clip.keyframes.splice(idx, 1);
+            renderV2Track();
+            renderV2Inspector(clip);
+            renderPreviewFrame();
+            scheduleAutosave();
+          },
+        },
+      ];
+    }
+
     const kfEl = e.target.closest(".fx-kf-diamond");
     if (kfEl) {
       const kfT = Number(kfEl.dataset.kfT);
