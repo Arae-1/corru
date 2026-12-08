@@ -73,6 +73,25 @@
   const FRIENDLY_NAMES_STORAGE_KEY = "corru_friendly_names";
   const ACCENT_STORAGE_KEY = "corru_accent";
   const SNAP_STORAGE_KEY = "corru_snap";
+  const LIVE_FX_STORAGE_KEY = "corru_live_fx";
+  const LIVE_FX_KEYS = [
+    "color_matrix",
+    "chroma_swap",
+    "chroma_shift",
+    "luma_quant",
+    "bitplane_rot",
+    "scanline_tear",
+    "slice_jitter",
+    "block_scramble",
+    "pixel_melt",
+    "edge_ring",
+    "temporal_echo",
+    "feedback_trail",
+    "interlace_hell",
+    "mem_poison",
+  ];
+  let prevCanvasData = null;
+  let fxScratchData = null;
   const ACCENT_PRESETS = new Set(["cyan", "amber", "crimson", "emerald", "violet", "grey"]);
   const MIN_SEG_LEN = 0.05;
   const MIN_CLIP_LEN = 0.05;
@@ -153,6 +172,31 @@
     }
   }
 
+  function loadLiveFxPref() {
+    try {
+      const val = localStorage.getItem(LIVE_FX_STORAGE_KEY);
+      return val === null ? true : val === "true";
+    } catch {
+      return true;
+    }
+  }
+
+  function applyLiveFxState(enabled, persist = true) {
+    state.liveFx = Boolean(enabled);
+    const btn = $("transport-live-fx-btn");
+    if (btn) {
+      btn.classList.toggle("active", state.liveFx);
+      btn.setAttribute("aria-pressed", String(state.liveFx));
+    }
+    if (persist) {
+      try {
+        localStorage.setItem(LIVE_FX_STORAGE_KEY, String(state.liveFx));
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }
+
   function createDefaultHooks(intensity = 1.0) {
     const hooks = { intensity };
     for (const cfg of HOOK_CONFIG) {
@@ -200,6 +244,7 @@
     loop: false,
     zoom: 1.0,
     snap: loadSnapPref(),
+    liveFx: loadLiveFxPref(),
     dragState: null,
     outputFilename: "",
     activeTab: "transcode",
@@ -826,6 +871,7 @@
     updateHookCounts();
     applyHookFilter();
     renderFxTrack();
+    renderPreviewFrame();
   }
 
   function markSelectedSegmentCustom() {
@@ -887,12 +933,14 @@
       getActiveTargetHooks().intensity = v;
       markSelectedSegmentCustom();
       scheduleAutosave();
+      renderPreviewFrame();
     });
     intensityInput.addEventListener("dblclick", () => {
       pushHistory();
       setHookSliderValue("intensity", 1.0);
       getActiveTargetHooks().intensity = 1.0;
       markSelectedSegmentCustom();
+      renderPreviewFrame();
     });
 
     for (const cfg of HOOK_CONFIG) {
@@ -944,6 +992,7 @@
         if (state.hookFilter === "active") applyHookFilter();
         renderFxTrack();
         scheduleAutosave();
+        renderPreviewFrame();
       });
 
       input.addEventListener("dblclick", () => {
@@ -955,6 +1004,7 @@
         if (state.hookFilter === "active") applyHookFilter();
         renderFxTrack();
         scheduleAutosave();
+        renderPreviewFrame();
       });
 
       item.append(top, input);
@@ -2047,6 +2097,359 @@
     syncA1PreviewAudio(getA1ClipAtTime(state.playheadSec), isPlaying);
   }
 
+  function getActiveHooksAtTime(t) {
+    const useHooksEl = $("use-hooks-input");
+    if (!useHooksEl || !useHooksEl.checked) return null;
+    const seg = state.segments.find((s) => t >= s.start && t <= s.end);
+    if (seg) {
+      if (seg.mode === "none") return null;
+      if (seg.mode === "custom") return seg.hooks;
+    }
+    return state.globalHooks;
+  }
+
+  function hasActiveVisualHooks(hooks) {
+    if (!hooks) return false;
+    const intensity = Number(hooks.intensity ?? 1.0);
+    if (intensity <= 0) return false;
+    for (const k of LIVE_FX_KEYS) {
+      if ((Number(hooks[k]) || 0) > 0) return true;
+    }
+    return false;
+  }
+
+  function effHookStrength(raw, intensity) {
+    return Math.pow(clamp(raw * intensity, 0, 1), 1.45);
+  }
+
+  function makeFramePrng(t) {
+    const seedEl = $("seed-input");
+    const baseSeed = seedEl ? (parseInt(seedEl.value, 10) || 42) : 42;
+    let a = ((Math.floor(t * 30) + baseSeed) | 0) >>> 0;
+    return function nextRand() {
+      a = (a + 0x6d2b79f5) | 0;
+      let z = Math.imul(a ^ (a >>> 15), 1 | a);
+      z = (z + Math.imul(z ^ (z >>> 7), 61 | z)) ^ z;
+      return ((z ^ (z >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function applyLiveCanvasFx(ctx, w, h, hooks, t) {
+    if (!hasActiveVisualHooks(hooks) || w <= 0 || h <= 0) return;
+
+    const intensity = Number(hooks.intensity ?? 1.0);
+    const eColor = effHookStrength(Number(hooks.color_matrix) || 0, intensity);
+    const eSwap = effHookStrength(Number(hooks.chroma_swap) || 0, intensity);
+    const eShift = effHookStrength(Number(hooks.chroma_shift) || 0, intensity);
+    const eQuant = effHookStrength(Number(hooks.luma_quant) || 0, intensity);
+    const eBit = effHookStrength(Number(hooks.bitplane_rot) || 0, intensity);
+    const eTear = effHookStrength(Number(hooks.scanline_tear) || 0, intensity);
+    const eSlice = effHookStrength(Number(hooks.slice_jitter) || 0, intensity);
+    const eBlock = effHookStrength(Number(hooks.block_scramble) || 0, intensity);
+    const eMelt = effHookStrength(Number(hooks.pixel_melt) || 0, intensity);
+    const eEdge = effHookStrength(Number(hooks.edge_ring) || 0, intensity);
+    const eEcho = effHookStrength(Number(hooks.temporal_echo) || 0, intensity);
+    const eTrail = effHookStrength(Number(hooks.feedback_trail) || 0, intensity);
+    const eInterlace = effHookStrength(Number(hooks.interlace_hell) || 0, intensity);
+    const ePoison = effHookStrength(Number(hooks.mem_poison) || 0, intensity);
+
+    const rand = makeFramePrng(t);
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const data = imgData.data;
+    const len = data.length;
+    const rowStride = w * 4;
+
+    const needsScratch = eTear > 0 || eSlice > 0 || eBlock > 0 || eMelt > 0 || eShift > 0 || eEdge > 0;
+    if (needsScratch && (!fxScratchData || fxScratchData.length !== len)) {
+      fxScratchData = new Uint8ClampedArray(len);
+    }
+
+    // 1. Macroblock scramble (16x16 blocks)
+    if (eBlock > 0) {
+      fxScratchData.set(data);
+      const bw = 16;
+      const bh = 16;
+      const cols = Math.floor(w / bw);
+      const rows = Math.floor(h / bh);
+      const totalBlocks = cols * rows;
+      if (totalBlocks > 1) {
+        const swaps = Math.max(1, Math.floor(totalBlocks * eBlock * 0.45));
+        for (let s = 0; s < swaps; s++) {
+          const b1 = Math.floor(rand() * totalBlocks);
+          const b2 = Math.floor(rand() * totalBlocks);
+          const x1 = (b1 % cols) * bw;
+          const y1 = Math.floor(b1 / cols) * bh;
+          const x2 = (b2 % cols) * bw;
+          const y2 = Math.floor(b2 / cols) * bh;
+          for (let py = 0; py < bh; py++) {
+            const off1 = ((y1 + py) * w + x1) * 4;
+            const off2 = ((y2 + py) * w + x2) * 4;
+            for (let px = 0; px < bw * 4; px++) {
+              data[off1 + px] = fxScratchData[off2 + px];
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Horizontal slice jitter
+    if (eSlice > 0) {
+      fxScratchData.set(data);
+      const sliceCount = Math.max(6, Math.floor(10 + eSlice * 28));
+      const sliceH = Math.max(2, Math.floor(h / sliceCount));
+      const maxShift = Math.max(1, Math.floor(w * 0.18 * eSlice));
+      for (let sy = 0; sy < h; sy += sliceH) {
+        if (rand() > 0.25 + eSlice * 0.65) continue;
+        const dx = Math.round((rand() * 2 - 1) * maxShift);
+        if (dx === 0) continue;
+        const yEnd = Math.min(h, sy + sliceH);
+        for (let y = sy; y < yEnd; y++) {
+          const rowOff = y * rowStride;
+          for (let x = 0; x < w; x++) {
+            let sx = (x - dx) % w;
+            if (sx < 0) sx += w;
+            const dst = rowOff + x * 4;
+            const src = rowOff + sx * 4;
+            data[dst] = fxScratchData[src];
+            data[dst + 1] = fxScratchData[src + 1];
+            data[dst + 2] = fxScratchData[src + 2];
+          }
+        }
+      }
+    }
+
+    // 3. VHS scanline tear (sinusoidal wave + random tear bands)
+    if (eTear > 0) {
+      fxScratchData.set(data);
+      const phase = rand() * Math.PI * 2;
+      const freq = 0.04 + eTear * 0.14;
+      const amp = eTear * w * 0.06;
+      const tearBandY = Math.floor(rand() * h);
+      const tearBandH = Math.max(4, Math.floor(h * (0.04 + eTear * 0.12)));
+      const tearBandShift = Math.round((rand() * 2 - 1) * w * 0.2 * eTear);
+      for (let y = 0; y < h; y++) {
+        let shift = Math.round(Math.sin(y * freq + phase) * amp);
+        if (y >= tearBandY && y < tearBandY + tearBandH) {
+          shift += tearBandShift;
+        } else if (rand() < eTear * 0.08) {
+          shift += Math.round((rand() * 2 - 1) * w * 0.08 * eTear);
+        }
+        if (shift === 0) continue;
+        const rowOff = y * rowStride;
+        for (let x = 0; x < w; x++) {
+          let sx = (x - shift) % w;
+          if (sx < 0) sx += w;
+          const dst = rowOff + x * 4;
+          const src = rowOff + sx * 4;
+          data[dst] = fxScratchData[src];
+          data[dst + 1] = fxScratchData[src + 1];
+          data[dst + 2] = fxScratchData[src + 2];
+        }
+      }
+    }
+
+    // 4. Gravity pixel melt (luma-driven downward drip)
+    if (eMelt > 0) {
+      fxScratchData.set(data);
+      const maxDrip = Math.max(2, Math.floor(eMelt * 28));
+      const colStep = eMelt > 0.4 ? 1 : 2;
+      for (let x = 0; x < w; x += colStep) {
+        if (rand() > 0.35 + eMelt * 0.65) continue;
+        let carryR = fxScratchData[x * 4];
+        let carryG = fxScratchData[x * 4 + 1];
+        let carryB = fxScratchData[x * 4 + 2];
+        let dripLeft = 0;
+        for (let y = 0; y < h; y++) {
+          const idx = (y * w + x) * 4;
+          const r = fxScratchData[idx];
+          const g = fxScratchData[idx + 1];
+          const b = fxScratchData[idx + 2];
+          const luma = (r * 77 + g * 150 + b * 29) >> 8;
+          if (luma > 140 && dripLeft === 0) {
+            carryR = r;
+            carryG = g;
+            carryB = b;
+            dripLeft = Math.floor(((luma - 140) / 115) * maxDrip);
+          } else if (dripLeft > 0) {
+            data[idx] = (r + carryR * 3) >> 2;
+            data[idx + 1] = (g + carryG * 3) >> 2;
+            data[idx + 2] = (b + carryB * 3) >> 2;
+            dripLeft -= 1;
+          }
+        }
+      }
+    }
+
+    // 5. Chroma shift (horizontal R/B separation)
+    if (eShift > 0) {
+      fxScratchData.set(data);
+      const shiftPx = Math.max(1, Math.round(eShift * 18));
+      for (let y = 0; y < h; y++) {
+        const rowOff = y * rowStride;
+        for (let x = 0; x < w; x++) {
+          const rx = Math.min(w - 1, x + shiftPx);
+          const bx = Math.max(0, x - shiftPx);
+          const dst = rowOff + x * 4;
+          data[dst] = fxScratchData[rowOff + rx * 4];
+          data[dst + 2] = fxScratchData[rowOff + bx * 4 + 2];
+        }
+      }
+    }
+
+    // 6. DCT 8x8 block edge ringing
+    if (eEdge > 0) {
+      fxScratchData.set(data);
+      const ringGain = eEdge * 1.45;
+      for (let y = 0; y < h; y++) {
+        const isRowEdge = (y & 7) === 0;
+        const rowOff = y * rowStride;
+        const prevRowOff = Math.max(0, y - 1) * rowStride;
+        for (let x = 0; x < w; x++) {
+          if (!isRowEdge && (x & 7) !== 0) continue;
+          const idx = rowOff + x * 4;
+          const nIdx = isRowEdge ? prevRowOff + x * 4 : rowOff + Math.max(0, x - 1) * 4;
+          for (let c = 0; c < 3; c++) {
+            const diff = fxScratchData[idx + c] - fxScratchData[nIdx + c];
+            data[idx + c] = clamp(Math.round(fxScratchData[idx + c] + diff * ringGain), 0, 255);
+          }
+        }
+      }
+    }
+
+    // 7. Single-pass per-pixel & temporal effects
+    const hasPrev = prevCanvasData !== null && prevCanvasData.length === len;
+    const hasPerPixel =
+      eColor > 0 ||
+      eSwap > 0 ||
+      eQuant > 0 ||
+      eBit > 0 ||
+      (hasPrev && (eEcho > 0 || eTrail > 0 || eInterlace > 0));
+
+    if (hasPerPixel) {
+      const quantStep = eQuant > 0 ? Math.max(1, Math.round(eQuant * 64)) : 1;
+      const xorMask = eBit > 0 ? ((Math.floor(rand() * 255) & Math.min(255, Math.floor(eBit * 192))) | (eBit > 0.5 ? 0x24 : 0x08)) : 0;
+      const bitProb = eBit * 0.65;
+      const echoAlpha = eEcho * 0.72;
+      const trailWeight = eTrail * 0.88;
+      const interlaceMix = eInterlace * 0.85;
+      const interlaceJitter = eInterlace > 0 ? Math.round((rand() * 2 - 1) * eInterlace * 10) : 0;
+
+      // Color matrix skew weights
+      const cA = (rand() * 2 - 1) * eColor * 0.75;
+      const cB = (rand() * 2 - 1) * eColor * 0.75;
+
+      for (let y = 0; y < h; y++) {
+        const isOddRow = (y & 1) === 1;
+        const rowOff = y * rowStride;
+        for (let x = 0; x < w; x++) {
+          const i = rowOff + x * 4;
+          let r = data[i];
+          let g = data[i + 1];
+          let b = data[i + 2];
+
+          if (eColor > 0) {
+            const nr = r * (1 - Math.abs(cA) * 0.4) + g * cA - b * cB * 0.5;
+            const ng = g * (1 - Math.abs(cB) * 0.4) + b * cB - r * cA * 0.5;
+            const nb = b * (1 - Math.abs(cA + cB) * 0.25) + r * (cA - cB) * 0.5;
+            r = nr;
+            g = ng;
+            b = nb;
+          }
+
+          if (eSwap > 0) {
+            // Rotate/swap chroma relative to luma
+            const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+            const sr = luma + (b - luma) * 1.1;
+            const sg = luma + (r - luma) * 0.8;
+            const sb = luma + (g - luma) * 1.1;
+            r = r + (sr - r) * eSwap;
+            g = g + (sg - g) * eSwap;
+            b = b + (sb - b) * eSwap;
+          }
+
+          if (eQuant > 0) {
+            r = Math.round(r / quantStep) * quantStep;
+            g = Math.round(g / quantStep) * quantStep;
+            b = Math.round(b / quantStep) * quantStep;
+          }
+
+          if (eBit > 0 && ((x ^ y) & 7) < bitProb * 8) {
+            r = (r | 0) ^ xorMask;
+            g = (g | 0) ^ (xorMask >> 1);
+            b = (b | 0) ^ ((xorMask << 1) & 255);
+          }
+
+          if (hasPrev) {
+            if (eEcho > 0) {
+              r = r * (1 - echoAlpha) + prevCanvasData[i] * echoAlpha;
+              g = g * (1 - echoAlpha) + prevCanvasData[i + 1] * echoAlpha;
+              b = b * (1 - echoAlpha) + prevCanvasData[i + 2] * echoAlpha;
+            }
+            if (eTrail > 0) {
+              const pr = prevCanvasData[i] * trailWeight;
+              const pg = prevCanvasData[i + 1] * trailWeight;
+              const pb = prevCanvasData[i + 2] * trailWeight;
+              if (pr > r) r = r * 0.35 + pr * 0.65;
+              if (pg > g) g = g * 0.35 + pg * 0.65;
+              if (pb > b) b = b * 0.35 + pb * 0.65;
+            }
+            if (eInterlace > 0 && isOddRow) {
+              const jx = clamp(x + interlaceJitter, 0, w - 1);
+              const pi = rowOff + jx * 4;
+              r = r * (1 - interlaceMix) + prevCanvasData[pi] * interlaceMix;
+              g = g * (1 - interlaceMix) + prevCanvasData[pi + 1] * interlaceMix;
+              b = b * (1 - interlaceMix) + prevCanvasData[pi + 2] * interlaceMix;
+            }
+          }
+
+          data[i] = r;
+          data[i + 1] = g;
+          data[i + 2] = b;
+        }
+      }
+    }
+
+    // 8. Decoder memory poison (corrupted byte streaks)
+    if (ePoison > 0) {
+      const streaks = Math.max(2, Math.floor(ePoison * 36));
+      for (let s = 0; s < streaks; s++) {
+        const sy = Math.floor(rand() * h);
+        const sx = Math.floor(rand() * w);
+        const runLen = Math.max(8, Math.floor(rand() * w * (0.1 + ePoison * 0.35)));
+        const mode = rand();
+        const fillR = Math.floor(rand() * 256);
+        const fillG = Math.floor(rand() * 256);
+        const fillB = Math.floor(rand() * 256);
+        const endX = Math.min(w, sx + runLen);
+        const rowOff = sy * rowStride;
+        for (let x = sx; x < endX; x++) {
+          const i = rowOff + x * 4;
+          if (mode < 0.35) {
+            data[i] ^= fillR;
+            data[i + 1] ^= fillG;
+            data[i + 2] ^= fillB;
+          } else if (mode < 0.7) {
+            data[i] = fillR;
+            data[i + 1] = fillG;
+            data[i + 2] = fillB;
+          } else {
+            data[i] = (data[i] + fillR) & 255;
+            data[i + 1] = fillG;
+            data[i + 2] = data[i + 2] ^ 0xff;
+          }
+        }
+      }
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+
+    // Save frame for temporal / interlace effects
+    if (!prevCanvasData || prevCanvasData.length !== len) {
+      prevCanvasData = new Uint8ClampedArray(len);
+    }
+    prevCanvasData.set(data);
+  }
+
   function renderPreviewFrame() {
     const canvas = $("sequence-canvas");
     if (!canvas) return;
@@ -2092,7 +2495,17 @@
       ctx.scale(v2.flip_h ? -1 : 1, v2.flip_v ? -1 : 1);
       ctx.drawImage(v2Vid, -dw / 2, -dh / 2, dw, dh);
       ctx.restore();
+    }
 
+    if (state.liveFx) {
+      const activeHooks = getActiveHooksAtTime(state.playheadSec);
+      if (hasActiveVisualHooks(activeHooks)) {
+        applyLiveCanvasFx(ctx, W, H, activeHooks, state.playheadSec);
+      }
+    }
+
+    if (v2 && v2Vid && v2Vid.readyState >= 2) {
+      const { dx, dy, dw, dh } = getV2DrawRect(v2, v2Vid, W, H);
       if (state.selection.type === "v2" && state.selection.id === v2.id) {
         ctx.save();
         ctx.strokeStyle = "rgba(56, 189, 248, 0.85)";
@@ -4366,6 +4779,11 @@
     });
     $("transport-sync-btn").addEventListener("click", toggleSyncAB);
     $("transport-loop-btn").addEventListener("click", toggleLoop);
+    applyLiveFxState(state.liveFx, false);
+    $("transport-live-fx-btn")?.addEventListener("click", () => {
+      applyLiveFxState(!state.liveFx);
+      renderPreviewFrame();
+    });
 
     const dropCard = $("source-player-card");
     dropCard.addEventListener("dragover", (e) => {
@@ -5239,9 +5657,15 @@
     });
     $("codec-select")?.addEventListener("change", () => scheduleAutosave());
     $("elf-mode-select")?.addEventListener("change", () => scheduleAutosave());
-    $("seed-input")?.addEventListener("input", () => scheduleAutosave());
+    $("seed-input")?.addEventListener("input", () => {
+      scheduleAutosave();
+      renderPreviewFrame();
+    });
     $("seed-input")?.addEventListener("change", () => scheduleAutosave());
-    $("use-hooks-input")?.addEventListener("change", () => scheduleAutosave());
+    $("use-hooks-input")?.addEventListener("change", () => {
+      scheduleAutosave();
+      renderPreviewFrame();
+    });
     $("elf-libs-list")?.addEventListener("change", () => scheduleAutosave());
 
     $("zero-hooks-btn").addEventListener("click", zeroAllHooks);
