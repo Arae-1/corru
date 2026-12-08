@@ -87,7 +87,7 @@ typedef struct {
 } CorruSegment;
 
 typedef struct {
-    SwsContext *ctx;
+    struct SwsContext *ctx;
     int dst_w;
     int dst_h;
     int dst_fmt;
@@ -192,28 +192,28 @@ static DatamoshState g_dm_out = {
 static pthread_once_t g_init_once = PTHREAD_ONCE_INIT;
 
 /* Real FFmpeg function pointers resolved via dlsym(RTLD_NEXT, ...) */
-static int (*real_sws_scale)(SwsContext *c, const uint8_t *const srcSlice[],
+static int (*real_sws_scale)(struct SwsContext *c, const uint8_t *const srcSlice[],
                              const int srcStride[], int srcSliceY, int srcSliceH,
                              uint8_t *const dst[], const int dstStride[]) = NULL;
 
-static int (*real_sws_setColorspaceDetails)(SwsContext *c, const int inv_table[4],
+static int (*real_sws_setColorspaceDetails)(struct SwsContext *c, const int inv_table[4],
                                             int srcRange, const int table[4],
                                             int dstRange, int brightness,
                                             int contrast, int saturation) = NULL;
 
-static SwsContext *(*real_sws_getContext)(int srcW, int srcH, enum AVPixelFormat srcFormat,
-                                          int dstW, int dstH, enum AVPixelFormat dstFormat,
-                                          int flags, SwsFilter *srcFilter,
-                                          SwsFilter *dstFilter, const double *param) = NULL;
+static struct SwsContext *(*real_sws_getContext)(int srcW, int srcH, enum AVPixelFormat srcFormat,
+                                                 int dstW, int dstH, enum AVPixelFormat dstFormat,
+                                                 int flags, SwsFilter *srcFilter,
+                                                 SwsFilter *dstFilter, const double *param) = NULL;
 
-static SwsContext *(*real_sws_getCachedContext)(SwsContext *context, int srcW, int srcH,
-                                                enum AVPixelFormat srcFormat, int dstW, int dstH,
-                                                enum AVPixelFormat dstFormat, int flags,
-                                                SwsFilter *srcFilter, SwsFilter *dstFilter,
-                                                const double *param) = NULL;
+static struct SwsContext *(*real_sws_getCachedContext)(struct SwsContext *context, int srcW, int srcH,
+                                                       enum AVPixelFormat srcFormat, int dstW, int dstH,
+                                                       enum AVPixelFormat dstFormat, int flags,
+                                                       SwsFilter *srcFilter, SwsFilter *dstFilter,
+                                                       const double *param) = NULL;
 
-static void (*real_sws_freeContext)(SwsContext *swsContext) = NULL;
-static void (*real_sws_free_context)(SwsContext **ctx) = NULL;
+static void (*real_sws_freeContext)(struct SwsContext *swsContext) = NULL;
+static void (*real_sws_free_context)(struct SwsContext **ctx) = NULL;
 
 static int (*real_swr_convert)(struct SwrContext *s, uint8_t *const *out, int out_count,
                                const uint8_t *const *in, int in_count) = NULL;
@@ -687,7 +687,7 @@ static inline void corru_ensure_init(void) {
 /* Context Tracking                                                           */
 /* -------------------------------------------------------------------------- */
 
-static void track_sws(SwsContext *ctx, int dst_w, int dst_h, int dst_fmt) {
+static void track_sws(struct SwsContext *ctx, int dst_w, int dst_h, int dst_fmt) {
     if (!ctx) return;
     pthread_mutex_lock(&g_ctx_mutex);
     int free_idx = -1;
@@ -712,7 +712,7 @@ static void track_sws(SwsContext *ctx, int dst_w, int dst_h, int dst_fmt) {
     pthread_mutex_unlock(&g_ctx_mutex);
 }
 
-static void untrack_sws(SwsContext *ctx) {
+static void untrack_sws(struct SwsContext *ctx) {
     if (!ctx) return;
     pthread_mutex_lock(&g_ctx_mutex);
     for (int i = 0; i < CTX_TABLE_CAP; i++) {
@@ -724,7 +724,7 @@ static void untrack_sws(SwsContext *ctx) {
     pthread_mutex_unlock(&g_ctx_mutex);
 }
 
-static int lookup_sws(SwsContext *ctx, int *dst_w, int *dst_h, int *dst_fmt) {
+static int lookup_sws(struct SwsContext *ctx, int *dst_w, int *dst_h, int *dst_fmt) {
     if (!ctx) return 0;
     pthread_mutex_lock(&g_ctx_mutex);
     for (int i = 0; i < CTX_TABLE_CAP; i++) {
@@ -2372,45 +2372,45 @@ static void corru_apply_datamosh(const CorruConfig *cfg, AVPacket *pkt,
 /* Intercepted FFmpeg Functions                                               */
 /* -------------------------------------------------------------------------- */
 
-SwsContext *sws_getContext(int srcW, int srcH, enum AVPixelFormat srcFormat,
-                           int dstW, int dstH, enum AVPixelFormat dstFormat,
-                           int flags, SwsFilter *srcFilter,
-                           SwsFilter *dstFilter, const double *param) {
+struct SwsContext *sws_getContext(int srcW, int srcH, enum AVPixelFormat srcFormat,
+                                  int dstW, int dstH, enum AVPixelFormat dstFormat,
+                                  int flags, SwsFilter *srcFilter,
+                                  SwsFilter *dstFilter, const double *param) {
     corru_ensure_init();
     if (!real_sws_getContext) return NULL;
-    SwsContext *ctx = real_sws_getContext(srcW, srcH, srcFormat, dstW, dstH,
-                                          dstFormat, flags, srcFilter, dstFilter, param);
+    struct SwsContext *ctx = real_sws_getContext(srcW, srcH, srcFormat, dstW, dstH,
+                                                 dstFormat, flags, srcFilter, dstFilter, param);
     if (ctx) track_sws(ctx, dstW, dstH, (int)dstFormat);
     return ctx;
 }
 
-SwsContext *sws_getCachedContext(SwsContext *context, int srcW, int srcH,
-                                 enum AVPixelFormat srcFormat, int dstW, int dstH,
-                                 enum AVPixelFormat dstFormat, int flags,
-                                 SwsFilter *srcFilter, SwsFilter *dstFilter,
-                                 const double *param) {
+struct SwsContext *sws_getCachedContext(struct SwsContext *context, int srcW, int srcH,
+                                        enum AVPixelFormat srcFormat, int dstW, int dstH,
+                                        enum AVPixelFormat dstFormat, int flags,
+                                        SwsFilter *srcFilter, SwsFilter *dstFilter,
+                                        const double *param) {
     corru_ensure_init();
     if (!real_sws_getCachedContext) return NULL;
-    SwsContext *ctx = real_sws_getCachedContext(context, srcW, srcH, srcFormat,
-                                                dstW, dstH, dstFormat, flags,
-                                                srcFilter, dstFilter, param);
+    struct SwsContext *ctx = real_sws_getCachedContext(context, srcW, srcH, srcFormat,
+                                                       dstW, dstH, dstFormat, flags,
+                                                       srcFilter, dstFilter, param);
     if (ctx) track_sws(ctx, dstW, dstH, (int)dstFormat);
     return ctx;
 }
 
-void sws_freeContext(SwsContext *swsContext) {
+void sws_freeContext(struct SwsContext *swsContext) {
     corru_ensure_init();
     untrack_sws(swsContext);
     if (real_sws_freeContext) real_sws_freeContext(swsContext);
 }
 
-void sws_free_context(SwsContext **ctx) {
+void sws_free_context(struct SwsContext **ctx) {
     corru_ensure_init();
     if (ctx && *ctx) untrack_sws(*ctx);
     if (real_sws_free_context) real_sws_free_context(ctx);
 }
 
-int sws_setColorspaceDetails(SwsContext *c, const int inv_table[4],
+int sws_setColorspaceDetails(struct SwsContext *c, const int inv_table[4],
                              int srcRange, const int table[4], int dstRange,
                              int brightness, int contrast, int saturation) {
     corru_ensure_init();
@@ -2443,7 +2443,7 @@ int sws_setColorspaceDetails(SwsContext *c, const int inv_table[4],
                                          dstRange, brightness, contrast, saturation);
 }
 
-int sws_scale(SwsContext *c, const uint8_t *const srcSlice[],
+int sws_scale(struct SwsContext *c, const uint8_t *const srcSlice[],
               const int srcStride[], int srcSliceY, int srcSliceH,
               uint8_t *const dst[], const int dstStride[]) {
     corru_ensure_init();
