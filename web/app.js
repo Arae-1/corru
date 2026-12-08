@@ -852,9 +852,13 @@
 
   function setCheckedLibs(selected) {
     const all = !selected || selected.length === 0;
-    const set = new Set(selected || []);
+    const list = selected || [];
+    const exact = new Set(list);
+    const prefixes = new Set(list.map((s) => String(s).split(".so")[0]));
     document.querySelectorAll('#elf-libs-list input[type="checkbox"]').forEach((cb) => {
-      cb.checked = all || set.has(cb.value);
+      const val = cb.value;
+      const prefix = val.split(".so")[0];
+      cb.checked = all || exact.has(val) || prefixes.has(prefix);
     });
   }
 
@@ -862,24 +866,37 @@
     if (!name || !state.presets[name]) return;
     pushHistory();
     const p = state.presets[name];
+    if ($("preset-select")) $("preset-select").value = name;
     if (p.codec) $("codec-select").value = p.codec;
     if (p.seed !== undefined) $("seed-input").value = String(p.seed);
-    if (p.elf_mode) $("elf-mode-select").value = p.elf_mode;
+    if (p.elf_mode !== undefined) {
+      const mode = Array.isArray(p.elf_mode)
+        ? (p.elf_mode.length > 1 ? "all" : (p.elf_mode[0] || "none"))
+        : p.elf_mode;
+      $("elf-mode-select").value = mode;
+    }
     if (p.elf_intensity !== undefined) {
       $("elf-intensity-input").value = String(p.elf_intensity);
       $("elf-intensity-val").textContent = Number(p.elf_intensity).toFixed(2);
       updateRangePct($("elf-intensity-input"));
     }
     setCheckedLibs(p.elf_libs || []);
-    const merged = createDefaultHooks(p.hooks && p.hooks.intensity !== undefined ? p.hooks.intensity : 1.0);
+    const rawIntensity = p.hooks
+      ? (p.hooks.intensity !== undefined ? p.hooks.intensity : p.hooks.CORRU_INTENSITY)
+      : undefined;
+    const merged = createDefaultHooks(rawIntensity !== undefined ? Number(rawIntensity) : 1.0);
     if (p.hooks) {
       for (const [k, v] of Object.entries(p.hooks)) {
-        if (k in merged) merged[k] = Number(v);
+        const normKey = k.replace(/^CORRU_/, "").toLowerCase();
+        if (normKey in merged) merged[normKey] = Number(v);
       }
     }
-    $("use-hooks-input").checked = true;
+    $("use-hooks-input").checked = p.use_hooks !== false;
     loadHooksIntoUI(merged);
+    const seg = getSelectedFxSegment();
+    if (seg) seg.label = name;
     markSelectedSegmentCustom();
+    if (seg) renderFxInspector();
   }
 
   // --- Media Bin ---
