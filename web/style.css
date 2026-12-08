@@ -934,6 +934,11 @@ input[type="checkbox"] {
   border-bottom: 0;
 }
 
+.nle-label-v2 { color: #a78bfa; }
+.nle-label-v1 { color: #38bdf8; }
+.nle-label-a1 { color: #34d399; }
+.nle-label-fx { color: #f59e0b; }
+
 .nle-tracks-scroll {
   position: relative;
   min-width: 0;
