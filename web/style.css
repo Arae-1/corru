@@ -830,6 +830,109 @@ video {
   color: var(--text);
 }
 
+.media-bin {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  min-height: 36px;
+}
+
+.media-bin.drag-over {
+  outline: 2px dashed var(--amber);
+  outline-offset: -2px;
+  background: var(--amber-dim);
+}
+
+.media-bin-label {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+.media-bin-list {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.media-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px 3px 8px;
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text);
+  cursor: grab;
+  user-select: none;
+  max-width: 240px;
+}
+
+.media-item:hover {
+  border-color: var(--cyan);
+  background: var(--panel-hover);
+}
+
+.media-item.selected {
+  border-color: var(--cyan);
+  background: var(--cyan-dim);
+}
+
+.media-item:active {
+  cursor: grabbing;
+}
+
+.media-item-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.media-item-dur {
+  color: var(--muted);
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.media-item-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--cyan);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.media-item-add:hover {
+  border-color: var(--cyan);
+  background: var(--cyan-dim);
+  color: #ffffff;
+}
+
 .nle-readout {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
@@ -1004,6 +1107,7 @@ video {
 .nle-seam-btn:hover {
   border-color: var(--text);
   color: var(--text);
+  transform: translate(-50%, -50%) scale(1.1);
 }
 
 .nle-seam-btn.mosh {

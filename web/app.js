@@ -59,6 +59,7 @@
   const state = {
     presets: {},
     inputs: [],
+    selectedMediaPath: null,
     elfModes: [],
     libs: [],
     busy: false,
@@ -425,34 +426,78 @@
     };
   }
 
-  function renderInputs(selectedPath) {
-    const sel = $("input-select");
-    const prev = selectedPath || sel.value;
-    sel.innerHTML = "";
+  function renderMediaBin(selectedPath) {
+    const list = $("media-bin-list");
+    if (!list) return;
 
+    const candidate = selectedPath || state.selectedMediaPath;
+    const valid = candidate && state.inputs.some((item) => item.path === candidate);
+    state.selectedMediaPath = valid ? candidate : (state.inputs[0] ? state.inputs[0].path : null);
+
+    list.innerHTML = "";
     for (const item of state.inputs) {
-      const opt = document.createElement("option");
-      opt.value = item.path;
-      opt.textContent = `${item.name} (${formatBytes(item.size)})`;
-      opt.dataset.url = item.url;
-      opt.dataset.size = String(item.size);
-      opt.dataset.duration = item.duration != null ? String(item.duration) : "";
-      sel.appendChild(opt);
-    }
-    if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
-      sel.value = prev;
+      const chip = document.createElement("div");
+      chip.className = "media-item";
+      if (item.path === state.selectedMediaPath) {
+        chip.classList.add("selected");
+      }
+      chip.draggable = true;
+      chip.dataset.path = item.path;
+      chip.title = `${item.name} (${formatBytes(item.size)}) — drag to Clips or click +`;
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "media-item-name";
+      nameEl.textContent = item.name;
+
+      const durEl = document.createElement("span");
+      durEl.className = "media-item-dur";
+      durEl.textContent = item.duration != null
+        ? `${Number(item.duration).toFixed(1)}s`
+        : formatBytes(item.size);
+
+      const addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "media-item-add";
+      addBtn.textContent = "+";
+      addBtn.title = `Append ${item.name} to Clips`;
+      addBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        state.selectedMediaPath = item.path;
+        renderMediaBin(item.path);
+        addClipToSequence(item.path);
+      });
+
+      chip.addEventListener("click", () => {
+        state.selectedMediaPath = item.path;
+        for (const el of list.querySelectorAll(".media-item")) {
+          el.classList.toggle("selected", el.dataset.path === item.path);
+        }
+      });
+
+      chip.addEventListener("dblclick", () => {
+        state.selectedMediaPath = item.path;
+        addClipToSequence(item.path);
+      });
+
+      chip.addEventListener("dragstart", (e) => {
+        if (!e.dataTransfer) return;
+        e.dataTransfer.setData("application/x-corru-media", item.path);
+        e.dataTransfer.setData("text/plain", item.path);
+        e.dataTransfer.effectAllowed = "copy";
+      });
+
+      chip.append(nameEl, durEl, addBtn);
+      list.appendChild(chip);
     }
 
-    if (state.clips.length === 0 && sel.value) {
-      state.clips.push(createClipFromInput(sel.value));
+    if (state.clips.length === 0 && state.selectedMediaPath) {
+      state.clips.push(createClipFromInput(state.selectedMediaPath));
     }
     renderSequence();
     syncSourcePreviewToPlayhead(false);
   }
 
-  function onInputSelectChanged() {
-    const sel = $("input-select");
-    const path = sel.value;
+  function replaceSingleUntrimmedClip(path) {
     if (!path) return;
     if (state.clips.length === 0) {
       state.clips.push(createClipFromInput(path));
@@ -515,7 +560,7 @@
       loadHooksIntoUI(state.globalHooks, false);
     }
 
-    renderInputs(selectedInput);
+    renderMediaBin(selectedInput);
   }
 
   function clamp(v, lo, hi) {
@@ -982,8 +1027,9 @@
     let end;
     if (containing) {
       const [gs, ge] = containing;
-      start = round2(clamp(t, gs, ge - MIN_SEG_LEN));
-      end = round2(Math.min(ge, start + defaultLen));
+      const segLen = Math.min(ge - gs, defaultLen);
+      start = round2(clamp(t, gs, ge - segLen));
+      end = round2(Math.min(ge, start + segLen));
       if (end < start + MIN_SEG_LEN) end = round2(ge);
     } else {
       const largest = gaps.reduce((best, g) => ((g[1] - g[0]) > (best[1] - best[0]) ? g : best), gaps[0]);
@@ -1026,25 +1072,46 @@
       return;
     }
 
-    const insideAny = state.segments.some((s) => t > s.start && t < s.end);
-    if (insideAny) return;
+    const insideSeg = state.segments.find((s) => t > s.start && t < s.end);
+    if (insideSeg) {
+      if (insideSeg.end - insideSeg.start < 2 * MIN_SEG_LEN) return;
+      const splitT = round2(clamp(t, insideSeg.start + MIN_SEG_LEN, insideSeg.end - MIN_SEG_LEN));
+      const right = {
+        id: state.nextSegmentId++,
+        start: splitT,
+        end: insideSeg.end,
+        mode: insideSeg.mode,
+        label: insideSeg.label,
+        hooks: cloneHooks(insideSeg.hooks),
+      };
+      insideSeg.end = splitT;
+      state.segments.push(right);
+      sortSegments();
+      selectSegment(right.id);
+      return;
+    }
 
     sortSegments();
     const prevSeg = [...state.segments].reverse().find((s) => s.end <= t + 1e-6);
     const nextSeg = state.segments.find((s) => s.start >= t - 1e-6);
     const gapStart = prevSeg ? prevSeg.end : 0;
     const gapEnd = nextSeg ? nextSeg.start : dur;
+    if (gapEnd - gapStart < MIN_SEG_LEN) return;
+
+    const defaultLen = Math.max(0.5, dur * 0.25);
+    const segLen = Math.min(gapEnd - gapStart, defaultLen);
 
     let segStart;
     let segEnd;
-    if (t - gapStart >= MIN_SEG_LEN) {
+    if (t - gapStart < MIN_SEG_LEN) {
+      segStart = round2(gapStart);
+      segEnd = round2(Math.min(gapEnd, gapStart + segLen));
+    } else if (gapEnd - t < MIN_SEG_LEN) {
+      segEnd = round2(gapEnd);
+      segStart = round2(Math.max(gapStart, gapEnd - segLen));
+    } else {
       segStart = round2(gapStart);
       segEnd = round2(t);
-    } else if (gapEnd - t >= MIN_SEG_LEN) {
-      segStart = round2(t);
-      segEnd = round2(gapEnd);
-    } else {
-      return;
     }
 
     const seg = {
@@ -1250,7 +1317,7 @@
     });
 
     $("nle-add-clip-btn").addEventListener("click", () => {
-      addClipToSequence($("input-select").value);
+      addClipToSequence(state.selectedMediaPath || (state.inputs[0] && state.inputs[0].path));
     });
     $("nle-global-btn").addEventListener("click", () => selectSegment(null));
     $("hooks-done-btn").addEventListener("click", () => selectSegment(null));
@@ -1400,7 +1467,7 @@
       if (mode === "append") {
         addClipToSequence(data.path, probedDur);
       } else {
-        onInputSelectChanged();
+        replaceSingleUntrimmedClip(data.path);
       }
       $("log-output").textContent = `Uploaded ${data.filename} (${formatBytes(data.size)})`;
       setStatus("ok", "ok");
@@ -1575,7 +1642,7 @@
     loadHooksIntoUI(state.globalHooks, false);
   }
 
-  function setupDropZone(dropZone, onFile) {
+  function setupDropZone(dropZone, onFile, onMediaPath = null) {
     if (!dropZone) return;
 
     let dragDepth = 0;
@@ -1608,6 +1675,13 @@
       dragDepth = 0;
       dropZone.classList.remove("drag-over");
       if (state.busy) return;
+      if (onMediaPath && e.dataTransfer) {
+        const mediaPath = e.dataTransfer.getData("application/x-corru-media");
+        if (mediaPath) {
+          onMediaPath(mediaPath);
+          return;
+        }
+      }
       const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
       if (file) onFile(file);
     });
@@ -1617,7 +1691,12 @@
     window.addEventListener("dragover", (e) => e.preventDefault());
     window.addEventListener("drop", (e) => e.preventDefault());
     setupDropZone($("source-player-card"), (file) => handleUpload(file, "replace"));
-    setupDropZone($("nle-clips-track"), (file) => handleUpload(file, "append"));
+    setupDropZone($("media-bin"), (file) => handleUpload(file, "append"));
+    setupDropZone(
+      $("nle-clips-track"),
+      (file) => handleUpload(file, "append"),
+      (mediaPath) => addClipToSequence(mediaPath)
+    );
   }
 
   function syncOutputVideo(forceSeek = false) {
@@ -1777,7 +1856,6 @@
       tab.addEventListener("click", () => switchTab(tab.dataset.tab));
     }
 
-    $("input-select").addEventListener("change", onInputSelectChanged);
     $("preset-select").addEventListener("change", (e) => {
       if (e.target.value) applyPreset(e.target.value);
     });

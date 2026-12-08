@@ -10,10 +10,6 @@
   <header class="topbar">
     <div class="brand">corru</div>
     <div class="topbar-controls">
-      <label class="inline-field">
-        <span>Input</span>
-        <select id="input-select"></select>
-      </label>
       <input type="file" id="upload-input" accept="video/*,.mp4,.mkv,.webm,.mov,.avi" hidden />
       <button type="button" id="upload-btn" class="btn">Upload</button>
       <button type="button" id="reset-btn" class="btn btn-warn">Reset Libs</button>
@@ -84,6 +80,11 @@
           </div>
 
           <span id="nle-playhead-readout" class="nle-readout">00:00.00 / 00:03.00</span>
+        </div>
+
+        <div class="media-bin" id="media-bin">
+          <span class="media-bin-label">Media</span>
+          <div class="media-bin-list" id="media-bin-list"></div>
         </div>
 
         <div class="nle-timeline" id="nle-timeline">
