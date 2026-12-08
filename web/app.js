@@ -651,8 +651,10 @@
 
   function replaceSingleUntrimmedClip(path) {
     if (!path) return;
+    let changed = false;
     if (state.clips.length === 0) {
       state.clips.push(createClipFromInput(path));
+      changed = true;
     } else if (state.clips.length === 1) {
       const only = state.clips[0];
       const untrimmed = only.in_sec <= 0.01 && Math.abs(only.out_sec - only.fullDuration) <= 0.02;
@@ -660,8 +662,14 @@
         const nextClip = createClipFromInput(path);
         nextClip.id = only.id;
         state.clips[0] = nextClip;
-        state.playheadSec = 0;
+        changed = true;
       }
+    }
+    if (changed) {
+      state.segments = [];
+      state.selectedSegmentId = null;
+      state.playheadSec = 0;
+      loadHooksIntoUI(state.globalHooks, false);
     }
     renderSequence();
     syncSourcePreviewToPlayhead(false);
@@ -1063,7 +1071,32 @@
     updatePlayheadUI();
   }
 
+  function clampSegmentsToDuration() {
+    const dur = totalDuration();
+    const next = [];
+    let droppedSelected = false;
+    for (const seg of state.segments) {
+      const start = round2(clamp(seg.start, 0, dur));
+      const end = round2(clamp(seg.end, 0, dur));
+      if (end - start < MIN_SEG_LEN) {
+        if (state.selectedSegmentId === seg.id) {
+          droppedSelected = true;
+        }
+        continue;
+      }
+      seg.start = start;
+      seg.end = end;
+      next.push(seg);
+    }
+    state.segments = next;
+    if (droppedSelected) {
+      state.selectedSegmentId = null;
+      loadHooksIntoUI(state.globalHooks, false);
+    }
+  }
+
   function renderSequence() {
+    clampSegmentsToDuration();
     const dur = totalDuration();
     state.playheadSec = clamp(state.playheadSec, 0, dur);
     renderRuler();
@@ -1920,7 +1953,8 @@
     const out = $("output-video");
     if (!out || !out.src || out.readyState < 1) return;
     const targetT = clamp(state.playheadSec, 0, Number.isFinite(out.duration) && out.duration > 0 ? out.duration : state.playheadSec);
-    if (forceSeek || Math.abs(out.currentTime - targetT) > 0.08) {
+    const tolerance = !forceSeek && !out.paused ? 0.35 : 0.08;
+    if (forceSeek || Math.abs(out.currentTime - targetT) > tolerance) {
       out.currentTime = targetT;
     }
   }
