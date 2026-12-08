@@ -164,6 +164,29 @@ Available options for `ui`:
 Open `http://127.0.0.1:8765` in a browser to use the interface.
 Click `Randomize` to set random hook sliders, ELF modes, ELF intensity, and seed values.
 
+#### Media Bin and Audio Uploads
+
+Click `+ Upload` to upload video or audio files into `samples/uploads/`.
+Supported formats include `.mp4`, `.mkv`, `.webm`, `.mov`, `.avi`, `.mp3`, `.wav`, `.ogg`, `.flac`, `.m4a`, `.aac`, and `.opus`.
+Audio files show a `♪` badge in the Media Bin.
+
+#### 4-Track NLE Timeline and Zoom
+
+- `V2`: Place overlay clips with blend mode, opacity, scale, and X/Y position controls.
+- `V1`: Place sequential video clips and toggle clean cuts (`✂`) or datamosh seams (`⚡`).
+- `A1`: Place audio clips at any timeline start position with speed, reverse, and volume controls.
+- `FX`: Place non-overlapping runtime hook segments across the sequence.
+- Use `-`, `+`, `Fit`, or `Ctrl+Wheel` / `Alt+Wheel` to zoom the timeline between `1.0×` and `10.0×`.
+
+#### Server-Side Projects
+
+Open the `Projects` tab or use the `File` menu to manage NLE projects:
+- Enter a name and click `Save Current Project` to save the project JSON file to `projects/`.
+- Click `Load` on a saved project to restore all tracks, hooks, ELF settings, codec, and seed.
+- Click `Import .json` to load a project JSON file from disk.
+- Click `Export` to download a project JSON file.
+- Click `Delete` to remove a saved project from `projects/`.
+
 ## Presets
 
 `presets/presets.json` defines 17 presets:

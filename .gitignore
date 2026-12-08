@@ -21,3 +21,6 @@ __pycache__/
 
 # Distribution exports
 dist/
+
+# Saved web UI projects
+projects/

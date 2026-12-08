@@ -16,8 +16,10 @@ import os
 from pathlib import Path
 import re
 import select
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from typing import Any, Callable
@@ -31,6 +33,10 @@ CORRU_CLI = REPO_ROOT / "corru"
 SAMPLES_DIR = REPO_ROOT / "samples"
 UPLOADS_DIR = SAMPLES_DIR / "uploads"
 UI_OUTPUTS_DIR = SAMPLES_DIR / "ui_outputs"
+PROJECTS_DIR = REPO_ROOT / "projects"
+WORK_DIR = REPO_ROOT / "work"
+BASELINE_DIR = WORK_DIR / "baseline"
+JOBS_WORK_DIR = WORK_DIR / "jobs"
 SYSTEM_FFMPEG = Path("/usr/bin/ffmpeg")
 SYSTEM_FFPROBE = Path("/usr/bin/ffprobe")
 
@@ -104,8 +110,10 @@ HOOK_FIELDS = [
     "datamosh",
 ]
 
-MEDIA_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi"}
-CORRU_LOCK = threading.Lock()
+VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi"}
+AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".opus"}
+MEDIA_EXTS = VIDEO_EXTS | AUDIO_EXTS
+INIT_LOCK = threading.Lock()
 JOBS_LOCK = threading.Lock()
 JOBS: dict[str, dict[str, Any]] = {}
 MAX_JOBS = 50
@@ -427,18 +435,19 @@ def _get_media_duration(path: Path) -> float | None:
     return dur
 
 
-def _extract_media_info(path: Path) -> tuple[int, int, float, bool]:
+def _extract_media_info(path: Path) -> tuple[int, int, float, bool, bool]:
     probe = _probe_media(path)
     streams = probe.get("streams", [])
-    v_stream = next((s for s in streams if s.get("codec_type") == "video"), {})
-    w = int(v_stream.get("width") or 640)
-    h = int(v_stream.get("height") or 360)
+    v_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
+    has_video = v_stream is not None
+    w = int((v_stream or {}).get("width") or 640)
+    h = int((v_stream or {}).get("height") or 360)
     w = max(2, w & ~1)
     h = max(2, h & ~1)
     raw_dur = probe.get("format", {}).get("duration")
     dur = float(raw_dur) if raw_dur is not None else 0.0
     has_audio = any(s.get("codec_type") == "audio" for s in streams)
-    return w, h, dur, has_audio
+    return w, h, dur, has_video, has_audio
 
 
 def _concat_mosh_inputs(
@@ -447,8 +456,8 @@ def _concat_mosh_inputs(
     out_path: Path,
     on_progress: Callable[[float], None] | None = None,
 ) -> tuple[float, str | None]:
-    w_a, h_a, dur_a, has_aud_a = _extract_media_info(clip_a)
-    _w_b, _h_b, dur_b, has_aud_b = _extract_media_info(clip_b)
+    w_a, h_a, dur_a, _has_vid_a, has_aud_a = _extract_media_info(clip_a)
+    _w_b, _h_b, dur_b, _has_vid_b, has_aud_b = _extract_media_info(clip_b)
     if dur_a <= 0.0 or dur_b <= 0.0:
         raise ValueError("Clip A and Clip B must both have valid non-zero durations")
 
@@ -656,6 +665,7 @@ def _is_nle_fast_path(
     t_start = c.get("timeline_start")
     return (
         (t_start is None or t_start <= 0.02)
+        and c.get("has_video", True)
         and c["in_sec"] <= 0.01
         and c["out_sec"] >= c["dur"] - 0.01
         and abs(c["speed"] - 1.0) <= 1e-4
@@ -680,7 +690,7 @@ def _parse_base_clip(label: str, item: Any) -> dict[str, Any]:
     if clip_path is None or not clip_path.is_file():
         raise ValueError(f"{label} not found: {clip_rel}")
     try:
-        w, h, dur, has_audio = _extract_media_info(clip_path)
+        w, h, dur, has_video, has_audio = _extract_media_info(clip_path)
     except (subprocess.SubprocessError, ValueError, OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"Failed to probe {label}: {exc}") from exc
     if dur <= 0.0:
@@ -703,6 +713,7 @@ def _parse_base_clip(label: str, item: Any) -> dict[str, Any]:
         "width": w,
         "height": h,
         "dur": dur,
+        "has_video": has_video,
         "has_audio": has_audio,
         "in_sec": in_sec,
         "out_sec": out_sec,
@@ -873,11 +884,18 @@ def _assemble_nle_timeline(
         repeat = c["repeat"]
         pingpong = c["pingpong"]
 
-        v_chain = (
-            f"[{inp_idx}:v]trim=start={in_s:.6f}:end={out_s:.6f},setpts=PTS-STARTPTS,"
-            f"scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease,"
-            f"pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p"
-        )
+        if c.get("has_video", True):
+            v_chain = (
+                f"[{inp_idx}:v]trim=start={in_s:.6f}:end={out_s:.6f},setpts=PTS-STARTPTS,"
+                f"scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease,"
+                f"pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p"
+            )
+        else:
+            seg_dur = out_s - in_s
+            v_chain = (
+                f"color=c=black:s={canvas_w}x{canvas_h}:r=30:d={seg_dur:.6f},"
+                f"format=yuv420p,setsar=1"
+            )
         if c["reverse"]:
             v_chain += ",reverse,setpts=PTS-STARTPTS"
         if abs(speed - 1.0) > 1e-4:
@@ -988,7 +1006,11 @@ def _assemble_nle_timeline(
         x_pos = c["x"]
         y_pos = c["y"]
 
-        v2_chain = f"[{inp_idx}:v]trim=start={in_s:.6f}:end={out_s:.6f},setpts=PTS-STARTPTS"
+        if c.get("has_video", True):
+            v2_chain = f"[{inp_idx}:v]trim=start={in_s:.6f}:end={out_s:.6f},setpts=PTS-STARTPTS"
+        else:
+            seg_dur = out_s - in_s
+            v2_chain = f"color=c=black:s={canvas_w}x{canvas_h}:r=30:d={seg_dur:.6f},format=yuv420p,setsar=1"
         if c["reverse"]:
             v2_chain += ",reverse,setpts=PTS-STARTPTS"
         if abs(speed - 1.0) > 1e-4:
@@ -1125,6 +1147,7 @@ def _list_inputs() -> list[dict[str, Any]]:
             continue
         seen.add(path)
         rel = path.relative_to(REPO_ROOT).as_posix()
+        ext = path.suffix.lower()
         items.append(
             {
                 "name": path.name if path.parent == SAMPLES_DIR else f"uploads/{path.name}",
@@ -1132,9 +1155,50 @@ def _list_inputs() -> list[dict[str, Any]]:
                 "url": f"/{rel}",
                 "size": path.stat().st_size,
                 "duration": _get_media_duration(path),
+                "media_type": "audio" if ext in AUDIO_EXTS else "video",
             }
         )
     return items
+
+
+def _ensure_baseline_initialized() -> None:
+    """Ensure work/baseline/ and build/libcorru.so exist under INIT_LOCK."""
+    libcorru = REPO_ROOT / "build" / "libcorru.so"
+    if (BASELINE_DIR / "ffmpeg").exists() and libcorru.exists():
+        return
+    with INIT_LOCK:
+        if not (BASELINE_DIR / "ffmpeg").exists():
+            subprocess.run(
+                [sys.executable, str(REPO_ROOT / "tools" / "elf_lab.py"), "copy-libs"],
+                cwd=REPO_ROOT,
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        if not libcorru.exists():
+            subprocess.run(
+                ["make"],
+                cwd=REPO_ROOT,
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+
+def _populate_job_dir(job_dir: Path) -> None:
+    """Populate an isolated job directory from work/baseline/ via hardlinks or copy."""
+    _ensure_baseline_initialized()
+    job_dir.mkdir(parents=True, exist_ok=True)
+    for src in BASELINE_DIR.iterdir():
+        if not src.is_file():
+            continue
+        dst = job_dir / src.name
+        if dst.exists() or dst.is_symlink():
+            dst.unlink()
+        try:
+            os.link(src, dst)
+        except OSError:
+            shutil.copy2(src, dst)
 
 
 def _run_transcode_job(job_id: str, params: dict[str, Any]) -> None:
@@ -1160,6 +1224,7 @@ def _run_transcode_job(job_id: str, params: dict[str, Any]) -> None:
     out_path = UI_OUTPUTS_DIR / out_name
 
     concat_path: Path | None = None
+    job_work_dir = JOBS_WORK_DIR / job_id
     transcode_input: Path
     mosh_cut: float | None = None
     mosh_cuts_str: str | None = None
@@ -1239,7 +1304,17 @@ def _run_transcode_job(job_id: str, params: dict[str, Any]) -> None:
                 transcode_input = concat_path
                 mosh_cut = dur_a
 
-        cmd = [sys.executable, str(CORRU_CLI), "run", "--seed", str(seed), "--verbose"]
+        _populate_job_dir(job_work_dir)
+        cmd = [
+            sys.executable,
+            str(CORRU_CLI),
+            "run",
+            "--seed",
+            str(seed),
+            "--work-dir",
+            str(job_work_dir),
+            "--verbose",
+        ]
 
         if isinstance(elf_mode, list):
             mode_str = ",".join(str(m) for m in elf_mode if str(m) != "none")
@@ -1297,20 +1372,19 @@ def _run_transcode_job(job_id: str, params: dict[str, Any]) -> None:
             span = 0.92 - transcode_start_prog
             _update_job(job_id, progress=round(transcode_start_prog + span * frac, 4))
 
-        with CORRU_LOCK:
-            try:
-                returncode, combined_output = _run_ffmpeg_streaming(
-                    cmd,
-                    cwd=REPO_ROOT,
-                    timeout=60.0,
-                    expected_duration=expected_duration,
-                    on_progress=_on_transcode_progress,
-                )
-            except subprocess.TimeoutExpired as exc:
-                raw_out = exc.output
-                stderr = raw_out.decode("utf-8", errors="replace") if isinstance(raw_out, bytes) else (raw_out or "")
-                _fail("Transcode timed out after 60s", stderr)
-                return
+        try:
+            returncode, combined_output = _run_ffmpeg_streaming(
+                cmd,
+                cwd=REPO_ROOT,
+                timeout=60.0,
+                expected_duration=expected_duration,
+                on_progress=_on_transcode_progress,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raw_out = exc.output
+            stderr = raw_out.decode("utf-8", errors="replace") if isinstance(raw_out, bytes) else (raw_out or "")
+            _fail("Transcode timed out after 60s", stderr)
+            return
 
         if returncode != 0 or not out_path.is_file():
             _fail(f"FFmpeg exited with code {returncode}", combined_output)
@@ -1356,6 +1430,97 @@ def _run_transcode_job(job_id: str, params: dict[str, Any]) -> None:
     finally:
         if concat_path is not None:
             concat_path.unlink(missing_ok=True)
+        shutil.rmtree(job_work_dir, ignore_errors=True)
+
+
+def _resolve_project_path(raw_name: str) -> tuple[str, Path] | tuple[None, None]:
+    cleaned = str(raw_name or "").strip()
+    if not cleaned:
+        return None, None
+    stem = cleaned[:-5] if cleaned.lower().endswith(".json") else cleaned
+    safe_stem = _safe_filename(stem, default="project")
+    filename = f"{safe_stem}.json"
+    target = _resolve_under(PROJECTS_DIR, filename)
+    if target is None:
+        return None, None
+    return filename, target
+
+
+def _compute_project_duration(proj: dict[str, Any]) -> float:
+    raw_dur = proj.get("duration")
+    if isinstance(raw_dur, (int, float)) and raw_dur >= 0:
+        return float(raw_dur)
+    max_end = 0.0
+    for key in ("v1", "v2", "a1"):
+        clips = proj.get(key)
+        if not isinstance(clips, list):
+            continue
+        cursor = 0.0
+        for item in clips:
+            if not isinstance(item, dict):
+                continue
+            t_start = item.get("timeline_start")
+            dur = item.get("effective_dur") or item.get("duration")
+            if dur is None and item.get("out_sec") is not None:
+                in_s = float(item.get("in_sec") or 0.0)
+                dur = max(0.0, float(item["out_sec"]) - in_s)
+            clip_dur = float(dur) if dur is not None else 0.0
+            start = float(t_start) if t_start is not None else cursor
+            end = start + clip_dur
+            if end > max_end:
+                max_end = end
+            cursor = end
+    return round(max_end, 3)
+
+
+def _list_projects() -> list[dict[str, Any]]:
+    if not PROJECTS_DIR.exists():
+        return []
+    entries: list[dict[str, Any]] = []
+    for path in PROJECTS_DIR.glob("*.json"):
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        proj = data.get("project") if isinstance(data.get("project"), dict) else data
+        v1 = proj.get("v1")
+        v2 = proj.get("v2")
+        a1 = proj.get("a1")
+        fx = proj.get("fx") or proj.get("fx_clips") or proj.get("effects")
+        updated_at = data.get("updated_at")
+        if not isinstance(updated_at, (int, float)):
+            updated_at = path.stat().st_mtime
+        entries.append(
+            {
+                "name": str(data.get("name") or path.stem),
+                "filename": path.name,
+                "updated_at": float(updated_at),
+                "v1_count": len(v1) if isinstance(v1, list) else 0,
+                "v2_count": len(v2) if isinstance(v2, list) else 0,
+                "a1_count": len(a1) if isinstance(a1, list) else 0,
+                "fx_count": len(fx) if isinstance(fx, list) else 0,
+                "duration": _compute_project_duration(proj),
+            }
+        )
+    entries.sort(key=lambda item: item["updated_at"], reverse=True)
+    return entries
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        os.close(fd)
+        tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 class CorruHandler(BaseHTTPRequestHandler):
@@ -1479,6 +1644,34 @@ class CorruHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if req_path == "/api/projects":
+            self._send_json(HTTPStatus.OK, {"ok": True, "projects": _list_projects()})
+            return
+
+        if req_path.startswith("/api/projects/"):
+            raw_name = req_path.removeprefix("/api/projects/").strip("/")
+            filename, target = _resolve_project_path(raw_name)
+            if target is None or not target.is_file():
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Project not found: {raw_name}"})
+                return
+            try:
+                data = json.loads(target.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": f"Failed to read project: {exc}"})
+                return
+            proj = data.get("project") if isinstance(data, dict) and isinstance(data.get("project"), dict) else data
+            name = str(data.get("name") or target.stem) if isinstance(data, dict) else target.stem
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "name": name,
+                    "filename": filename,
+                    "project": proj,
+                },
+            )
+            return
+
         if req_path.startswith("/api/jobs/"):
             job_id = req_path.removeprefix("/api/jobs/").strip("/")
             with JOBS_LOCK:
@@ -1529,6 +1722,10 @@ class CorruHandler(BaseHTTPRequestHandler):
             self._handle_transcode()
         elif req_path == "/api/media/delete":
             self._handle_media_delete()
+        elif req_path == "/api/projects":
+            self._handle_project_save()
+        elif req_path == "/api/projects/delete":
+            self._handle_project_delete()
         elif req_path == "/api/reset":
             self._handle_reset()
         else:
@@ -1597,6 +1794,7 @@ class CorruHandler(BaseHTTPRequestHandler):
             return
 
         rel = dest.relative_to(REPO_ROOT).as_posix()
+        ext = dest.suffix.lower()
         self._send_json(
             HTTPStatus.OK,
             {
@@ -1605,6 +1803,7 @@ class CorruHandler(BaseHTTPRequestHandler):
                 "path": rel,
                 "url": f"/{rel}",
                 "size": dest.stat().st_size,
+                "media_type": "audio" if ext in AUDIO_EXTS else "video",
                 "probe": probe,
             },
         )
@@ -1671,7 +1870,7 @@ class CorruHandler(BaseHTTPRequestHandler):
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Clip {idx} not found: {clip_rel}"})
                     return
                 try:
-                    w, h, dur, has_audio = _extract_media_info(clip_path)
+                    w, h, dur, _has_video, has_audio = _extract_media_info(clip_path)
                 except (subprocess.SubprocessError, ValueError, OSError, json.JSONDecodeError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Failed to probe clip {idx}: {exc}"})
                     return
@@ -1776,8 +1975,53 @@ class CorruHandler(BaseHTTPRequestHandler):
 
         self._send_json(HTTPStatus.OK, {"ok": True, "job_id": job_id})
 
+    def _handle_project_save(self) -> None:
+        try:
+            body = self._read_json_body()
+        except (ValueError, json.JSONDecodeError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid JSON: {exc}"})
+            return
+
+        raw_name = str(body.get("name") or "").strip()
+        project = body.get("project")
+        if not raw_name:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Missing project name"})
+            return
+        if not isinstance(project, dict):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'project' must be an object"})
+            return
+
+        filename, target = _resolve_project_path(raw_name)
+        if filename is None or target is None:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid project name"})
+            return
+
+        payload = {
+            "name": raw_name,
+            "updated_at": time.time(),
+            "project": project,
+        }
+        _atomic_write_json(target, payload)
+        self._send_json(HTTPStatus.OK, {"ok": True, "name": raw_name, "filename": filename})
+
+    def _handle_project_delete(self) -> None:
+        try:
+            body = self._read_json_body()
+        except (ValueError, json.JSONDecodeError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid JSON: {exc}"})
+            return
+
+        raw_name = str(body.get("name") or "").strip()
+        filename, target = _resolve_project_path(raw_name)
+        if filename is None or target is None:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid project name"})
+            return
+
+        target.unlink(missing_ok=True)
+        self._send_json(HTTPStatus.OK, {"ok": True, "filename": filename})
+
     def _handle_reset(self) -> None:
-        with CORRU_LOCK:
+        with INIT_LOCK:
             proc = subprocess.run(
                 [sys.executable, str(CORRU_CLI), "reset"],
                 cwd=REPO_ROOT,

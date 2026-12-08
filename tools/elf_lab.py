@@ -173,6 +173,32 @@ def _resolve_ldd_paths(ffmpeg_path: Path) -> dict[str, Path]:
     return resolved
 
 
+def _link_or_copy(src: Path, dst: Path) -> None:
+    """Hardlink src to dst, falling back to atomic copy if hardlinking fails."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists() or dst.is_symlink():
+        dst.unlink()
+    try:
+        os.link(src, dst)
+    except OSError:
+        _atomic_copy(src, dst)
+
+
+def _populate_dir_from_baseline(target_dir: Path, only_missing: bool = False) -> int:
+    """Populate target_dir from work/baseline/ using hardlinks with copy fallback."""
+    target_dir.mkdir(parents=True, exist_ok=True)
+    count = 0
+    for src in sorted(BASELINE_DIR.iterdir()):
+        if not src.is_file():
+            continue
+        dst = target_dir / src.name
+        if only_missing and dst.exists():
+            continue
+        _link_or_copy(src, dst)
+        count += 1
+    return count
+
+
 def _atomic_copy(src: Path, dst: Path) -> None:
     """Copy src to dst via a temporary file + os.replace to avoid ETXTBSY."""
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -1069,7 +1095,7 @@ def _mutate_text_nudge_one(
 
 
 def cmd_patch(args: argparse.Namespace) -> int:
-    """Apply reproducible seeded mutations to work/patched/ libraries."""
+    """Apply reproducible seeded mutations to patched libraries."""
     if not (0.0 <= args.intensity <= 1.0):
         print("Error: --intensity must be between 0.0 and 1.0", file=sys.stderr)
         return 1
@@ -1077,7 +1103,9 @@ def cmd_patch(args: argparse.Namespace) -> int:
         print(f"Error: baseline directory missing: {BASELINE_DIR}", file=sys.stderr)
         return 1
 
-    PATCHED_DIR.mkdir(parents=True, exist_ok=True)
+    patched_dir = Path(args.patched_dir) if getattr(args, "patched_dir", None) else PATCHED_DIR
+    manifest_path = patched_dir / "manifest.json"
+    _populate_dir_from_baseline(patched_dir, only_missing=True)
     rng = random.Random(args.seed)
 
     available = discover_baseline_libs(BASELINE_DIR)
@@ -1093,9 +1121,10 @@ def cmd_patch(args: argparse.Namespace) -> int:
     if args.mode in ("raw-rodata", "text-nudge", "simd-warp"):
         count_per_lib = args.count if args.count is not None else max(1, int(round(1 + args.intensity * 7)))
         for base_path in baseline_sos:
-            patched_path = PATCHED_DIR / base_path.name
+            patched_path = patched_dir / base_path.name
             src_path = patched_path if (args.stack and patched_path.exists()) else base_path
             data = bytearray(src_path.read_bytes())
+            lib_mutations: list[dict[str, object]] = []
 
             if args.mode == "raw-rodata":
                 ro_sec = read_elf_sections(base_path, (".rodata",)).get(".rodata")
@@ -1103,8 +1132,7 @@ def cmd_patch(args: argparse.Namespace) -> int:
                     for _ in range(count_per_lib):
                         rec = _mutate_raw_rodata_one(data, ro_sec, base_path.name, args.intensity, rng)
                         if rec is not None:
-                            mutations.append(rec)
-                            touched_libs.add(base_path.name)
+                            lib_mutations.append(rec)
             else:
                 candidates = load_text_candidates(base_path.name)
                 if args.mode == "simd-warp":
@@ -1112,10 +1140,12 @@ def cmd_patch(args: argparse.Namespace) -> int:
                 for _ in range(count_per_lib):
                     rec = _mutate_text_nudge_one(data, base_path.name, candidates, rng)
                     if rec is not None:
-                        mutations.append(rec)
-                        touched_libs.add(base_path.name)
+                        lib_mutations.append(rec)
 
-            _atomic_write_bytes(patched_path, data, mode_src=base_path)
+            if lib_mutations:
+                mutations.extend(lib_mutations)
+                touched_libs.add(base_path.name)
+                _atomic_write_bytes(patched_path, data, mode_src=base_path)
     else:
         allowed_cats = _MODE_CATEGORIES[args.mode]
         # Always discover targets from baseline so offsets remain authoritative.
@@ -1127,18 +1157,23 @@ def cmd_patch(args: argparse.Namespace) -> int:
             by_lib.setdefault(t.library, []).append(t)
 
         for base_path in baseline_sos:
-            patched_path = PATCHED_DIR / base_path.name
+            patched_path = patched_dir / base_path.name
+            lib_targets = by_lib.get(base_path.name, [])
+            if not lib_targets:
+                continue
             src_path = patched_path if (args.stack and patched_path.exists()) else base_path
             data = bytearray(src_path.read_bytes())
+            lib_mutations = []
 
-            lib_targets = by_lib.get(base_path.name, [])
             for t in lib_targets:
                 rec = _mutate_target(data, t, args.intensity, rng)
                 if rec is not None:
-                    mutations.append(rec)
-                    touched_libs.add(base_path.name)
+                    lib_mutations.append(rec)
 
-            _atomic_write_bytes(patched_path, data, mode_src=base_path)
+            if lib_mutations:
+                mutations.extend(lib_mutations)
+                touched_libs.add(base_path.name)
+                _atomic_write_bytes(patched_path, data, mode_src=base_path)
 
     manifest = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -1149,13 +1184,13 @@ def cmd_patch(args: argparse.Namespace) -> int:
         "mutation_count": len(mutations),
         "mutations": mutations,
     }
-    MANIFEST_PATH.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
     print(
         f"Patched {len(mutations)} site(s) across {len(touched_libs)} library/libraries "
         f"(mode={args.mode}, intensity={args.intensity}, seed={args.seed}, stack={args.stack})."
     )
-    print(f"Manifest written to {MANIFEST_PATH}")
+    print(f"Manifest written to {manifest_path}")
     return 0
 
 
@@ -1229,23 +1264,20 @@ def cmd_apply_manifest(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_reset(_args: argparse.Namespace) -> int:
-    """Restore work/patched/ from work/baseline/."""
+def cmd_reset(args: argparse.Namespace) -> int:
+    """Restore patched directory from work/baseline/."""
     if not BASELINE_DIR.exists():
         print(f"Error: baseline directory missing: {BASELINE_DIR}", file=sys.stderr)
         return 1
 
-    PATCHED_DIR.mkdir(parents=True, exist_ok=True)
-    restored = 0
-    for src in sorted(BASELINE_DIR.iterdir()):
-        if src.is_file():
-            _atomic_copy(src, PATCHED_DIR / src.name)
-            restored += 1
+    patched_dir = Path(args.patched_dir) if getattr(args, "patched_dir", None) else PATCHED_DIR
+    restored = _populate_dir_from_baseline(patched_dir, only_missing=False)
 
-    if MANIFEST_PATH.exists():
-        MANIFEST_PATH.unlink()
+    manifest_path = patched_dir / "manifest.json"
+    if manifest_path.exists():
+        manifest_path.unlink()
 
-    print(f"Restored {restored} file(s) from {BASELINE_DIR} to {PATCHED_DIR}.")
+    print(f"Restored {restored} file(s) from {BASELINE_DIR} to {patched_dir}.")
     return 0
 
 
@@ -1294,7 +1326,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_patch.add_argument("--seed", type=int, default=42, help="PRNG seed (default: 42)")
     p_patch.add_argument("--lib", action="append", help="Restrict patching to specific library filename(s)")
     p_patch.add_argument("--count", type=int, help="Number of mutations per library for raw-rodata/text-nudge/simd-warp")
-    p_patch.add_argument("--stack", action="store_true", help="Stack onto existing work/patched/ instead of baseline")
+    p_patch.add_argument("--stack", action="store_true", help="Stack onto existing patched dir instead of baseline")
+    p_patch.add_argument(
+        "--patched-dir",
+        default=str(PATCHED_DIR),
+        help="Target directory for patched binaries (default: work/patched)",
+    )
     p_patch.set_defaults(func=cmd_patch)
 
     p_idx = sub.add_parser("index-text", help="Index .text instruction mutation candidates and cache in work/cache/")
@@ -1308,6 +1345,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_apply.set_defaults(func=cmd_apply_manifest)
 
     p_reset = sub.add_parser("reset", help="Restore work/patched/ from work/baseline/")
+    p_reset.add_argument(
+        "--patched-dir",
+        default=str(PATCHED_DIR),
+        help="Target directory to restore (default: work/patched)",
+    )
     p_reset.set_defaults(func=cmd_reset)
 
     p_sec = sub.add_parser("sections", help="Inspect ELF64 sections (.rodata, .data, .data.rel.ro, .text)")

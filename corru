@@ -106,9 +106,14 @@ def apply_elf_configuration(
     seed: int,
     libs: list[str],
     verbose: bool = False,
+    patched_dir: Path | None = None,
 ) -> None:
-    """Reset work/patched/ and apply ELF table mutations if modes are non-empty."""
-    run_checked([sys.executable, str(ELF_LAB_PATH), "reset"], quiet=not verbose)
+    """Reset target patched dir from work/baseline/ and apply ELF table mutations if modes are non-empty."""
+    target_dir = patched_dir or WORK_PATCHED
+    run_checked(
+        [sys.executable, str(ELF_LAB_PATH), "reset", "--patched-dir", str(target_dir)],
+        quiet=not verbose,
+    )
     if not modes or intensity <= 0.0:
         return
 
@@ -117,6 +122,8 @@ def apply_elf_configuration(
             sys.executable,
             str(ELF_LAB_PATH),
             "patch",
+            "--patched-dir",
+            str(target_dir),
             "--mode",
             mode,
             "--intensity",
@@ -135,12 +142,14 @@ def build_runtime_env(
     use_hooks: bool,
     hooks_env: dict[str, str],
     verbose: bool = False,
+    patched_dir: Path | None = None,
 ) -> dict[str, str]:
     """Build subprocess environment with LD_LIBRARY_PATH, LD_PRELOAD, and CORRU_* vars."""
+    target_dir = patched_dir or WORK_PATCHED
     env = os.environ.copy()
     existing_ld_path = env.get("LD_LIBRARY_PATH", "")
     env["LD_LIBRARY_PATH"] = (
-        f"{WORK_PATCHED}:{existing_ld_path}" if existing_ld_path else str(WORK_PATCHED)
+        f"{target_dir}:{existing_ld_path}" if existing_ld_path else str(target_dir)
     )
 
     if use_hooks:
@@ -214,6 +223,7 @@ def execute_corru_run(
     segments: str | None = None,
     mosh_cut: float | None = None,
     mosh_cuts: str | None = None,
+    work_dir: str | Path | None = None,
 ) -> int:
     """Resolve configuration, prepare binaries/libs, and run ffmpeg."""
     presets = load_presets()
@@ -225,6 +235,7 @@ def execute_corru_run(
         preset = presets[preset_name]
 
     ensure_prerequisites(verbose=verbose)
+    target_dir = Path(work_dir) if work_dir else WORK_PATCHED
 
     modes = [] if no_elf else normalize_elf_modes(elf_mode if elf_mode is not None else preset.get("elf_mode"))
     resolved_elf_intensity = (
@@ -238,6 +249,7 @@ def execute_corru_run(
         seed=seed,
         libs=resolved_libs,
         verbose=verbose,
+        patched_dir=target_dir,
     )
 
     has_explicit_hook = (
@@ -278,8 +290,13 @@ def execute_corru_run(
         if expanded_segments:
             hooks_env["CORRU_SEGMENTS"] = expanded_segments
 
-    env = build_runtime_env(use_hooks=use_hooks, hooks_env=hooks_env, verbose=verbose)
-    ffmpeg_bin = WORK_PATCHED / "ffmpeg"
+    env = build_runtime_env(
+        use_hooks=use_hooks,
+        hooks_env=hooks_env,
+        verbose=verbose,
+        patched_dir=target_dir,
+    )
+    ffmpeg_bin = target_dir / "ffmpeg"
     if not ffmpeg_bin.exists():
         ffmpeg_bin = SYSTEM_FFMPEG
 
@@ -357,6 +374,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         segments=args.segments,
         mosh_cut=args.mosh_cut,
         mosh_cuts=args.mosh_cuts,
+        work_dir=args.work_dir,
     )
 
 
@@ -599,6 +617,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--segments", help="Time-segment schedule (CORRU_SEGMENTS), supports preset=<name>")
     p_run.add_argument("--mosh-cut", type=float, help="A->B datamosh cut timestamp in seconds (CORRU_MOSH_CUT)")
     p_run.add_argument("--mosh-cuts", help="Multi-cut datamosh schedule 't1:bloom1,t2:bloom2,...' (CORRU_MOSH_CUTS)")
+    p_run.add_argument("--work-dir", help="Isolated patched binary/lib directory (default: work/patched)")
     p_run.add_argument("--verbose", action="store_true", help="Enable verbose logging")
     for field in HOOK_FIELDS:
         flag = f"--hook-{field.replace('_', '-')}"

@@ -135,6 +135,7 @@
     pendingAutoPlay: false,
     syncAB: false,
     loop: false,
+    zoom: 1.0,
     dragState: null,
     outputFilename: "",
   };
@@ -432,6 +433,18 @@
       case "upload-media":
         $("upload-input").click();
         break;
+      case "save-project":
+        promptAndSaveProject();
+        break;
+      case "open-projects":
+        switchTab("projects");
+        break;
+      case "import-project":
+        if ($("import-project-input")) $("import-project-input").click();
+        break;
+      case "export-project":
+        exportCurrentProjectJson();
+        break;
       case "clear-sequence":
         clearSequence();
         break;
@@ -525,6 +538,9 @@
     document.querySelectorAll(".tab-content").forEach((el) => {
       el.classList.toggle("active", el.id === `tab-${tabName}`);
     });
+    if (tabName === "projects") {
+      loadProjectsList();
+    }
   }
 
   // --- Hooks Rack (34 Hooks) ---
@@ -865,6 +881,14 @@
 
       const top = document.createElement("div");
       top.className = "media-bin-item-top";
+
+      if (item.media_type === "audio") {
+        const typeBadge = document.createElement("span");
+        typeBadge.className = "media-bin-badge";
+        typeBadge.textContent = "\u266A";
+        typeBadge.title = "Audio";
+        top.append(typeBadge);
+      }
 
       const nameEl = document.createElement("span");
       nameEl.className = "media-bin-name";
@@ -1497,14 +1521,45 @@
     const ruler = $("nle-ruler");
     ruler.innerHTML = "";
     const dur = getTimelineDuration();
-    const step = dur <= 3 ? 0.5 : dur <= 10 ? 1 : dur <= 30 ? 2 : 5;
-    for (let t = 0; t <= dur + 0.001; t += step) {
+    const effDur = dur / Math.max(1, state.zoom);
+    const step = effDur <= 0.8 ? 0.1 : effDur <= 1.5 ? 0.25 : effDur <= 3 ? 0.5 : effDur <= 10 ? 1 : effDur <= 30 ? 2 : 5;
+    const decimals = step < 0.25 ? 2 : step < 1 ? 1 : 0;
+    for (let t = 0; t <= dur + 0.0001; t += step) {
       const tick = document.createElement("div");
       tick.className = "nle-tick";
       tick.style.left = `${((t / dur) * 100).toFixed(3)}%`;
-      tick.textContent = `${t.toFixed(step < 1 ? 1 : 0)}s`;
+      tick.textContent = `${t.toFixed(decimals)}s`;
       ruler.appendChild(tick);
     }
+  }
+
+  function setTimelineZoom(newZoom, anchorClientX = null) {
+    const clamped = Math.round(clamp(newZoom, 1.0, 10.0) * 100) / 100;
+    const scrollEl = $("nle-tracks-scroll");
+    const innerEl = $("nle-tracks-inner");
+    let ratio = null;
+    let offsetX = 0;
+
+    if (anchorClientX !== null && scrollEl && innerEl) {
+      const scrollRect = scrollEl.getBoundingClientRect();
+      offsetX = anchorClientX - scrollRect.left;
+      const contentX = scrollEl.scrollLeft + offsetX;
+      ratio = contentX / Math.max(1, innerEl.offsetWidth);
+    }
+
+    state.zoom = clamped;
+    if (innerEl) {
+      innerEl.style.width = `${state.zoom * 100}%`;
+    }
+    if ($("nle-zoom-val")) {
+      $("nle-zoom-val").textContent = `${state.zoom.toFixed(1)}\u00D7`;
+    }
+
+    if (ratio !== null && scrollEl && innerEl) {
+      scrollEl.scrollLeft = Math.max(0, ratio * innerEl.offsetWidth - offsetX);
+    }
+
+    renderRuler();
   }
 
   function renderV2Track() {
@@ -1757,14 +1812,14 @@
   // --- Timeline Dragging & Dropping ---
 
   function timeFromClientX(clientX) {
-    const area = $("nle-tracks-area");
+    const area = $("nle-tracks-inner");
     const rect = area.getBoundingClientRect();
     const ratio = clamp((clientX - rect.left) / Math.max(1, rect.width), 0, 1);
     return ratio * getTimelineDuration();
   }
 
   function startClipSlideDrag(e, trackType, clip) {
-    const area = $("nle-tracks-area");
+    const area = $("nle-tracks-inner");
     const rect = area.getBoundingClientRect();
     const dur = getTimelineDuration();
     state.dragState = {
@@ -1779,7 +1834,7 @@
   }
 
   function startClipTrimDrag(e, trackType, clip, side) {
-    const area = $("nle-tracks-area");
+    const area = $("nle-tracks-inner");
     const rect = area.getBoundingClientRect();
     const dur = getTimelineDuration();
     state.dragState = {
@@ -1797,7 +1852,7 @@
   }
 
   function startFxDrag(e, seg, mode) {
-    const area = $("nle-tracks-area");
+    const area = $("nle-tracks-inner");
     const rect = area.getBoundingClientRect();
     const dur = getTimelineDuration();
     state.dragState = {
@@ -1813,6 +1868,20 @@
   }
 
   function setupTimelineInteractions() {
+    const scrollEl = $("nle-tracks-scroll");
+    if (scrollEl) {
+      scrollEl.addEventListener(
+        "wheel",
+        (e) => {
+          if (!e.ctrlKey && !e.altKey) return;
+          e.preventDefault();
+          const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+          setTimelineZoom(state.zoom * factor, e.clientX);
+        },
+        { passive: false }
+      );
+    }
+
     const ruler = $("nle-ruler");
     ruler.addEventListener("mousedown", (e) => {
       state.dragState = { kind: "scrub" };
@@ -2908,6 +2977,279 @@
     });
   }
 
+  // --- Server-Side Projects ---
+
+  function buildProjectPayload() {
+    const segs = state.segments.map((s) => ({ ...s, hooks: cloneHooks(s.hooks) }));
+    return {
+      v1: state.v1.map((c) => ({ ...c })),
+      v2: state.v2.map((c) => ({ ...c })),
+      a1: state.a1.map((c) => ({ ...c })),
+      segments: segs,
+      fx: segs.map((s) => ({ ...s, hooks: cloneHooks(s.hooks) })),
+      globalHooks: cloneHooks(state.globalHooks),
+      elfMode: $("elf-mode-select") ? $("elf-mode-select").value : "none",
+      elfIntensity: $("elf-intensity-input") ? Number($("elf-intensity-input").value) : 0.25,
+      elfLibs: getCheckedLibs(),
+      codec: $("codec-select") ? $("codec-select").value : "libx264",
+      seed: $("seed-input") ? Number($("seed-input").value || 42) : 42,
+      useHooks: $("use-hooks-input") ? Boolean($("use-hooks-input").checked) : true,
+      duration: round2(totalDuration()),
+    };
+  }
+
+  function restoreProjectPayload(proj, projectName = "") {
+    if (!proj || typeof proj !== "object") return;
+    pushHistory();
+
+    const segsSrc = Array.isArray(proj.segments)
+      ? proj.segments
+      : Array.isArray(proj.fx)
+      ? proj.fx
+      : [];
+
+    state.v1 = Array.isArray(proj.v1) ? proj.v1.map((c) => ({ ...c })) : [];
+    state.v2 = Array.isArray(proj.v2) ? proj.v2.map((c) => ({ ...c })) : [];
+    state.a1 = Array.isArray(proj.a1) ? proj.a1.map((c) => ({ ...c })) : [];
+    state.segments = segsSrc.map((s) => ({ ...s, hooks: cloneHooks(s.hooks) }));
+    state.globalHooks = cloneHooks(proj.globalHooks);
+    state.selection = { type: null, id: null };
+
+    let maxId = state.nextId - 1;
+    for (const item of [...state.v1, ...state.v2, ...state.a1, ...state.segments]) {
+      if (item && typeof item.id === "number" && item.id > maxId) maxId = item.id;
+    }
+    state.nextId = maxId + 1;
+
+    if ($("elf-mode-select") && proj.elfMode !== undefined) $("elf-mode-select").value = proj.elfMode;
+    if ($("elf-intensity-input") && proj.elfIntensity !== undefined) {
+      $("elf-intensity-input").value = String(proj.elfIntensity);
+      $("elf-intensity-val").textContent = Number(proj.elfIntensity).toFixed(2);
+      updateRangePct($("elf-intensity-input"));
+    }
+    if (Array.isArray(proj.elfLibs)) setCheckedLibs(proj.elfLibs);
+    if ($("codec-select") && proj.codec !== undefined) $("codec-select").value = proj.codec;
+    if ($("seed-input") && proj.seed !== undefined) $("seed-input").value = String(proj.seed);
+    if ($("use-hooks-input") && proj.useHooks !== undefined) $("use-hooks-input").checked = Boolean(proj.useHooks);
+
+    if (projectName && $("project-name-input")) {
+      $("project-name-input").value = projectName;
+    }
+
+    loadHooksIntoUI(state.globalHooks);
+    renderAll();
+    switchTab("transcode");
+  }
+
+  function downloadJsonFile(filename, data) {
+    const blob = new Blob([JSON.stringify(data, null, 2) + "\n"], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  function exportCurrentProjectJson() {
+    const rawName = $("project-name-input") ? $("project-name-input").value.trim() : "";
+    const name = rawName || "corru-project";
+    const safeName = name.endsWith(".json") ? name : `${name}.json`;
+    downloadJsonFile(safeName, {
+      name,
+      updated_at: Date.now() / 1000,
+      project: buildProjectPayload(),
+    });
+  }
+
+  async function saveCurrentProject(explicitName = null) {
+    const input = $("project-name-input");
+    const name = (explicitName !== null ? explicitName : input ? input.value : "").trim();
+    if (!name) {
+      switchTab("projects");
+      if (input) input.focus();
+      setStatus("enter project name", "err");
+      return;
+    }
+    if (input) input.value = name;
+    setStatus("saving", "busy");
+    try {
+      const res = await fetch("/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, project: buildProjectPayload() }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setStatus("save failed", "err");
+        return;
+      }
+      setStatus("saved", "ok");
+      await loadProjectsList();
+    } catch {
+      setStatus("save error", "err");
+    }
+  }
+
+  function promptAndSaveProject() {
+    const input = $("project-name-input");
+    const existing = input ? input.value.trim() : "";
+    if (existing) {
+      saveCurrentProject(existing);
+      return;
+    }
+    const entered = window.prompt("Project name:", "untitled");
+    if (entered === null) return;
+    const trimmed = entered.trim();
+    if (!trimmed) return;
+    if (input) input.value = trimmed;
+    saveCurrentProject(trimmed);
+  }
+
+  async function loadServerProject(nameOrFile) {
+    setStatus("loading", "busy");
+    try {
+      const res = await fetch(`/api/projects/${encodeURIComponent(nameOrFile)}`);
+      const data = await res.json();
+      if (!res.ok || !data.ok || !data.project) {
+        setStatus("load failed", "err");
+        return;
+      }
+      restoreProjectPayload(data.project, data.name || nameOrFile);
+      setStatus("loaded", "ok");
+    } catch {
+      setStatus("load error", "err");
+    }
+  }
+
+  async function exportServerProject(nameOrFile, displayName) {
+    try {
+      const res = await fetch(`/api/projects/${encodeURIComponent(nameOrFile)}`);
+      const data = await res.json();
+      if (!res.ok || !data.ok || !data.project) return;
+      const base = (displayName || data.name || "project").replace(/\.json$/i, "");
+      downloadJsonFile(`${base}.json`, {
+        name: data.name || base,
+        project: data.project,
+      });
+    } catch {
+      // Ignore export errors
+    }
+  }
+
+  async function deleteServerProject(nameOrFile) {
+    try {
+      const res = await fetch("/api/projects/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: nameOrFile }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        await loadProjectsList();
+      }
+    } catch {
+      // Ignore delete errors
+    }
+  }
+
+  async function importProjectFile(file) {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const proj = parsed && typeof parsed === "object" && parsed.project && typeof parsed.project === "object"
+        ? parsed.project
+        : parsed;
+      const name = parsed && typeof parsed.name === "string" && parsed.name.trim()
+        ? parsed.name.trim()
+        : file.name.replace(/\.json$/i, "");
+      restoreProjectPayload(proj, name);
+      setStatus("imported", "ok");
+    } catch {
+      setStatus("invalid json", "err");
+    }
+  }
+
+  function renderProjectsList(projects) {
+    const list = $("projects-list");
+    if (!list) return;
+    list.innerHTML = "";
+    if (!Array.isArray(projects) || projects.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "projects-empty";
+      empty.textContent = "No saved projects on server.";
+      list.appendChild(empty);
+      return;
+    }
+
+    for (const proj of projects) {
+      const row = document.createElement("div");
+      row.className = "project-row";
+
+      const main = document.createElement("div");
+      main.className = "project-row-main";
+
+      const nameEl = document.createElement("div");
+      nameEl.className = "project-row-name";
+      nameEl.textContent = proj.name || proj.filename;
+
+      const metaEl = document.createElement("div");
+      metaEl.className = "project-row-meta";
+
+      const ts = proj.updated_at ? new Date(proj.updated_at * 1000).toLocaleString() : "-";
+      const dateSpan = document.createElement("span");
+      dateSpan.textContent = `Updated: ${ts}`;
+
+      const sumSpan = document.createElement("span");
+      sumSpan.className = "project-row-summary";
+      sumSpan.textContent = `V1: ${proj.v1_count ?? 0} \u00B7 V2: ${proj.v2_count ?? 0} \u00B7 A1: ${proj.a1_count ?? 0} \u00B7 FX: ${proj.fx_count ?? 0} \u00B7 ${Number(proj.duration || 0).toFixed(1)}s`;
+
+      metaEl.append(dateSpan, sumSpan);
+      main.append(nameEl, metaEl);
+
+      const actions = document.createElement("div");
+      actions.className = "project-row-actions";
+
+      const targetKey = proj.filename || proj.name;
+
+      const loadBtn = document.createElement("button");
+      loadBtn.type = "button";
+      loadBtn.className = "btn btn-primary btn-sm";
+      loadBtn.textContent = "Load";
+      loadBtn.addEventListener("click", () => loadServerProject(targetKey));
+
+      const exportBtn = document.createElement("button");
+      exportBtn.type = "button";
+      exportBtn.className = "btn btn-sm";
+      exportBtn.textContent = "Export";
+      exportBtn.addEventListener("click", () => exportServerProject(targetKey, proj.name));
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-sm";
+      delBtn.textContent = "Delete";
+      delBtn.addEventListener("click", () => deleteServerProject(targetKey));
+
+      actions.append(loadBtn, exportBtn, delBtn);
+      row.append(main, actions);
+      list.appendChild(row);
+    }
+  }
+
+  async function loadProjectsList() {
+    try {
+      const res = await fetch("/api/projects");
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        renderProjectsList(data.projects || []);
+      }
+    } catch {
+      // Ignore fetch errors
+    }
+  }
+
   async function init() {
     setupMenubar();
     buildHookSliders();
@@ -2956,6 +3298,21 @@
       if (state.selection.type === "fx") state.selection = { type: null, id: null };
       loadHooksIntoUI(state.globalHooks);
       renderAll();
+    });
+
+    // Timeline zoom controls
+    $("nle-zoom-out-btn").addEventListener("click", () => setTimelineZoom(state.zoom / 1.25));
+    $("nle-zoom-in-btn").addEventListener("click", () => setTimelineZoom(state.zoom * 1.25));
+    $("nle-zoom-fit-btn").addEventListener("click", () => setTimelineZoom(1.0));
+
+    // Projects tab controls
+    $("save-project-btn").addEventListener("click", () => saveCurrentProject());
+    $("refresh-projects-btn").addEventListener("click", loadProjectsList);
+    $("import-project-btn").addEventListener("click", () => $("import-project-input").click());
+    $("import-project-input").addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (file) await importProjectFile(file);
+      e.target.value = "";
     });
 
     // Codec & ELF + Hook rack controls
