@@ -29,7 +29,6 @@ CORRU_CLI = REPO_ROOT / "corru"
 SAMPLES_DIR = REPO_ROOT / "samples"
 UPLOADS_DIR = SAMPLES_DIR / "uploads"
 UI_OUTPUTS_DIR = SAMPLES_DIR / "ui_outputs"
-WORK_MUTATIONS = REPO_ROOT / "work" / "mutations"
 SYSTEM_FFMPEG = Path("/usr/bin/ffmpeg")
 SYSTEM_FFPROBE = Path("/usr/bin/ffprobe")
 
@@ -430,29 +429,6 @@ def _list_inputs() -> list[dict[str, Any]]:
     return items
 
 
-def _list_manifests() -> list[dict[str, Any]]:
-    WORK_MUTATIONS.mkdir(parents=True, exist_ok=True)
-    manifests: list[dict[str, Any]] = []
-    for path in sorted(WORK_MUTATIONS.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        rel = path.relative_to(REPO_ROOT).as_posix()
-        manifests.append(
-            {
-                "name": path.name,
-                "path": rel,
-                "timestamp": data.get("timestamp"),
-                "seed": data.get("seed"),
-                "libs": data.get("libs", []),
-                "mutation_count": data.get("mutation_count", len(data.get("mutations", []))),
-                "mutations": data.get("mutations", []),
-            }
-        )
-    return manifests
-
-
 class CorruHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -567,7 +543,6 @@ class CorruHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "presets": presets,
                     "inputs": _list_inputs(),
-                    "manifests": _list_manifests(),
                     "elf_modes": ELF_MODES,
                     "libs": _resolve_target_libs(),
                     "hooks": HOOK_FIELDS,
@@ -602,8 +577,6 @@ class CorruHandler(BaseHTTPRequestHandler):
             self._handle_upload()
         elif req_path == "/api/transcode":
             self._handle_transcode()
-        elif req_path == "/api/mutate":
-            self._handle_mutate()
         elif req_path == "/api/reset":
             self._handle_reset()
         else:
@@ -697,7 +670,6 @@ class CorruHandler(BaseHTTPRequestHandler):
         elf_libs = body.get("elf_libs")
         use_hooks = bool(body.get("use_hooks", True))
         hooks = body.get("hooks") or {}
-        manifest = str(body.get("manifest") or "").strip()
         try:
             segments_str = _serialize_segments(body.get("segments"), hooks)
         except (TypeError, ValueError) as exc:
@@ -730,27 +702,16 @@ class CorruHandler(BaseHTTPRequestHandler):
 
         cmd = [sys.executable, str(CORRU_CLI), "run", "--seed", str(seed), "--verbose"]
 
-        if manifest:
-            m_rel = manifest.lstrip("/")
-            if m_rel.startswith("work/mutations/"):
-                m_path = _resolve_under(WORK_MUTATIONS, m_rel.removeprefix("work/mutations/"))
-            else:
-                m_path = _resolve_under(WORK_MUTATIONS, m_rel)
-            if m_path is None or not m_path.is_file():
-                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Manifest not found: {manifest}"})
-                return
-            cmd.extend(["--manifest", str(m_path)])
+        if isinstance(elf_mode, list):
+            mode_str = ",".join(str(m) for m in elf_mode if str(m) != "none")
         else:
-            if isinstance(elf_mode, list):
-                mode_str = ",".join(str(m) for m in elf_mode if str(m) != "none")
-            else:
-                mode_str = str(elf_mode or "").strip()
-            if not mode_str or mode_str == "none" or elf_intensity <= 0.0:
-                cmd.append("--no-elf")
-            else:
-                cmd.extend(["--elf-mode", mode_str, "--elf-intensity", str(elf_intensity)])
-                if isinstance(elf_libs, list) and elf_libs:
-                    cmd.extend(["--elf-libs", ",".join(str(lib) for lib in elf_libs)])
+            mode_str = str(elf_mode or "").strip()
+        if not mode_str or mode_str == "none" or elf_intensity <= 0.0:
+            cmd.append("--no-elf")
+        else:
+            cmd.extend(["--elf-mode", mode_str, "--elf-intensity", str(elf_intensity)])
+            if isinstance(elf_libs, list) and elf_libs:
+                cmd.extend(["--elf-libs", ",".join(str(lib) for lib in elf_libs)])
 
         if not use_hooks:
             cmd.append("--no-hooks")
@@ -829,84 +790,6 @@ class CorruHandler(BaseHTTPRequestHandler):
         finally:
             if concat_path is not None:
                 concat_path.unlink(missing_ok=True)
-
-    def _handle_mutate(self) -> None:
-        try:
-            body = self._read_json_body()
-        except (ValueError, json.JSONDecodeError) as exc:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid JSON: {exc}"})
-            return
-
-        libs = _resolve_target_libs(body.get("libs") or None)
-        trials = int(body.get("trials", 16))
-        keep = int(body.get("keep", 4))
-        max_psnr = float(body.get("max_psnr", 42.0))
-        min_aud_rms = float(body.get("min_aud_rms", 0.002))
-        target = str(body.get("target", "any"))
-        mode = str(body.get("mode", "mixed"))
-        seed = int(body.get("seed", 42))
-        save_name = _safe_filename(str(body.get("save_name", "latest.json")), default="latest.json")
-        if not save_name.endswith(".json"):
-            save_name += ".json"
-
-        WORK_MUTATIONS.mkdir(parents=True, exist_ok=True)
-        save_rel = f"work/mutations/{save_name}"
-        save_path = REPO_ROOT / save_rel
-
-        cmd = [
-            sys.executable,
-            str(CORRU_CLI),
-            "mutate",
-            "--libs",
-            ",".join(str(x) for x in libs),
-            "--trials",
-            str(trials),
-            "--keep",
-            str(keep),
-            "--max-psnr",
-            str(max_psnr),
-            "--min-aud-rms",
-            str(min_aud_rms),
-            "--target",
-            target,
-            "--seed",
-            str(seed),
-            "--save",
-            save_rel,
-        ]
-        if mode == "text-only":
-            cmd.append("--text-only")
-        elif mode == "rodata-only":
-            cmd.append("--rodata-only")
-        else:
-            cmd.append("--include-text")
-
-        timeout_sec = max(60, trials * 6)
-        with CORRU_LOCK:
-            try:
-                proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, timeout=timeout_sec)
-            except subprocess.TimeoutExpired:
-                self._send_json(HTTPStatus.OK, {"ok": False, "error": f"Mutate timed out after {timeout_sec}s"})
-                return
-
-        mutations: list[dict[str, Any]] = []
-        if save_path.is_file():
-            try:
-                mutations = json.loads(save_path.read_text(encoding="utf-8")).get("mutations", [])
-            except (OSError, json.JSONDecodeError):
-                pass
-
-        self._send_json(
-            HTTPStatus.OK,
-            {
-                "ok": proc.returncode == 0,
-                "manifest_path": save_rel,
-                "manifest_name": save_name,
-                "stdout": proc.stdout or "",
-                "stderr": proc.stderr or "",
-                "mutations": mutations,
-            },
-        )
 
     def _handle_reset(self) -> None:
         with CORRU_LOCK:

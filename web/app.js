@@ -59,7 +59,6 @@
   const state = {
     presets: {},
     inputs: [],
-    manifests: [],
     elfModes: [],
     libs: [],
     busy: false,
@@ -88,7 +87,6 @@
   function setBusy(isBusy, label = "idle") {
     state.busy = isBusy;
     $("run-transcode-btn").disabled = isBusy;
-    $("run-mutate-btn").disabled = isBusy;
     $("reset-btn").disabled = isBusy;
     $("upload-btn").disabled = isBusy;
     setStatus(label, isBusy ? "busy" : "");
@@ -398,8 +396,6 @@
       return;
     }
 
-    $("manifest-select").value = "";
-
     const rawMode = preset.elf_mode;
     const modeStr = Array.isArray(rawMode) ? rawMode.join(",") : (rawMode || "none");
     setElfModeValue(modeStr);
@@ -522,52 +518,6 @@
     renderTimeline();
   }
 
-  function renderManifests() {
-    const sel = $("manifest-select");
-    const prev = sel.value;
-    sel.innerHTML = '<option value="">none</option>';
-
-    const list = $("manifest-list");
-    list.innerHTML = "";
-
-    for (const m of state.manifests) {
-      const opt = document.createElement("option");
-      opt.value = m.path;
-      opt.textContent = `${m.name} (${m.mutation_count})`;
-      sel.appendChild(opt);
-
-      const item = document.createElement("div");
-      item.className = "manifest-item";
-
-      const info = document.createElement("div");
-      info.className = "manifest-info";
-      const nameEl = document.createElement("span");
-      nameEl.className = "manifest-name";
-      nameEl.textContent = m.name;
-      const subEl = document.createElement("span");
-      subEl.className = "manifest-sub";
-      subEl.textContent = `${m.mutation_count} mutations | seed=${m.seed ?? "?"}`;
-      info.append(nameEl, subEl);
-
-      const loadBtn = document.createElement("button");
-      loadBtn.type = "button";
-      loadBtn.className = "btn btn-sm";
-      loadBtn.textContent = "Load in Transcode";
-      loadBtn.addEventListener("click", () => {
-        $("manifest-select").value = m.path;
-        $("preset-select").value = "";
-        switchTab("transcode");
-      });
-
-      item.append(info, loadBtn);
-      list.appendChild(item);
-    }
-
-    if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
-      sel.value = prev;
-    }
-  }
-
   function switchTab(tabName) {
     for (const btn of document.querySelectorAll(".tab")) {
       btn.classList.toggle("active", btn.dataset.tab === tabName);
@@ -582,7 +532,6 @@
     const data = await res.json();
     state.presets = data.presets || {};
     state.inputs = data.inputs || [];
-    state.manifests = data.manifests || [];
     state.elfModes = data.elf_modes || [];
     state.libs = data.libs || [];
 
@@ -608,7 +557,6 @@
         elfSel.appendChild(opt);
       }
       renderLibCheckboxes("elf-libs-list", state.libs);
-      renderLibCheckboxes("mutate-libs-list", state.libs);
       presetSel.value = "";
       setElfModeValue(state.elfModes.includes("none") ? "none" : (state.elfModes[0] || "none"));
       state.globalHooks = createDefaultHooks(1.0);
@@ -616,7 +564,6 @@
     }
 
     renderInputs(selectedInput, selectedMoshB);
-    renderManifests();
   }
 
   function clamp(v, lo, hi) {
@@ -1142,7 +1089,6 @@
       setStatus("error", "err");
     } finally {
       $("run-transcode-btn").disabled = false;
-      $("run-mutate-btn").disabled = false;
       $("reset-btn").disabled = false;
       $("upload-btn").disabled = false;
       state.busy = false;
@@ -1177,7 +1123,6 @@
       elf_mode: $("elf-mode-select").value,
       elf_intensity: Number($("elf-intensity-input").value),
       elf_libs: elfLibs,
-      manifest: $("manifest-select").value || null,
       use_hooks: $("use-hooks-input").checked,
       hooks,
     };
@@ -1221,43 +1166,6 @@
     } finally {
       state.busy = false;
       $("run-transcode-btn").disabled = false;
-      $("run-mutate-btn").disabled = false;
-      $("reset-btn").disabled = false;
-      $("upload-btn").disabled = false;
-    }
-  }
-
-  async function runMutate() {
-    const payload = {
-      libs: getCheckedLibs("mutate-libs-list"),
-      mode: $("mutate-mode-select").value,
-      target: $("mutate-target-select").value,
-      trials: Number($("mutate-trials").value || 16),
-      keep: Number($("mutate-keep").value || 4),
-      max_psnr: Number($("mutate-max-psnr").value || 42.0),
-      min_aud_rms: Number($("mutate-min-aud-rms").value || 0.002),
-      seed: Number($("mutate-seed").value || 42),
-      save_name: $("mutate-save-name").value || "latest.json",
-    };
-
-    setBusy(true, "mutating");
-    try {
-      const res = await fetch("/api/mutate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json();
-      $("log-output").textContent = [data.stdout, data.stderr, data.error].filter(Boolean).join("\n");
-      await loadState();
-      setStatus(data.ok ? "ok" : "failed", data.ok ? "ok" : "err");
-    } catch (err) {
-      $("log-output").textContent = String(err);
-      setStatus("error", "err");
-    } finally {
-      state.busy = false;
-      $("run-transcode-btn").disabled = false;
-      $("run-mutate-btn").disabled = false;
       $("reset-btn").disabled = false;
       $("upload-btn").disabled = false;
     }
@@ -1276,7 +1184,6 @@
     } finally {
       state.busy = false;
       $("run-transcode-btn").disabled = false;
-      $("run-mutate-btn").disabled = false;
       $("reset-btn").disabled = false;
       $("upload-btn").disabled = false;
     }
@@ -1618,7 +1525,6 @@
     $("reset-btn").addEventListener("click", resetLibs);
     $("run-transcode-btn").addEventListener("click", runTranscode);
     $("randomize-btn").addEventListener("click", randomizeTranscode);
-    $("run-mutate-btn").addEventListener("click", runMutate);
 
     loadState().catch((err) => {
       $("log-output").textContent = String(err);

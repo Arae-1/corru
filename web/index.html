@@ -25,7 +25,6 @@
     <div class="tabs-row">
       <div class="tabs">
         <button type="button" class="tab active" data-tab="transcode">Transcode</button>
-        <button type="button" class="tab" data-tab="mutate">Mutate</button>
         <button type="button" class="tab" data-tab="help">Help</button>
       </div>
     </div>
@@ -162,12 +161,6 @@
                 <span>Seed</span>
                 <input type="number" id="seed-input" value="42" step="1" />
               </label>
-              <label class="field">
-                <span>Manifest</span>
-                <select id="manifest-select">
-                  <option value="">none</option>
-                </select>
-              </label>
             </div>
             <div class="field">
               <span>Libraries</span>
@@ -218,68 +211,6 @@
       </section>
     </div>
 
-    <div id="tab-mutate" class="tab-content">
-      <section class="panel mutate-panel">
-        <fieldset class="group">
-          <legend>Target Libraries</legend>
-          <div id="mutate-libs-list" class="pill-checks"></div>
-        </fieldset>
-
-        <div class="form-grid">
-          <label class="field">
-            <span>Mode</span>
-            <select id="mutate-mode-select">
-              <option value="mixed">mixed</option>
-              <option value="text-only">text-only</option>
-              <option value="rodata-only">rodata-only</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>Target</span>
-            <select id="mutate-target-select">
-              <option value="any">any</option>
-              <option value="video">video</option>
-              <option value="audio">audio</option>
-              <option value="both">both</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>Trials</span>
-            <input type="number" id="mutate-trials" value="16" min="1" max="500" />
-          </label>
-          <label class="field">
-            <span>Keep</span>
-            <input type="number" id="mutate-keep" value="4" min="1" max="100" />
-          </label>
-          <label class="field">
-            <span>Max PSNR (dB)</span>
-            <input type="number" id="mutate-max-psnr" value="42.0" step="0.5" />
-          </label>
-          <label class="field">
-            <span>Min AudRMS</span>
-            <input type="number" id="mutate-min-aud-rms" value="0.002" step="0.001" />
-          </label>
-          <label class="field">
-            <span>Seed</span>
-            <input type="number" id="mutate-seed" value="42" step="1" />
-          </label>
-          <label class="field">
-            <span>Save Name</span>
-            <input type="text" id="mutate-save-name" value="latest.json" />
-          </label>
-        </div>
-
-        <div class="actions">
-          <button type="button" id="run-mutate-btn" class="btn btn-primary">Run Mutate</button>
-        </div>
-
-        <fieldset class="group">
-          <legend>Saved Manifests</legend>
-          <div id="manifest-list" class="manifest-list"></div>
-        </fieldset>
-      </section>
-    </div>
-
     <div id="tab-help" class="tab-content">
       <div class="help-grid">
         <section class="panel help-card">
@@ -305,7 +236,7 @@
         </section>
 
         <section class="panel help-card help-card-wide">
-          <h3 class="help-heading">ELF Modes &amp; Mutate</h3>
+          <h3 class="help-heading">ELF Modes</h3>
           <div class="help-table-wrap">
             <table class="help-table">
               <thead>
@@ -355,11 +286,6 @@
                   <td><code>all</code></td>
                   <td><code>.rodata + .text</code></td>
                   <td>Combines all ELF table and code mutations at the chosen intensity.</td>
-                </tr>
-                <tr>
-                  <td><strong>Mutate</strong></td>
-                  <td>Survival fuzzing</td>
-                  <td>Runs randomized ELF trials, keeps survivors that still transcode below Max PSNR and above Min AudRMS, and saves a reusable manifest.</td>
                 </tr>
               </tbody>
             </table>

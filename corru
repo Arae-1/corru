@@ -5,12 +5,10 @@ from __future__ import annotations
 
 from array import array
 import argparse
-from datetime import datetime, timezone
 import json
 import math
 import os
 from pathlib import Path
-import random
 import re
 import subprocess
 import sys
@@ -21,35 +19,10 @@ PRESETS_PATH = REPO_ROOT / "presets" / "presets.json"
 ELF_LAB_PATH = REPO_ROOT / "tools" / "elf_lab.py"
 WORK_BASELINE = REPO_ROOT / "work" / "baseline"
 WORK_PATCHED = REPO_ROOT / "work" / "patched"
-WORK_MUTATIONS = REPO_ROOT / "work" / "mutations"
 LIBCORRU_PATH = REPO_ROOT / "build" / "libcorru.so"
 SAMPLES_DIR = REPO_ROOT / "samples"
 SYSTEM_FFMPEG = Path("/usr/bin/ffmpeg")
 SYSTEM_FFPROBE = Path("/usr/bin/ffprobe")
-DEFAULT_MUTATE_LIBS = (
-    "libswscale.so.9",
-    "libswresample.so.6",
-    "libavcodec.so.62",
-    "libx264.so.165",
-)
-
-
-def _import_elf_lab() -> Any:
-    """Import tools/elf_lab.py lazily."""
-    tools_dir = str(REPO_ROOT / "tools")
-    if tools_dir not in sys.path:
-        sys.path.insert(0, tools_dir)
-    import elf_lab  # type: ignore[import-not-found]
-    return elf_lab
-
-
-def _resolve_default_mutate_libs() -> list[str]:
-    """Resolve DEFAULT_MUTATE_LIBS against work/baseline/*.so* if available."""
-    elf_lab = _import_elf_lab()
-    available = elf_lab.discover_baseline_libs(WORK_BASELINE)
-    if not available:
-        return list(DEFAULT_MUTATE_LIBS)
-    return elf_lab._resolve_lib_names(DEFAULT_MUTATE_LIBS, available)
 
 HOOK_FIELDS: dict[str, str] = {
     "chroma_shift": "CORRU_CHROMA_SHIFT",
@@ -235,7 +208,6 @@ def execute_corru_run(
     elf_mode: str | None = None,
     elf_intensity: float | None = None,
     elf_libs: list[str] | None = None,
-    manifest_path: str | None = None,
     no_elf: bool = False,
     no_hooks: bool = False,
     verbose: bool = False,
@@ -254,39 +226,27 @@ def execute_corru_run(
 
     ensure_prerequisites(verbose=verbose)
 
-    modes: list[str] = []
-    resolved_elf_intensity = 0.0
-    if manifest_path:
-        m_path = Path(manifest_path)
-        if not m_path.exists():
-            print(f"Error: manifest file not found: {m_path}", file=sys.stderr)
-            return 1
-        run_checked([sys.executable, str(ELF_LAB_PATH), "apply-manifest", str(m_path)], quiet=not verbose)
-    else:
-        modes = [] if no_elf else normalize_elf_modes(elf_mode if elf_mode is not None else preset.get("elf_mode"))
-        resolved_elf_intensity = (
-            elf_intensity if elf_intensity is not None else float(preset.get("elf_intensity", 0.25))
-        )
-        resolved_libs = list(elf_libs) if elf_libs is not None else list(preset.get("elf_libs", []))
+    modes = [] if no_elf else normalize_elf_modes(elf_mode if elf_mode is not None else preset.get("elf_mode"))
+    resolved_elf_intensity = (
+        elf_intensity if elf_intensity is not None else float(preset.get("elf_intensity", 0.25))
+    )
+    resolved_libs = list(elf_libs) if elf_libs is not None else list(preset.get("elf_libs", []))
 
-        apply_elf_configuration(
-            modes=modes,
-            intensity=resolved_elf_intensity,
-            seed=seed,
-            libs=resolved_libs,
-            verbose=verbose,
-        )
+    apply_elf_configuration(
+        modes=modes,
+        intensity=resolved_elf_intensity,
+        seed=seed,
+        libs=resolved_libs,
+        verbose=verbose,
+    )
 
     has_explicit_hook = (
         bool(hook_overrides and any(v is not None for v in hook_overrides.values()))
         or (intensity is not None)
         or bool(segments and segments.strip())
     )
-    if manifest_path and not preset_name:
-        use_hooks = (not no_hooks) and has_explicit_hook
-    else:
-        preset_use_hooks = bool(preset.get("use_hooks", True)) if preset else True
-        use_hooks = (not no_hooks) and (preset_use_hooks or has_explicit_hook)
+    preset_use_hooks = bool(preset.get("use_hooks", True)) if preset else True
+    use_hooks = (not no_hooks) and (preset_use_hooks or has_explicit_hook)
 
     hooks_env: dict[str, str] = {"CORRU_SEED": str(seed)}
     preset_hooks = preset.get("hooks", {})
@@ -385,7 +345,6 @@ def cmd_run(args: argparse.Namespace) -> int:
         elf_mode=args.elf_mode,
         elf_intensity=args.elf_intensity,
         elf_libs=parsed_elf_libs,
-        manifest_path=args.manifest,
         no_elf=args.no_elf,
         no_hooks=args.no_hooks,
         verbose=args.verbose,
@@ -604,290 +563,6 @@ def cmd_demo(args: argparse.Namespace) -> int:
     return 0
 
 
-def _ensure_probe_samples(verbose: bool = False) -> tuple[Path, Path]:
-    """Ensure samples/probe.mp4 (0.8s testsrc2 + sine) and samples/probe_clean.mp4 exist."""
-    SAMPLES_DIR.mkdir(parents=True, exist_ok=True)
-    probe_path = SAMPLES_DIR / "probe.mp4"
-    probe_clean_path = SAMPLES_DIR / "probe_clean.mp4"
-
-    if not probe_path.exists():
-        if verbose:
-            print("[mutate] Generating 0.8s probe clip (samples/probe.mp4)...", file=sys.stderr)
-        run_checked(
-            [
-                str(SYSTEM_FFMPEG),
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc2=size=640x360:rate=30:duration=0.8",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=frequency=440:sample_rate=48000:duration=0.8",
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-                "-c:a",
-                "aac",
-                "-shortest",
-                str(probe_path),
-            ]
-        )
-
-    if not probe_clean_path.exists():
-        if verbose:
-            print("[mutate] Generating clean reference (samples/probe_clean.mp4)...", file=sys.stderr)
-        run_checked(
-            [
-                str(SYSTEM_FFMPEG),
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-y",
-                "-i",
-                str(probe_path),
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-                "-b:v",
-                "1200k",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "128k",
-                str(probe_clean_path),
-            ]
-        )
-
-    return probe_path, probe_clean_path
-
-
-def _revert_binary_patch(lib_path: Path, rec: dict[str, Any]) -> None:
-    """Revert a single mutation record byte-for-byte in lib_path."""
-    raw_off = rec["offset"]
-    off = int(raw_off, 16) if isinstance(raw_off, str) else int(raw_off)
-    orig = bytes.fromhex(str(rec["orig_hex"]))
-    data = bytearray(lib_path.read_bytes())
-    data[off : off + len(orig)] = orig
-    lib_path.write_bytes(data)
-
-
-def cmd_mutate(args: argparse.Namespace) -> int:
-    """Run survival-fuzzing binary mutation over .text and .rodata."""
-    if args.text_only and args.rodata_only:
-        print("Error: --text-only and --rodata-only cannot be used together.", file=sys.stderr)
-        return 1
-
-    ensure_prerequisites(verbose=args.verbose)
-    probe_path, probe_clean_path = _ensure_probe_samples(verbose=args.verbose)
-    trial_path = SAMPLES_DIR / "probe_trial.mp4"
-
-    raw_libs = [lib.strip() for lib in args.libs.split(",") if lib.strip()]
-    if not raw_libs:
-        print("Error: --libs must specify at least one library.", file=sys.stderr)
-        return 1
-
-    if args.text_only:
-        allowed_modes = ["text-nudge"]
-    elif args.rodata_only:
-        allowed_modes = ["raw-rodata"]
-    else:
-        allowed_modes = ["text-nudge", "raw-rodata"]
-
-    elf_lab = _import_elf_lab()
-    available_libs = elf_lab.discover_baseline_libs(WORK_BASELINE)
-    libs = elf_lab._resolve_lib_names(raw_libs, available_libs) if available_libs else raw_libs
-
-    # Reset work/patched/ from baseline before starting
-    run_checked([sys.executable, str(ELF_LAB_PATH), "reset"], quiet=not args.verbose)
-
-    # Pre-load .text candidate caches and .rodata section info
-    text_cache: dict[str, list[list[object]]] = {}
-    rodata_secs: dict[str, Any] = {}
-    for lib_name in libs:
-        lib_path = WORK_BASELINE / lib_name
-        if not lib_path.exists():
-            print(f"Error: library not found in baseline: {lib_path}", file=sys.stderr)
-            return 1
-        if "text-nudge" in allowed_modes:
-            if args.verbose:
-                print(f"[mutate] Loading .text index for {lib_name}...", file=sys.stderr)
-            text_cache[lib_name] = elf_lab.load_text_candidates(lib_name)
-        if "raw-rodata" in allowed_modes:
-            ro_sec = elf_lab.read_elf_sections(lib_path, (".rodata",)).get(".rodata")
-            if ro_sec is not None:
-                rodata_secs[lib_name] = ro_sec
-
-    rng = random.Random(args.seed)
-    env = build_runtime_env(use_hooks=False, hooks_env={}, verbose=False)
-    ffmpeg_bin = WORK_PATCHED / "ffmpeg"
-    transcode_cmd = [
-        str(ffmpeg_bin),
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
-        "-i",
-        str(probe_path),
-        "-c:v",
-        "libx264",
-        "-pix_fmt",
-        "yuv420p",
-        "-b:v",
-        "1200k",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "128k",
-        str(trial_path),
-    ]
-
-    surviving: list[dict[str, Any]] = []
-    prev_psnr: float | None = None
-    prev_aud_rms: float | None = None
-    min_aud_step = 0.001
-    print(
-        f"[mutate] Starting survival-fuzzing: trials={args.trials}, keep={args.keep}, "
-        f"seed={args.seed}, target={args.target}, max_psnr={args.max_psnr}, "
-        f"min_aud_rms={args.min_aud_rms}, min_step={args.min_step}, "
-        f"modes={','.join(allowed_modes)}, libs={','.join(libs)}"
-    )
-
-    for trial in range(1, args.trials + 1):
-        if len(surviving) >= args.keep:
-            break
-
-        mode = rng.choice(allowed_modes)
-        lib_name = rng.choice(libs)
-        patched_lib = WORK_PATCHED / lib_name
-        buf = bytearray(patched_lib.read_bytes())
-
-        rec: dict[str, Any] | None = None
-        if mode == "text-nudge":
-            cands = text_cache.get(lib_name, [])
-            if cands:
-                rec = elf_lab._mutate_text_nudge_one(buf, lib_name, cands, rng)
-        elif mode == "raw-rodata":
-            ro_sec = rodata_secs.get(lib_name)
-            if ro_sec is not None:
-                rec = elf_lab._mutate_raw_rodata_one(buf, ro_sec, lib_name, 0.35, rng)
-
-        if rec is None:
-            if args.verbose:
-                print(f"[trial {trial}/{args.trials}] {lib_name} ({mode}): no candidate found, skipping.")
-            continue
-
-        patched_lib.write_bytes(buf)
-        if trial_path.exists():
-            trial_path.unlink()
-
-        status = "ok"
-        try:
-            proc = subprocess.run(transcode_cmd, env=env, timeout=5.0, capture_output=True)
-            if proc.returncode != 0 or not trial_path.exists():
-                status = f"crash(rc={proc.returncode})"
-        except subprocess.TimeoutExpired:
-            status = "timeout"
-
-        psnr_db = float("nan")
-        ssim_all = float("nan")
-        aud_rms = float("nan")
-
-        if status == "ok":
-            try:
-                probe = probe_media(trial_path)
-                streams = probe.get("streams", [])
-                fmt = probe.get("format", {})
-                has_v = any(s.get("codec_type") == "video" for s in streams)
-                has_a = any(s.get("codec_type") == "audio" for s in streams)
-                dur = float(fmt.get("duration", 0.0))
-                if not (has_v and has_a and dur > 0.1):
-                    status = "invalid-probe"
-                else:
-                    psnr_db, ssim_all = measure_psnr_ssim(trial_path, probe_clean_path)
-                    aud_rms, _ = measure_audio_diff(trial_path, probe_clean_path)
-            except (subprocess.SubprocessError, ValueError, json.JSONDecodeError):
-                status = "probe-error"
-
-        video_hit = (
-            math.isfinite(psnr_db)
-            and psnr_db <= args.max_psnr
-            and (prev_psnr is None or (prev_psnr - psnr_db) >= args.min_step)
-        )
-        audio_hit = (
-            math.isfinite(aud_rms)
-            and aud_rms >= args.min_aud_rms
-            and (prev_aud_rms is None or (aud_rms - prev_aud_rms) >= min_aud_step)
-        )
-
-        if args.target == "video":
-            target_hit = video_hit
-        elif args.target == "audio":
-            target_hit = audio_hit
-        elif args.target == "both":
-            target_hit = video_hit and audio_hit
-        else:
-            target_hit = video_hit or audio_hit
-
-        altered = status == "ok" and target_hit
-
-        if altered:
-            if math.isfinite(psnr_db):
-                prev_psnr = psnr_db if prev_psnr is None else min(prev_psnr, psnr_db)
-            if math.isfinite(aud_rms):
-                prev_aud_rms = aud_rms if prev_aud_rms is None else max(prev_aud_rms, aud_rms)
-            rec["trial"] = trial
-            rec["psnr_db"] = round(psnr_db, 3) if math.isfinite(psnr_db) else None
-            rec["ssim"] = round(ssim_all, 5) if math.isfinite(ssim_all) else None
-            rec["aud_rms"] = round(aud_rms, 6) if math.isfinite(aud_rms) else None
-            surviving.append(rec)
-            print(
-                f"[keep {len(surviving)}/{args.keep}] trial={trial} {lib_name} {rec['offset']} "
-                f"({rec['category']}) {rec['description']} | {rec['orig_hex']}->{rec['new_hex']} | "
-                f"PSNR={psnr_db:.2f}dB SSIM={ssim_all:.5f} AudRMS={aud_rms:.5f}"
-            )
-        else:
-            _revert_binary_patch(patched_lib, rec)
-            if args.verbose or status != "ok":
-                reason = (
-                    status
-                    if status != "ok"
-                    else f"filtered(target={args.target} PSNR={psnr_db:.2f}dB AudRMS={aud_rms:.5f})"
-                )
-                print(
-                    f"[drop] trial={trial} {lib_name} {rec['offset']} ({rec['category']}) -> {reason}"
-                )
-
-    if trial_path.exists():
-        trial_path.unlink()
-
-    save_path = Path(args.save)
-    if not save_path.is_absolute():
-        save_path = REPO_ROOT / save_path
-    save_path.parent.mkdir(parents=True, exist_ok=True)
-
-    manifest = {
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "mode": "mutate",
-        "seed": args.seed,
-        "libs": libs,
-        "trials_run": min(args.trials, trial if args.trials > 0 else 0),
-        "mutation_count": len(surviving),
-        "mutations": surviving,
-    }
-    save_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    (WORK_PATCHED / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-
-    print(f"\n[mutate] Kept {len(surviving)} surviving mutation(s). Saved manifest to {save_path}")
-    return 0
-
-
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI argument parser."""
     parser = argparse.ArgumentParser(
@@ -913,7 +588,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--elf-mode", help="ELF mutation mode or comma-separated modes")
     p_run.add_argument("--elf-intensity", type=float, help="ELF mutation intensity (0.0-1.0)")
     p_run.add_argument("--elf-libs", help="Comma-separated target libraries for ELF mutations")
-    p_run.add_argument("--manifest", help="Path to saved mutation manifest JSON to apply")
     p_run.add_argument("--no-elf", action="store_true", help="Disable ELF table mutations")
     p_run.add_argument("--no-hooks", action="store_true", help="Disable LD_PRELOAD runtime hooks")
     p_run.add_argument("--segments", help="Time-segment schedule (CORRU_SEGMENTS), supports preset=<name>")
@@ -924,27 +598,6 @@ def build_parser() -> argparse.ArgumentParser:
         p_run.add_argument(flag, type=float, dest=f"hook_{field}", help=f"Override {HOOK_FIELDS[field]}")
     p_run.add_argument("ffmpeg_args", nargs=argparse.REMAINDER, help="FFmpeg arguments after '--'")
     p_run.set_defaults(func=cmd_run)
-
-    default_mutate_libs = _resolve_default_mutate_libs()
-    p_mutate = sub.add_parser("mutate", help="Discover surviving .text/.rodata binary mutations via fuzzing")
-    p_mutate.add_argument(
-        "--libs",
-        default=",".join(default_mutate_libs),
-        help=f"Comma-separated libraries (default: {','.join(default_mutate_libs)})",
-    )
-    p_mutate.add_argument("--trials", type=int, default=16, help="Maximum mutation trials (default: 16)")
-    p_mutate.add_argument("--keep", type=int, default=4, help="Stop after keeping K mutations (default: 4)")
-    p_mutate.add_argument("--seed", type=int, default=42, help="PRNG seed (default: 42)")
-    p_mutate.add_argument("--max-psnr", type=float, default=42.0, help="Maximum allowed PSNR (dB) vs clean for a video hit (default: 42.0)")
-    p_mutate.add_argument("--min-aud-rms", type=float, default=0.002, help="Minimum required AudRMS vs clean for an audio hit (default: 0.002)")
-    p_mutate.add_argument("--min-step", type=float, default=0.5, help="Minimum additional PSNR drop (dB) relative to previous surviving state (default: 0.5)")
-    p_mutate.add_argument("--target", choices=("any", "video", "audio", "both"), default="any", help="Required hit target: any, video, audio, or both (default: any)")
-    p_mutate.add_argument("--include-text", action="store_true", help="Include .text instruction mutations (default)")
-    p_mutate.add_argument("--text-only", action="store_true", help="Only mutate .text instructions")
-    p_mutate.add_argument("--rodata-only", action="store_true", help="Only mutate .rodata slots")
-    p_mutate.add_argument("--save", default="work/mutations/latest.json", help="Output manifest path (default: work/mutations/latest.json)")
-    p_mutate.add_argument("--verbose", action="store_true", help="Enable verbose logging")
-    p_mutate.set_defaults(func=cmd_mutate)
 
     p_demo = sub.add_parser("demo", help="Generate synthetic sample, transcode 3 presets, and measure PSNR/SSIM")
     p_demo.add_argument("--seed", type=int, default=42, help="PRNG seed (default: 42)")

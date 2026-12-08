@@ -149,10 +149,6 @@ html, body {
   }
 }
 
-.mutate-panel {
-  max-width: 760px;
-}
-
 .form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -834,47 +830,6 @@ video {
 .metric strong {
   font-family: var(--mono);
   font-size: 13px;
-}
-
-.manifest-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 220px;
-  overflow-y: auto;
-}
-
-.manifest-item {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  background: var(--panel-alt);
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  padding: 6px 8px;
-  font-family: var(--mono);
-  font-size: 11px;
-}
-
-.manifest-info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  overflow: hidden;
-}
-
-.manifest-name {
-  color: var(--text);
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.manifest-sub {
-  color: var(--muted);
-  font-size: 10px;
 }
 
 .log-box {

@@ -71,7 +71,6 @@ Available options for `run`:
 - `--intensity <float>`: Set `CORRU_INTENSITY` between `0.0` and `4.0`.
 - `--elf-mode <mode>`: Set the ELF mutation mode (`quant-skew`, `zigzag-swap`, `rodata-nudge`, `float-drift`, `raw-rodata`, `text-nudge`, `simd-warp`, `all`, or a comma-separated list).
 - `--elf-intensity <float>`: Set the ELF mutation intensity between `0.0` and `1.0`.
-- `--manifest <path>`: Apply a saved mutation manifest file to `work/patched/`.
 - `--no-elf`: Disable ELF table mutations.
 - `--no-hooks`: Disable runtime hooks.
 - `--segments <str>`: Set a time-segment schedule for `CORRU_SEGMENTS`.
@@ -137,43 +136,6 @@ Then pass the duration of Clip A in seconds to `--mosh-cut`:
 In the Web UI, select Clip B in the `Datamosh A -> B` panel.
 The Web UI concatenates Clip A and Clip B automatically.
 The Web UI sets `--mosh-cut` to the duration of Clip A.
-
-### `mutate`
-
-Test random binary mutations in `.text` and `.rodata` sections to find surviving mutations that alter video or audio output without runtime hooks:
-
-```bash
-./corru mutate --trials 16 --keep 4 --seed 42
-```
-
-The command restores `work/patched/` from `work/baseline/` before the first trial.
-Each trial applies one candidate mutation, runs a 0.8-second transcode with a 5-second timeout, and verifies the output with `ffprobe`.
-The command keeps a candidate mutation if the transcode succeeds and the output meets the `--target`, threshold, and step rules.
-For a video hit, the PSNR must be at or below `--max-psnr` and must drop by at least `--min-step` dB from the previous kept state.
-For an audio hit, the audio RMS difference must be at or above `--min-aud-rms` and must increase by at least `0.001` from the previous kept state.
-The command reverts a candidate mutation if the transcode fails, times out, or does not meet the filter rules.
-The command writes all kept mutations to a manifest file.
-
-Available options for `mutate`:
-- `--libs <list>`: Set a comma-separated list of target libraries (default: `libswscale.so.9,libswresample.so.6,libavcodec.so.62,libx264.so.165`).
-- `--trials <int>`: Set the maximum number of mutation trials (default: `16`).
-- `--keep <int>`: Stop after the command keeps `<int>` mutations (default: `4`).
-- `--seed <int>`: Set the random seed (default: `42`).
-- `--max-psnr <float>`: Set the maximum PSNR in dB against the clean output for a video hit (default: `42.0`).
-- `--min-aud-rms <float>`: Set the minimum audio RMS difference against the clean output for an audio hit (default: `0.002`).
-- `--min-step <float>`: Set the minimum additional PSNR drop in dB relative to the previous kept state (default: `0.5`).
-- `--target <mode>`: Select the required hit target: `any`, `video`, `audio`, or `both` (default: `any`).
-- `--include-text`: Include `.text` instruction mutations (default).
-- `--text-only`: Mutate only `.text` instructions.
-- `--rodata-only`: Mutate only `.rodata` bytes.
-- `--save <path>`: Set the output manifest file path (default: `work/mutations/latest.json`).
-- `--verbose`: Print details for dropped trials.
-
-Replay a saved manifest with `run`:
-
-```bash
-./corru run --manifest work/mutations/latest.json --no-hooks -- -y -i input.mp4 output.mp4
-```
 
 ### `demo`
 
