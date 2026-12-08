@@ -14,7 +14,6 @@
       "CORRU_TEMPORAL_ECHO": 0.18,
       "CORRU_AUDIO_DRIFT": 0.18,
       "CORRU_AUDIO_CRUSH": 0.10,
-      "CORRU_AUDIO_PACKET": 0.0,
       "CORRU_PACKET_NIBBLE": 0.0
     }
   },
@@ -33,7 +32,6 @@
       "CORRU_TEMPORAL_ECHO": 0.0,
       "CORRU_AUDIO_DRIFT": 0.15,
       "CORRU_AUDIO_CRUSH": 0.0,
-      "CORRU_AUDIO_PACKET": 0.0,
       "CORRU_PACKET_NIBBLE": 0.0
     }
   },
@@ -52,7 +50,6 @@
       "CORRU_TEMPORAL_ECHO": 0.0,
       "CORRU_AUDIO_DRIFT": 0.0,
       "CORRU_AUDIO_CRUSH": 0.25,
-      "CORRU_AUDIO_PACKET": 0.15,
       "CORRU_PACKET_NIBBLE": 0.20
     }
   },
@@ -71,7 +68,6 @@
       "CORRU_TEMPORAL_ECHO": 0.45,
       "CORRU_AUDIO_DRIFT": 0.45,
       "CORRU_AUDIO_CRUSH": 0.15,
-      "CORRU_AUDIO_PACKET": 0.0,
       "CORRU_AUDIO_STUTTER": 0.18,
       "CORRU_AUDIO_FEEDBACK": 0.12,
       "CORRU_AUDIO_FOLD": 0.10,
@@ -89,7 +85,7 @@
     "hooks": {}
   },
   "audio-warp": {
-    "description": "Audio resampling float constant drift paired with runtime audio sample drift, crush, and packet nudges.",
+    "description": "Audio resampling float constant drift paired with runtime audio sample drift and crush.",
     "elf_mode": "float-drift",
     "elf_intensity": 0.25,
     "elf_libs": ["libswresample.so.6"],
@@ -103,7 +99,6 @@
       "CORRU_TEMPORAL_ECHO": 0.0,
       "CORRU_AUDIO_DRIFT": 0.65,
       "CORRU_AUDIO_CRUSH": 0.35,
-      "CORRU_AUDIO_PACKET": 0.20,
       "CORRU_AUDIO_STUTTER": 0.40,
       "CORRU_AUDIO_FEEDBACK": 0.45,
       "CORRU_AUDIO_FOLD": 0.35,
@@ -133,7 +128,6 @@
       "CORRU_HEADER_META": 0.20,
       "CORRU_AUDIO_DRIFT": 0.30,
       "CORRU_AUDIO_CRUSH": 0.25,
-      "CORRU_AUDIO_PACKET": 0.15,
       "CORRU_AUDIO_STUTTER": 0.25,
       "CORRU_AUDIO_FEEDBACK": 0.25,
       "CORRU_AUDIO_FOLD": 0.20,
@@ -157,7 +151,6 @@
       "CORRU_TEMPORAL_ECHO": 0.20,
       "CORRU_AUDIO_DRIFT": 0.25,
       "CORRU_AUDIO_CRUSH": 0.20,
-      "CORRU_AUDIO_PACKET": 0.10,
       "CORRU_AUDIO_STUTTER": 0.65,
       "CORRU_AUDIO_FEEDBACK": 0.60,
       "CORRU_AUDIO_FOLD": 0.55,
@@ -197,7 +190,7 @@
     }
   },
   "header-crime": {
-    "description": "Erratic PTS/DTS timing, skewed frame colorspace/SAR and container metadata, frame freeze/skip chaos, and audio stutter/packet nudges.",
+    "description": "Erratic PTS/DTS timing, skewed frame colorspace/SAR and container metadata, frame freeze/skip chaos, and audio stutter.",
     "elf_mode": "float-drift",
     "elf_intensity": 0.18,
     "elf_libs": ["libavcodec.so.62"],
@@ -207,8 +200,7 @@
       "CORRU_HEADER_PTS": 0.65,
       "CORRU_HEADER_META": 0.75,
       "CORRU_FRAME_CHAOS": 0.45,
-      "CORRU_AUDIO_STUTTER": 0.35,
-      "CORRU_AUDIO_PACKET": 0.25
+      "CORRU_AUDIO_STUTTER": 0.35
     }
   },
   "datamosh": {
@@ -270,7 +262,7 @@
     }
   },
   "bitstream-rot": {
-    "description": "NAL unit smashing, reference frame desync, bitstream chopping, memory buffer poisoning, and audio packet nudges.",
+    "description": "NAL unit smashing, reference frame desync, bitstream chopping, and memory buffer poisoning.",
     "elf_mode": ["quant-skew", "zigzag-swap"],
     "elf_intensity": 0.22,
     "elf_libs": ["libavcodec.so.62", "libx264.so.165"],
@@ -280,12 +272,11 @@
       "CORRU_NAL_SMASH": 0.55,
       "CORRU_REF_DESYNC": 0.50,
       "CORRU_BITSTREAM_CHOP": 0.45,
-      "CORRU_MEM_POISON": 0.40,
-      "CORRU_AUDIO_PACKET": 0.30
+      "CORRU_MEM_POISON": 0.40
     }
   },
   "nuclear": {
-    "description": "All 35 runtime corruption hooks active at balanced-heavy levels paired with full ELF binary-table mutation.",
+    "description": "All 34 runtime corruption hooks active at balanced-heavy levels paired with full ELF binary-table mutation.",
     "elf_mode": "all",
     "elf_intensity": 0.35,
     "elf_libs": [],
@@ -305,7 +296,6 @@
       "CORRU_HEADER_META": 0.35,
       "CORRU_AUDIO_DRIFT": 0.45,
       "CORRU_AUDIO_CRUSH": 0.40,
-      "CORRU_AUDIO_PACKET": 0.25,
       "CORRU_AUDIO_STUTTER": 0.45,
       "CORRU_AUDIO_FEEDBACK": 0.40,
       "CORRU_AUDIO_FOLD": 0.35,

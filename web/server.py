@@ -81,7 +81,6 @@ HOOK_FIELDS = [
     "header_meta",
     "audio_drift",
     "audio_crush",
-    "audio_packet",
     "audio_stutter",
     "audio_feedback",
     "audio_fold",

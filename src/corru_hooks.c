@@ -54,7 +54,6 @@ typedef struct {
     double header_meta;
     double audio_drift;
     double audio_crush;
-    double audio_packet;
     double audio_stutter;
     double audio_feedback;
     double audio_fold;
@@ -117,7 +116,6 @@ static CorruConfig g_cfg = {
     .header_meta = 0.0,
     .audio_drift = 0.0,
     .audio_crush = 0.0,
-    .audio_packet = 0.0,
     .audio_stutter = 0.0,
     .audio_feedback = 0.0,
     .audio_fold = 0.0,
@@ -446,7 +444,6 @@ static void corru_set_field_by_name(CorruConfig *cfg, const char *key, double va
         {"header_meta", &cfg->header_meta, 0.0, 1.0},
         {"audio_drift", &cfg->audio_drift, 0.0, 2.0},
         {"audio_crush", &cfg->audio_crush, 0.0, 1.0},
-        {"audio_packet", &cfg->audio_packet, 0.0, 1.0},
         {"audio_stutter", &cfg->audio_stutter, 0.0, 1.0},
         {"audio_feedback", &cfg->audio_feedback, 0.0, 1.0},
         {"audio_fold", &cfg->audio_fold, 0.0, 1.0},
@@ -632,7 +629,6 @@ static void corru_init_impl(void) {
     g_cfg.header_meta = env_double("CORRU_HEADER_META", 0.0, 0.0, 1.0);
     g_cfg.audio_drift = env_double("CORRU_AUDIO_DRIFT", 0.0, 0.0, 2.0);
     g_cfg.audio_crush = env_double("CORRU_AUDIO_CRUSH", 0.0, 0.0, 1.0);
-    g_cfg.audio_packet = env_double("CORRU_AUDIO_PACKET", 0.0, 0.0, 1.0);
     g_cfg.audio_stutter = env_double("CORRU_AUDIO_STUTTER", 0.0, 0.0, 1.0);
     g_cfg.audio_feedback = env_double("CORRU_AUDIO_FEEDBACK", 0.0, 0.0, 1.0);
     g_cfg.audio_fold = env_double("CORRU_AUDIO_FOLD", 0.0, 0.0, 1.0);
@@ -710,7 +706,7 @@ static void corru_init_impl(void) {
         fprintf(stderr,
                 "[corru] init seed=0x%llx intensity=%.2f chroma=%.2f luma=%.2f "
                 "cmatrix=%.2f jitter=%.2f echo=%.2f bprot=%.2f blkscr=%.2f tear=%.2f "
-                "fchaos=%.2f hpts=%.2f hmeta=%.2f audio=%.2f acrush=%.2f apkt=%.2f "
+                "fchaos=%.2f hpts=%.2f hmeta=%.2f audio=%.2f acrush=%.2f "
                 "astutter=%.2f afb=%.2f afold=%.2f astereo=%.2f apitch=%.2f pkt=%.2f "
                 "cswap=%.2f ftrail=%.2f ering=%.2f pmelt=%.2f ihell=%.2f "
                 "arobot=%.2f arev=%.2f aclip=%.2f drot=%.2f dskip=%.2f\n",
@@ -719,7 +715,7 @@ static void corru_init_impl(void) {
                 g_cfg.slice_jitter, g_cfg.temporal_echo, g_cfg.bitplane_rot,
                 g_cfg.block_scramble, g_cfg.scanline_tear, g_cfg.frame_chaos,
                 g_cfg.header_pts, g_cfg.header_meta, g_cfg.audio_drift,
-                g_cfg.audio_crush, g_cfg.audio_packet, g_cfg.audio_stutter,
+                g_cfg.audio_crush, g_cfg.audio_stutter,
                 g_cfg.audio_feedback, g_cfg.audio_fold, g_cfg.audio_stereo,
                 g_cfg.audio_pitch, g_cfg.packet_nibble,
                 g_cfg.chroma_swap, g_cfg.feedback_trail, g_cfg.edge_ring,
@@ -2917,26 +2913,6 @@ int avcodec_receive_packet(AVCodecContext *avctx, AVPacket *avpkt) {
                         }
                         uint8_t bit = (uint8_t)(1u << (xorshift64(&rng2) % 4u));
                         avpkt->data[pos] ^= bit;
-                    }
-                }
-            }
-        }
-
-        if (avctx && avctx->codec_type == AVMEDIA_TYPE_AUDIO &&
-            avpkt->data && avpkt->size > 40 && cfg.audio_packet > 0.0) {
-            double strength = corru_eff(cfg.audio_packet, cfg.intensity);
-            uint64_t rng3 = cfg.seed ^ (pid * 0x9e3779b97f4a7c15ULL) ^ 0x41504b54ULL;
-            if ((xorshift64(&rng3) % 1000u) < (uint64_t)(strength * 1000.0)) {
-                int start = avpkt->size / 2;
-                if (start < 24) start = 24;
-                int end = avpkt->size - 4;
-                if (end > start + 4) {
-                    int span = end - start;
-                    int n_bytes = 1 + (int)(strength * 4.0);
-                    for (int i = 0; i < n_bytes; i++) {
-                        int pos = start + (int)(xorshift64(&rng3) % (uint64_t)span);
-                        int delta = (xorshift64(&rng3) & 1u) ? 1 : -1;
-                        avpkt->data[pos] = (uint8_t)(avpkt->data[pos] + delta);
                     }
                 }
             }
