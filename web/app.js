@@ -416,6 +416,65 @@
       const trig = el.querySelector(".menu-trigger");
       if (trig) trig.setAttribute("aria-expanded", "false");
     });
+    closeContextMenu();
+  }
+
+  function closeContextMenu() {
+    const menu = $("nle-context-menu");
+    if (!menu) return;
+    menu.classList.add("hidden");
+    menu.innerHTML = "";
+  }
+
+  function openContextMenu(x, y, items) {
+    const menu = $("nle-context-menu");
+    if (!menu || !items || items.length === 0) return;
+    closeAllMenus();
+    menu.innerHTML = "";
+    for (const item of items) {
+      if (item.sep) {
+        const sep = document.createElement("div");
+        sep.className = "ctx-sep";
+        sep.setAttribute("role", "separator");
+        menu.appendChild(sep);
+        continue;
+      }
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ctx-item";
+      btn.setAttribute("role", "menuitem");
+      if (item.danger) btn.classList.add("ctx-danger");
+      if (item.disabled) btn.disabled = true;
+
+      const labelSpan = document.createElement("span");
+      labelSpan.textContent = item.checked ? `\u2713 ${item.label}` : item.label;
+      btn.appendChild(labelSpan);
+
+      if (item.kbd) {
+        const kbd = document.createElement("kbd");
+        kbd.className = "ctx-kbd";
+        kbd.textContent = item.kbd;
+        btn.appendChild(kbd);
+      }
+
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        closeContextMenu();
+        if (item.onClick) item.onClick();
+      });
+      menu.appendChild(btn);
+    }
+
+    menu.style.left = "0px";
+    menu.style.top = "0px";
+    menu.classList.remove("hidden");
+
+    const pad = 6;
+    const rect = menu.getBoundingClientRect();
+    const left = Math.max(pad, Math.min(x, window.innerWidth - rect.width - pad));
+    const top = Math.max(pad, Math.min(y, window.innerHeight - rect.height - pad));
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
   }
 
   function openMenu(item) {
@@ -1890,6 +1949,8 @@
       const eff = v2EffDur(c);
       const el = document.createElement("div");
       el.className = "nle-clip nle-clip-v2";
+      el.dataset.clipTrack = "v2";
+      el.dataset.clipId = String(c.id);
       if (state.selection.type === "v2" && state.selection.id === c.id) el.classList.add("selected");
       el.style.left = `${((start / dur) * 100).toFixed(3)}%`;
       el.style.width = `${Math.max(1.2, (eff / dur) * 100).toFixed(3)}%`;
@@ -1945,6 +2006,8 @@
       const clipEnd = start + eff;
       const el = document.createElement("div");
       el.className = "nle-clip nle-clip-v1";
+      el.dataset.clipTrack = "v1";
+      el.dataset.clipId = String(c.id);
       if (state.selection.type === "v1" && state.selection.id === c.id) el.classList.add("selected");
       el.style.left = `${((start / dur) * 100).toFixed(3)}%`;
       el.style.width = `${Math.max(1.2, (eff / dur) * 100).toFixed(3)}%`;
@@ -1999,7 +2062,8 @@
         if (nextStart - clipEnd <= 0.08) {
           const seam = document.createElement("button");
           seam.type = "button";
-          seam.className = "nle-cut-seam";
+          seam.className = "nle-cut-seam nle-seam-btn";
+          seam.dataset.seamId = String(c.id);
           if (c.mosh_after) seam.classList.add("mosh");
           if (state.selection.type === "seam" && state.selection.id === c.id) seam.classList.add("selected");
           seam.style.left = `${((clipEnd / dur) * 100).toFixed(3)}%`;
@@ -2028,6 +2092,8 @@
       const eff = a1EffDur(c);
       const el = document.createElement("div");
       el.className = "nle-clip nle-clip-a1";
+      el.dataset.clipTrack = "a1";
+      el.dataset.clipId = String(c.id);
       if (state.selection.type === "a1" && state.selection.id === c.id) el.classList.add("selected");
       el.style.left = `${((start / dur) * 100).toFixed(3)}%`;
       el.style.width = `${Math.max(1.2, (eff / dur) * 100).toFixed(3)}%`;
@@ -2080,6 +2146,7 @@
     state.segments.forEach((seg, idx) => {
       const el = document.createElement("div");
       el.className = "nle-segment";
+      el.dataset.segId = String(seg.id);
       if (seg.mode === "none") el.classList.add("clean");
       if (state.selection.type === "fx" && state.selection.id === seg.id) el.classList.add("selected");
       el.style.left = `${((seg.start / dur) * 100).toFixed(3)}%`;
@@ -2133,7 +2200,292 @@
     return ratio * getTimelineDuration();
   }
 
+  function buildNleContextMenuItems(e, clickSec) {
+    const seamBtn = e.target.closest(".nle-seam-btn, .nle-cut-seam");
+    if (seamBtn) {
+      const seamId = Number(seamBtn.dataset.seamId);
+      const clip = state.v1.find((c) => c.id === seamId);
+      if (!clip) return [];
+      selectItem("seam", seamId);
+      return [
+        {
+          label: "Toggle Datamosh",
+          kbd: "M",
+          checked: Boolean(clip.mosh_after),
+          onClick: () => toggleMoshSeam(),
+        },
+        { sep: true },
+        ...[0.35, 0.75, 1.0].map((val) => ({
+          label: `Bloom ${val.toFixed(2)}`,
+          checked: Math.abs((clip.bloom ?? 0.75) - val) < 0.01,
+          onClick: () => {
+            pushHistory();
+            clip.bloom = val;
+            renderAll();
+          },
+        })),
+      ];
+    }
+
+    const clipEl = e.target.closest("[data-clip-track]");
+    if (clipEl) {
+      const trackType = clipEl.dataset.clipTrack;
+      const clipId = Number(clipEl.dataset.clipId);
+      const list = trackType === "v1" ? state.v1 : trackType === "v2" ? state.v2 : state.a1;
+      const clip = list.find((c) => c.id === clipId);
+      if (!clip) return [];
+      selectItem(trackType, clipId);
+
+      let winStart = Math.max(0, clip.timeline_start || 0);
+      let eff = 0;
+      if (trackType === "v1") {
+        const win = getV1ClipWindow(clip.id);
+        if (win) {
+          winStart = win.start;
+          eff = win.end - win.start;
+        }
+      } else if (trackType === "v2") {
+        eff = v2EffDur(clip);
+      } else {
+        eff = a1EffDur(clip);
+      }
+      const canSplit = clickSec > winStart + MIN_CLIP_LEN && clickSec < winStart + eff - MIN_CLIP_LEN;
+
+      const items = [
+        {
+          label: `Split at ${clickSec.toFixed(2)}s`,
+          kbd: "S",
+          disabled: !canSplit,
+          onClick: () => splitClipAtTime(trackType, clip, clickSec),
+        },
+        {
+          label: "Duplicate",
+          kbd: "Ctrl+D",
+          onClick: () => duplicateSelected(),
+        },
+        {
+          label: "Reverse",
+          kbd: "R",
+          checked: Boolean(clip.reverse),
+          onClick: () => toggleReverseSelected(),
+        },
+        { sep: true },
+        ...[0.5, 1, 2].map((spd) => ({
+          label: `Speed ${spd}\u00D7`,
+          checked: Math.abs((clip.speed || 1) - spd) < 0.01,
+          onClick: () => {
+            pushHistory();
+            clip.speed = spd;
+            renderAll();
+          },
+        })),
+      ];
+
+      if (trackType === "v1" || trackType === "v2") {
+        items.push(
+          { sep: true },
+          {
+            label: "Flip H",
+            checked: Boolean(clip.flip_h),
+            onClick: () => {
+              pushHistory();
+              clip.flip_h = !clip.flip_h;
+              renderAll();
+            },
+          },
+          {
+            label: clip.mute ? "Unmute" : "Mute",
+            onClick: () => {
+              pushHistory();
+              clip.mute = !clip.mute;
+              renderAll();
+            },
+          }
+        );
+      }
+
+      if (trackType === "v1") {
+        items.push(
+          { sep: true },
+          {
+            label: "Toggle Datamosh Seam",
+            kbd: "M",
+            onClick: () => toggleMoshSeam(),
+          },
+          {
+            label: "Auto-YTP Chop",
+            onClick: () => autoYtpChop(clip.id),
+          }
+        );
+      }
+
+      items.push(
+        { sep: true },
+        {
+          label: "Delete",
+          kbd: "Del",
+          danger: true,
+          onClick: () => deleteSelected(false),
+        }
+      );
+      if (trackType === "v1") {
+        items.push({
+          label: "Ripple Delete",
+          danger: true,
+          onClick: () => deleteSelected(true),
+        });
+      }
+      return items;
+    }
+
+    const segEl = e.target.closest(".nle-segment");
+    if (segEl) {
+      const segId = Number(segEl.dataset.segId);
+      const seg = state.segments.find((s) => s.id === segId);
+      if (!seg) return [];
+      selectItem("fx", segId);
+      const canSplitFx = clickSec > seg.start + MIN_SEG_LEN && clickSec < seg.end - MIN_SEG_LEN;
+      return [
+        {
+          label: `Split FX at ${clickSec.toFixed(2)}s`,
+          kbd: "S",
+          disabled: !canSplitFx,
+          onClick: () => {
+            pushHistory();
+            const right = {
+              id: state.nextId++,
+              start: round2(clickSec),
+              end: seg.end,
+              mode: seg.mode,
+              hooks: cloneHooks(seg.hooks),
+            };
+            seg.end = round2(clickSec);
+            state.segments.push(right);
+            sortSegments();
+            selectItem("fx", right.id);
+            renderAll();
+          },
+        },
+        {
+          label: "Toggle Clean",
+          checked: seg.mode === "none",
+          onClick: () => {
+            pushHistory();
+            seg.mode = seg.mode === "none" ? "custom" : "none";
+            renderFxInspector();
+            renderFxTrack();
+            updateHooksTargetUI();
+          },
+        },
+        { sep: true },
+        {
+          label: "Zero Hooks",
+          onClick: () => zeroAllHooks(),
+        },
+        {
+          label: "Randomize",
+          onClick: () => {
+            pushHistory();
+            loadHooksIntoUI(buildRandomHooks());
+            markSelectedSegmentCustom();
+          },
+        },
+        {
+          label: "Chaos",
+          onClick: () => {
+            pushHistory();
+            loadHooksIntoUI(buildChaosHooks());
+            markSelectedSegmentCustom();
+          },
+        },
+        { sep: true },
+        {
+          label: "Delete",
+          kbd: "Del",
+          danger: true,
+          onClick: () => deleteSelected(false),
+        },
+      ];
+    }
+
+    const trackEl = e.target.closest("#nle-v2-track, #nle-v1-track, #nle-a1-track, #nle-fx-track");
+    if (!trackEl) return [];
+
+    const trackId = trackEl.id;
+    const mediaItem = state.inputs.find((m) => m.path === state.selectedMediaPath);
+    const mediaLabel = mediaItem
+      ? mediaItem.name
+      : state.selectedMediaPath
+        ? state.selectedMediaPath.split("/").pop()
+        : "Media";
+
+    const items = [
+      {
+        label: `Seek Here (${clickSec.toFixed(2)}s)`,
+        onClick: () => seekSequenceTo(clickSec),
+      },
+    ];
+
+    if (trackId === "nle-v2-track" || trackId === "nle-v1-track" || trackId === "nle-a1-track") {
+      items.push({
+        label: `Add ${mediaLabel} Here`,
+        disabled: !state.selectedMediaPath,
+        onClick: () => {
+          if (!state.selectedMediaPath) return;
+          if (trackId === "nle-v1-track") addV1Clip(state.selectedMediaPath);
+          else if (trackId === "nle-v2-track") addV2Clip(state.selectedMediaPath, clickSec);
+          else if (trackId === "nle-a1-track") addA1Clip(state.selectedMediaPath, clickSec);
+        },
+      });
+    } else if (trackId === "nle-fx-track") {
+      items.push({
+        label: "Add FX Here",
+        onClick: () => {
+          seekSequenceTo(clickSec);
+          addFxSegment();
+        },
+      });
+    }
+
+    if (trackId === "nle-v1-track") {
+      items.push({
+        label: "Close Gaps",
+        disabled: state.v1.length === 0,
+        onClick: () => {
+          if (state.v1.length === 0) return;
+          pushHistory();
+          sortV1();
+          let cursor = 0;
+          for (const c of state.v1) {
+            c.timeline_start = round2(cursor);
+            cursor += v1EffDur(c);
+          }
+          renderAll();
+        },
+      });
+    }
+
+    items.push(
+      { sep: true },
+      {
+        label: "Undo",
+        kbd: "Ctrl+Z",
+        disabled: undoStack.length === 0,
+        onClick: () => undo(),
+      },
+      {
+        label: "Redo",
+        kbd: "Ctrl+Y",
+        disabled: redoStack.length === 0,
+        onClick: () => redo(),
+      }
+    );
+
+    return items;
+  }
+
   function startClipSlideDrag(e, trackType, clip) {
+    if (e.button !== 0) return;
     const area = $("nle-tracks-inner");
     const rect = area.getBoundingClientRect();
     const dur = getTimelineDuration();
@@ -2149,6 +2501,7 @@
   }
 
   function startClipTrimDrag(e, trackType, clip, side) {
+    if (e.button !== 0) return;
     const area = $("nle-tracks-inner");
     const rect = area.getBoundingClientRect();
     const dur = getTimelineDuration();
@@ -2167,6 +2520,7 @@
   }
 
   function startFxDrag(e, seg, mode) {
+    if (e.button !== 0) return;
     const area = $("nle-tracks-inner");
     const rect = area.getBoundingClientRect();
     const dur = getTimelineDuration();
@@ -2199,9 +2553,29 @@
 
     const ruler = $("nle-ruler");
     ruler.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
       state.dragState = { kind: "scrub" };
       seekSequenceTo(timeFromClientX(e.clientX));
     });
+
+    const tracksInner = $("nle-tracks-inner");
+    if (tracksInner) {
+      tracksInner.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        const rect = tracksInner.getBoundingClientRect();
+        const ratio = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+        const clickSec = round2(ratio * Math.max(1.0, totalDuration()));
+        const items = buildNleContextMenuItems(e, clickSec);
+        if (items.length > 0) openContextMenu(e.clientX, e.clientY, items);
+      });
+    }
+
+    document.addEventListener("pointerdown", (e) => {
+      if (!e.target.closest("#nle-context-menu")) {
+        closeContextMenu();
+      }
+    });
+    window.addEventListener("blur", closeContextMenu);
 
     $("nle-v2-track").addEventListener("mousedown", () => { state.lastClickedTrack = "v2"; });
     $("nle-v1-track").addEventListener("mousedown", () => { state.lastClickedTrack = "v1"; });
