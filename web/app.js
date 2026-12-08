@@ -161,6 +161,9 @@
     playheadSec: 0,
     pendingSeekOffset: null,
     pendingAutoPlay: false,
+    pendingV2SeekOffset: null,
+    previewRafId: null,
+    canvasSnapGuide: null,
     syncAB: false,
     loop: false,
     zoom: 1.0,
@@ -1512,6 +1515,192 @@
     return null;
   }
 
+  function getV2ClipAtTime(t) {
+    const isCovering = (c) => {
+      const start = Math.max(0, Number(c.timeline_start) || 0);
+      const end = start + v2EffDur(c);
+      return t >= start && t <= end;
+    };
+    if (state.selection.type === "v2") {
+      const sel = state.v2.find((c) => c.id === state.selection.id);
+      if (sel && isCovering(sel)) return sel;
+    }
+    for (let i = state.v2.length - 1; i >= 0; i--) {
+      if (isCovering(state.v2[i])) return state.v2[i];
+    }
+    return null;
+  }
+
+  function snapCoord(v) {
+    const c = clamp(v, 0, 1);
+    for (const target of [0.0, 0.5, 1.0]) {
+      if (Math.abs(c - target) <= 0.03) return target;
+    }
+    return round2(c);
+  }
+
+  function snapScale(v) {
+    const c = clamp(v, 0.1, 2.0);
+    for (const target of [0.25, 0.5, 1.0, 1.5, 2.0]) {
+      if (Math.abs(c - target) <= 0.03) return target;
+    }
+    return round2(c);
+  }
+
+  const BLEND_TO_COMPOSITE = {
+    normal: "source-over",
+    difference: "difference",
+    screen: "screen",
+    multiply: "multiply",
+    addition: "lighter",
+    overlay: "overlay",
+    exclusion: "exclusion",
+  };
+
+  function getV2DrawRect(v2, v2Vid, canvasW, canvasH) {
+    const vw = (v2Vid && v2Vid.videoWidth) || 640;
+    const vh = (v2Vid && v2Vid.videoHeight) || 360;
+    const dw = canvasW * clamp(Number(v2.scale ?? 1), 0.1, 2.0);
+    const dh = dw * (vh / vw);
+    const dx = (canvasW - dw) * clamp(Number(v2.x ?? 0.5), 0, 1);
+    const dy = (canvasH - dh) * clamp(Number(v2.y ?? 0.5), 0, 1);
+    return { dx, dy, dw, dh };
+  }
+
+  function syncV2PreviewVideo(v2, isPlaying) {
+    const v2Vid = $("v2-preview-video");
+    if (!v2Vid) return;
+    if (!v2) {
+      if (!v2Vid.paused) v2Vid.pause();
+      return;
+    }
+    const localOffset = Math.max(0, state.playheadSec - (Number(v2.timeline_start) || 0));
+    const spd = clamp(Number(v2.speed) || 1, 0.25, 4.0);
+    const rawTarget = v2.reverse
+      ? (Number(v2.out_sec) || 0) - localOffset * spd
+      : (Number(v2.in_sec) || 0) + localOffset * spd;
+    const maxD = Number(v2.maxDur) || rawTarget;
+    const targetSec = clamp(rawTarget, 0, maxD);
+    const meta = getInputMetaByPath(v2.path);
+    const targetUrl = meta ? meta.url : `/${v2.path}`;
+
+    if (v2Vid.dataset.clipSrc !== targetUrl) {
+      v2Vid.dataset.clipSrc = targetUrl;
+      state.pendingV2SeekOffset = targetSec;
+      v2Vid.src = targetUrl;
+      return;
+    }
+
+    if (v2Vid.readyState >= 1) {
+      const threshold = isPlaying ? 0.15 : 0.03;
+      const clampedTarget = clamp(targetSec, 0, v2Vid.duration || targetSec);
+      if (Math.abs(v2Vid.currentTime - clampedTarget) > threshold) {
+        v2Vid.currentTime = clampedTarget;
+      }
+      if (isPlaying) {
+        v2Vid.playbackRate = v2.reverse ? 1.0 : spd;
+        if (v2Vid.paused) v2Vid.play().catch(() => {});
+      } else if (!v2Vid.paused) {
+        v2Vid.pause();
+      }
+    }
+  }
+
+  function renderPreviewFrame() {
+    const canvas = $("sequence-canvas");
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const W = canvas.width;
+    const H = canvas.height;
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, W, H);
+
+    const srcVid = $("source-video");
+    const v2Vid = $("v2-preview-video");
+    const isPlaying = Boolean(srcVid && !srcVid.paused && !srcVid.ended);
+
+    const v1Hit = getV1ClipAtTime(state.playheadSec);
+    if (v1Hit && srcVid && srcVid.readyState >= 2) {
+      const vw = srcVid.videoWidth || W;
+      const vh = srcVid.videoHeight || H;
+      const scale = Math.min(W / vw, H / vh);
+      const dw = vw * scale;
+      const dh = vh * scale;
+      const dx = (W - dw) / 2;
+      const dy = (H - dh) / 2;
+
+      ctx.save();
+      ctx.translate(dx + dw / 2, dy + dh / 2);
+      ctx.scale(v1Hit.clip.flip_h ? -1 : 1, v1Hit.clip.flip_v ? -1 : 1);
+      ctx.drawImage(srcVid, -dw / 2, -dh / 2, dw, dh);
+      ctx.restore();
+    }
+
+    const v2 = getV2ClipAtTime(state.playheadSec);
+    canvas.classList.toggle("can-drag", Boolean(v2));
+    syncV2PreviewVideo(v2, isPlaying);
+
+    if (v2 && v2Vid && v2Vid.readyState >= 2) {
+      const { dx, dy, dw, dh } = getV2DrawRect(v2, v2Vid, W, H);
+      ctx.save();
+      ctx.globalAlpha = clamp(Number(v2.opacity ?? 1), 0, 1);
+      ctx.globalCompositeOperation = BLEND_TO_COMPOSITE[v2.blend] || "source-over";
+      ctx.translate(dx + dw / 2, dy + dh / 2);
+      ctx.scale(v2.flip_h ? -1 : 1, v2.flip_v ? -1 : 1);
+      ctx.drawImage(v2Vid, -dw / 2, -dh / 2, dw, dh);
+      ctx.restore();
+
+      if (state.selection.type === "v2" && state.selection.id === v2.id) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(56, 189, 248, 0.85)";
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([5, 4]);
+        ctx.strokeRect(dx + 0.5, dy + 0.5, Math.max(1, dw - 1), Math.max(1, dh - 1));
+        if (state.canvasSnapGuide) {
+          ctx.strokeStyle = "rgba(250, 204, 21, 0.65)";
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 3]);
+          if (state.canvasSnapGuide.x) {
+            ctx.beginPath();
+            ctx.moveTo(W / 2, 0);
+            ctx.lineTo(W / 2, H);
+            ctx.stroke();
+          }
+          if (state.canvasSnapGuide.y) {
+            ctx.beginPath();
+            ctx.moveTo(0, H / 2);
+            ctx.lineTo(W, H / 2);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+    }
+  }
+
+  function startPreviewLoop() {
+    if (state.previewRafId !== null) return;
+    const tick = () => {
+      renderPreviewFrame();
+      const srcVid = $("source-video");
+      if (srcVid && !srcVid.paused && !srcVid.ended) {
+        state.previewRafId = requestAnimationFrame(tick);
+      } else {
+        state.previewRafId = null;
+      }
+    };
+    state.previewRafId = requestAnimationFrame(tick);
+  }
+
+  function stopPreviewLoop() {
+    if (state.previewRafId !== null) {
+      cancelAnimationFrame(state.previewRafId);
+      state.previewRafId = null;
+    }
+  }
+
   function updatePlayheadUI() {
     const dur = getTimelineDuration();
     const t = clamp(state.playheadSec, 0, dur);
@@ -1553,6 +1742,7 @@
         outVid.currentTime = clamp(state.playheadSec, 0, outVid.duration);
       }
     }
+    renderPreviewFrame();
   }
 
   function toggleSyncAB() {
@@ -2399,6 +2589,12 @@
       c.blend = $("v2-blend-select").value;
       renderAll();
     });
+    $("v2-opacity-input").addEventListener("input", () => {
+      const c = getV2();
+      if (!c) return;
+      c.opacity = round2(clamp(Number($("v2-opacity-input").value) || 0, 0, 1));
+      renderPreviewFrame();
+    });
     $("v2-opacity-input").addEventListener("change", () => {
       const c = getV2();
       if (!c) return;
@@ -2406,26 +2602,77 @@
       c.opacity = round2(clamp(Number($("v2-opacity-input").value) || 0, 0, 1));
       renderAll();
     });
+    $("v2-scale-input").addEventListener("input", () => {
+      const c = getV2();
+      if (!c) return;
+      c.scale = snapScale(Number($("v2-scale-input").value) || 1);
+      renderPreviewFrame();
+    });
     $("v2-scale-input").addEventListener("change", () => {
       const c = getV2();
       if (!c) return;
       pushHistory();
-      c.scale = round2(clamp(Number($("v2-scale-input").value) || 1, 0.1, 2));
+      c.scale = snapScale(Number($("v2-scale-input").value) || 1);
       renderAll();
+    });
+    $("v2-x-input").addEventListener("input", () => {
+      const c = getV2();
+      if (!c) return;
+      c.x = snapCoord(Number($("v2-x-input").value) ?? 0.5);
+      renderPreviewFrame();
     });
     $("v2-x-input").addEventListener("change", () => {
       const c = getV2();
       if (!c) return;
       pushHistory();
-      c.x = round2(clamp(Number($("v2-x-input").value) ?? 0.5, 0, 1));
+      c.x = snapCoord(Number($("v2-x-input").value) ?? 0.5);
       renderAll();
+    });
+    $("v2-y-input").addEventListener("input", () => {
+      const c = getV2();
+      if (!c) return;
+      c.y = snapCoord(Number($("v2-y-input").value) ?? 0.5);
+      renderPreviewFrame();
     });
     $("v2-y-input").addEventListener("change", () => {
       const c = getV2();
       if (!c) return;
       pushHistory();
-      c.y = round2(clamp(Number($("v2-y-input").value) ?? 0.5, 0, 1));
+      c.y = snapCoord(Number($("v2-y-input").value) ?? 0.5);
       renderAll();
+    });
+    $("v2-snap-bar").querySelectorAll("button[data-snap]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const c = getV2();
+        if (!c) return;
+        pushHistory();
+        const mode = btn.dataset.snap;
+        if (mode === "fit") {
+          c.scale = 1.0;
+          c.x = 0.5;
+          c.y = 0.5;
+        } else if (mode === "half") {
+          c.scale = 0.5;
+        } else if (mode === "quarter") {
+          c.scale = 0.25;
+        } else if (mode === "center") {
+          c.x = 0.5;
+          c.y = 0.5;
+        } else if (mode === "tl") {
+          c.x = 0.0;
+          c.y = 0.0;
+        } else if (mode === "tr") {
+          c.x = 1.0;
+          c.y = 0.0;
+        } else if (mode === "bl") {
+          c.x = 0.0;
+          c.y = 1.0;
+        } else if (mode === "br") {
+          c.x = 1.0;
+          c.y = 1.0;
+        }
+        renderAll();
+      });
     });
     $("v2-speed-input").addEventListener("change", () => {
       const c = getV2();
@@ -2630,6 +2877,7 @@
     renderTimeline();
     renderInspector();
     updateHooksTargetUI();
+    renderPreviewFrame();
   }
 
   // --- Backend API ---
@@ -2892,8 +3140,103 @@
 
   // --- Initialization & Event Wiring ---
 
+  function setupSequenceCanvasDrag() {
+    const canvas = $("sequence-canvas");
+    const v2Vid = $("v2-preview-video");
+    if (!canvas) return;
+
+    let drag = null;
+
+    const clientToCanvas = (clientX, clientY) => {
+      const rect = canvas.getBoundingClientRect();
+      const canvasAR = canvas.width / canvas.height;
+      const rectAR = rect.width / Math.max(1, rect.height);
+      let renderW = rect.width;
+      let renderH = rect.height;
+      let offX = 0;
+      let offY = 0;
+      if (rectAR > canvasAR) {
+        renderW = rect.height * canvasAR;
+        offX = (rect.width - renderW) / 2;
+      } else {
+        renderH = rect.width / canvasAR;
+        offY = (rect.height - renderH) / 2;
+      }
+      return {
+        x: ((clientX - rect.left - offX) / Math.max(1, renderW)) * canvas.width,
+        y: ((clientY - rect.top - offY) / Math.max(1, renderH)) * canvas.height,
+      };
+    };
+
+    canvas.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      const v2 = getV2ClipAtTime(state.playheadSec);
+      if (!v2) return;
+      if (state.selection.type !== "v2" || state.selection.id !== v2.id) {
+        selectItem("v2", v2.id);
+        renderTimeline();
+        renderInspector();
+      }
+      const pt = clientToCanvas(e.clientX, e.clientY);
+      const { dw, dh } = getV2DrawRect(v2, v2Vid, canvas.width, canvas.height);
+      drag = {
+        clipId: v2.id,
+        startX: pt.x,
+        startY: pt.y,
+        origX: Number(v2.x ?? 0.5),
+        origY: Number(v2.y ?? 0.5),
+        dw,
+        dh,
+        pushedHistory: false,
+      };
+      canvas.classList.add("dragging");
+      canvas.setPointerCapture(e.pointerId);
+      renderPreviewFrame();
+    });
+
+    canvas.addEventListener("pointermove", (e) => {
+      if (!drag) return;
+      const v2 = state.v2.find((c) => c.id === drag.clipId);
+      if (!v2) return;
+      if (!drag.pushedHistory) {
+        pushHistory();
+        drag.pushedHistory = true;
+      }
+      const pt = clientToCanvas(e.clientX, e.clientY);
+      const dxCanvas = pt.x - drag.startX;
+      const dyCanvas = pt.y - drag.startY;
+      const spanX = canvas.width - drag.dw;
+      const spanY = canvas.height - drag.dh;
+      const rawX = Math.abs(spanX) > 2 ? drag.origX + dxCanvas / spanX : drag.origX + dxCanvas / canvas.width;
+      const rawY = Math.abs(spanY) > 2 ? drag.origY + dyCanvas / spanY : drag.origY + dyCanvas / canvas.height;
+      const nx = snapCoord(rawX);
+      const ny = snapCoord(rawY);
+      v2.x = nx;
+      v2.y = ny;
+      state.canvasSnapGuide = { x: nx === 0.5, y: ny === 0.5 };
+      if ($("v2-x-input")) $("v2-x-input").value = String(nx);
+      if ($("v2-y-input")) $("v2-y-input").value = String(ny);
+      renderPreviewFrame();
+    });
+
+    const endDrag = (e) => {
+      if (!drag) return;
+      drag = null;
+      state.canvasSnapGuide = null;
+      canvas.classList.remove("dragging");
+      if (canvas.hasPointerCapture(e.pointerId)) {
+        canvas.releasePointerCapture(e.pointerId);
+      }
+      renderPreviewFrame();
+    };
+
+    canvas.addEventListener("pointerup", endDrag);
+    canvas.addEventListener("pointercancel", endDrag);
+  }
+
   function setupTransportAndVideos() {
     const srcVid = $("source-video");
+    const v2Vid = $("v2-preview-video");
     const outVid = $("output-video");
 
     srcVid.addEventListener("loadedmetadata", () => {
@@ -2906,14 +3249,39 @@
         }
       }
     });
+    srcVid.addEventListener("loadeddata", renderPreviewFrame);
+    srcVid.addEventListener("seeked", renderPreviewFrame);
+
+    if (v2Vid) {
+      v2Vid.addEventListener("loadedmetadata", () => {
+        if (state.pendingV2SeekOffset !== null) {
+          v2Vid.currentTime = clamp(state.pendingV2SeekOffset, 0, v2Vid.duration || state.pendingV2SeekOffset);
+          state.pendingV2SeekOffset = null;
+        }
+        if (!srcVid.paused && !srcVid.ended) {
+          v2Vid.play().catch(() => {});
+        }
+      });
+      v2Vid.addEventListener("loadeddata", renderPreviewFrame);
+      v2Vid.addEventListener("seeked", renderPreviewFrame);
+    }
 
     srcVid.addEventListener("play", () => {
       $("transport-play-btn").textContent = "Pause";
       if (state.syncAB && outVid.src && outVid.paused) outVid.play().catch(() => {});
+      startPreviewLoop();
     });
     srcVid.addEventListener("pause", () => {
       $("transport-play-btn").textContent = "Play";
       if (state.syncAB && !outVid.paused) outVid.pause();
+      if (v2Vid && !v2Vid.paused) v2Vid.pause();
+      stopPreviewLoop();
+      renderPreviewFrame();
+    });
+    srcVid.addEventListener("ended", () => {
+      if (v2Vid && !v2Vid.paused) v2Vid.pause();
+      stopPreviewLoop();
+      renderPreviewFrame();
     });
     srcVid.addEventListener("timeupdate", () => {
       const hit = getV1ClipAtTime(state.playheadSec);
@@ -3309,6 +3677,7 @@
     bindInspectorEvents();
     setupTimelineInteractions();
     setupTransportAndVideos();
+    setupSequenceCanvasDrag();
     setupKeyboardShortcuts();
 
     document.querySelectorAll(".tab").forEach((btn) => {

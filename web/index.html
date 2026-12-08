@@ -142,7 +142,11 @@
                 <span>Source / Sequence</span>
                 <span id="source-meta" class="meta-text"></span>
               </div>
-              <video id="source-video" controls preload="metadata"></video>
+              <div class="player-wrap">
+                <canvas id="sequence-canvas" width="640" height="360"></canvas>
+                <video id="source-video" preload="metadata"></video>
+                <video id="v2-preview-video" muted preload="auto"></video>
+              </div>
             </div>
             <div class="player-card">
               <div class="player-header">
@@ -308,6 +312,16 @@
                 <button type="button" id="v2-qa-double" class="btn btn-sm" title="Set speed to 2x">2&times;</button>
                 <button type="button" id="v2-qa-earrape" class="btn btn-sm" title="Set volume to 300%">Earrape 3&times;</button>
                 <button type="button" id="v2-qa-fliph" class="btn btn-sm" title="Toggle horizontal flip">Flip H</button>
+              </div>
+              <div class="screen-snap-bar" id="v2-snap-bar">
+                <button type="button" class="btn btn-sm" data-snap="fit">Fit</button>
+                <button type="button" class="btn btn-sm" data-snap="half">50%</button>
+                <button type="button" class="btn btn-sm" data-snap="quarter">25%</button>
+                <button type="button" class="btn btn-sm" data-snap="center">Center</button>
+                <button type="button" class="btn btn-sm" data-snap="tl">TL</button>
+                <button type="button" class="btn btn-sm" data-snap="tr">TR</button>
+                <button type="button" class="btn btn-sm" data-snap="bl">BL</button>
+                <button type="button" class="btn btn-sm" data-snap="br">BR</button>
               </div>
               <div class="insp-grid">
                 <label class="nle-insp-field">
@@ -564,6 +578,7 @@
               <tbody>
                 <tr><td><strong>Media Bin</strong></td><td>Video (<code>.mp4 .mkv .webm .mov .avi</code>) &amp; audio (<code>.mp3 .wav .ogg .flac .m4a .aac .opus</code>; &#x266A;)</td></tr>
                 <tr><td><strong>Zoom</strong></td><td><code>1.0&times;</code> &ndash; <code>10.0&times;</code></td></tr>
+                <tr><td><strong>Preview</strong></td><td>Left monitor previews V1 + V2 live; drag V2 directly on the preview</td></tr>
                 <tr><td><strong>V2</strong></td><td>Overlay &middot; blend (<code>difference</code>, <code>screen</code>, <code>multiply</code>, <code>addition</code>, <code>overlay</code>, <code>exclusion</code>), opacity, scale, X/Y</td></tr>
                 <tr><td><strong>V1</strong></td><td>Main video &middot; in/out, speed, repeat, reverse, ping-pong, flip H/V, mute, volume, seams (&#x2702; / &#x26A1;)</td></tr>
                 <tr><td><strong>A1</strong></td><td>Audio &middot; start, speed, reverse, volume</td></tr>
