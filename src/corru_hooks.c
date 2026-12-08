@@ -74,6 +74,7 @@ typedef struct {
     double ref_desync;
     double bitstream_chop;
     double mem_poison;
+    double datamosh;
     int verbose;
 } CorruConfig;
 
@@ -135,6 +136,7 @@ static CorruConfig g_cfg = {
     .ref_desync = 0.0,
     .bitstream_chop = 0.0,
     .mem_poison = 0.0,
+    .datamosh = 0.0,
     .verbose = 0,
 };
 
@@ -153,6 +155,34 @@ static uint8_t *g_ref_pframe_buf = NULL;
 static size_t g_ref_pframe_size = 0;
 static size_t g_ref_pframe_cap = 0;
 static uint64_t g_ref_rng = 0x726566646573796eULL;
+
+/* Datamosh cached P-frame payloads and keyframe/bloom state */
+typedef struct {
+    pthread_mutex_t mutex;
+    int seen_key;
+    uint8_t *pframe_buf;
+    size_t pframe_size;
+    size_t pframe_cap;
+    int bloom_rem;
+} DatamoshState;
+
+static DatamoshState g_dm_in = {
+    .mutex = PTHREAD_MUTEX_INITIALIZER,
+    .seen_key = 0,
+    .pframe_buf = NULL,
+    .pframe_size = 0,
+    .pframe_cap = 0,
+    .bloom_rem = 0,
+};
+
+static DatamoshState g_dm_out = {
+    .mutex = PTHREAD_MUTEX_INITIALIZER,
+    .seen_key = 0,
+    .pframe_buf = NULL,
+    .pframe_size = 0,
+    .pframe_cap = 0,
+    .bloom_rem = 0,
+};
 
 static pthread_once_t g_init_once = PTHREAD_ONCE_INIT;
 
@@ -212,6 +242,7 @@ static int (*fn_av_frame_ref)(AVFrame *dst, const AVFrame *src) = NULL;
 static void (*fn_av_frame_unref)(AVFrame *frame) = NULL;
 static void (*fn_av_frame_free)(AVFrame **frame) = NULL;
 static int (*fn_av_packet_make_writable)(AVPacket *pkt) = NULL;
+static int (*fn_av_grow_packet)(AVPacket *pkt, int grow_by) = NULL;
 static int (*fn_av_dict_set)(AVDictionary **pm, const char *key, const char *value, int flags) = NULL;
 
 /* Context tracking tables */
@@ -421,6 +452,7 @@ static void corru_set_field_by_name(CorruConfig *cfg, const char *key, double va
         {"ref_desync", &cfg->ref_desync, 0.0, 1.0},
         {"bitstream_chop", &cfg->bitstream_chop, 0.0, 1.0},
         {"mem_poison", &cfg->mem_poison, 0.0, 1.0},
+        {"datamosh", &cfg->datamosh, 0.0, 1.0},
     };
     if (strcmp(key, "seed") == 0) {
         cfg->seed = (uint64_t)val;
@@ -565,6 +597,7 @@ static void corru_init_impl(void) {
     g_cfg.ref_desync = env_double("CORRU_REF_DESYNC", 0.0, 0.0, 1.0);
     g_cfg.bitstream_chop = env_double("CORRU_BITSTREAM_CHOP", 0.0, 0.0, 1.0);
     g_cfg.mem_poison = env_double("CORRU_MEM_POISON", 0.0, 0.0, 1.0);
+    g_cfg.datamosh = env_double("CORRU_DATAMOSH", 0.0, 0.0, 1.0);
     g_cfg.verbose = (int)env_u64("CORRU_VERBOSE", 0);
     corru_parse_segments(getenv("CORRU_SEGMENTS"));
     g_audio_rng = g_cfg.seed ^ 0x9e3779b97f4a7c15ULL;
@@ -612,6 +645,7 @@ static void corru_init_impl(void) {
     fn_av_frame_unref = dlsym(RTLD_DEFAULT, "av_frame_unref");
     fn_av_frame_free = dlsym(RTLD_DEFAULT, "av_frame_free");
     fn_av_packet_make_writable = dlsym(RTLD_DEFAULT, "av_packet_make_writable");
+    fn_av_grow_packet = dlsym(RTLD_DEFAULT, "av_grow_packet");
     fn_av_dict_set = dlsym(RTLD_DEFAULT, "av_dict_set");
 
     if (g_cfg.verbose) {
@@ -2214,6 +2248,91 @@ static void corru_apply_bitstream_chop(const CorruConfig *cfg, AVPacket *avpkt, 
     }
 }
 
+static int corru_dm_replace_payload(AVPacket *pkt, const uint8_t *buf, size_t size) {
+    if (!pkt || !buf || size == 0 || size > 4u * 1024u * 1024u) return -1;
+    if ((int)size > pkt->size) {
+        if (!fn_av_grow_packet) return -1;
+        if (fn_av_grow_packet(pkt, (int)size - pkt->size) < 0) return -1;
+    } else if (fn_av_packet_make_writable && fn_av_packet_make_writable(pkt) < 0) {
+        return -1;
+    }
+    if (!pkt->data || pkt->size < (int)size) return -1;
+    memcpy(pkt->data, buf, size);
+    pkt->size = (int)size;
+    return 0;
+}
+
+static void corru_dm_cache_pframe(DatamoshState *st, const AVPacket *pkt) {
+    if (!st || !pkt || !pkt->data || pkt->size <= 16 || pkt->size > 2 * 1024 * 1024) return;
+    if ((size_t)pkt->size > st->pframe_cap) {
+        uint8_t *nb = realloc(st->pframe_buf, (size_t)pkt->size);
+        if (!nb) return;
+        st->pframe_buf = nb;
+        st->pframe_cap = (size_t)pkt->size;
+    }
+    memcpy(st->pframe_buf, pkt->data, (size_t)pkt->size);
+    st->pframe_size = (size_t)pkt->size;
+}
+
+static void corru_apply_datamosh(const CorruConfig *cfg, AVPacket *pkt,
+                                 uint64_t pid, int is_encoder, double t_sec) {
+    if (!cfg || !pkt || !pkt->data || pkt->size <= 16) return;
+    double eff = corru_eff(cfg->datamosh, cfg->intensity);
+    if (eff <= 0.0) return;
+
+    DatamoshState *st = is_encoder ? &g_dm_out : &g_dm_in;
+    int is_key = (pkt->flags & AV_PKT_FLAG_KEY) != 0;
+
+    pthread_mutex_lock(&st->mutex);
+    if (is_key) {
+        if (!st->seen_key) {
+            /* Keep the very first keyframe so the decoder has an initial reference. */
+            st->seen_key = 1;
+        } else {
+            uint64_t rng = cfg->seed ^ (pid * 0x517cc1b727220a95ULL) ^
+                           (is_encoder ? 0x444d4f5554ULL : 0x444d494eULL);
+            double strip_prob = is_encoder ? clamp_d(0.25 + eff * 1.5, 0.0, 1.0) : 1.0;
+            if ((double)(xorshift64(&rng) % 10000u) / 10000.0 < strip_prob) {
+                pkt->flags &= ~AV_PKT_FLAG_KEY;
+                if (st->pframe_buf && st->pframe_size > 16) {
+                    if (corru_dm_replace_payload(pkt, st->pframe_buf, st->pframe_size) == 0 &&
+                        cfg->verbose) {
+                        fprintf(stderr,
+                                "[corru] datamosh %s keyframe stripped pid=%llu t=%.3f eff=%.4f\n",
+                                is_encoder ? "enc" : "demux",
+                                (unsigned long long)pid, t_sec, eff);
+                    }
+                }
+            }
+        }
+    } else if (is_encoder && eff > 0.15 && st->pframe_buf && st->pframe_size > 16) {
+        if (st->bloom_rem > 0) {
+            corru_dm_replace_payload(pkt, st->pframe_buf, st->pframe_size);
+            st->bloom_rem--;
+        } else {
+            uint64_t rng = cfg->seed ^ (pid * 0x9e3779b97f4a7c15ULL) ^ 0x424c4f4f4dULL;
+            double bloom_prob = clamp_d((eff - 0.15) * 0.45, 0.0, 0.45);
+            if ((double)(xorshift64(&rng) % 10000u) / 10000.0 < bloom_prob) {
+                int max_burst = 1 + (int)(eff * 8.0);
+                int burst = 1 + (int)(xorshift64(&rng) % (uint64_t)max_burst);
+                if (corru_dm_replace_payload(pkt, st->pframe_buf, st->pframe_size) == 0) {
+                    st->bloom_rem = burst - 1;
+                    if (cfg->verbose) {
+                        fprintf(stderr,
+                                "[corru] datamosh enc bloom pid=%llu t=%.3f burst=%d eff=%.4f\n",
+                                (unsigned long long)pid, t_sec, burst, eff);
+                    }
+                }
+            } else {
+                corru_dm_cache_pframe(st, pkt);
+            }
+        }
+    } else {
+        corru_dm_cache_pframe(st, pkt);
+    }
+    pthread_mutex_unlock(&st->mutex);
+}
+
 /* -------------------------------------------------------------------------- */
 /* Intercepted FFmpeg Functions                                               */
 /* -------------------------------------------------------------------------- */
@@ -2688,6 +2807,7 @@ int avcodec_receive_packet(AVCodecContext *avctx, AVPacket *avpkt) {
         }
 
         if (avctx && avctx->codec_type == AVMEDIA_TYPE_VIDEO) {
+            corru_apply_datamosh(&cfg, avpkt, pid, 1, t_sec);
             corru_apply_nal_smash(&cfg, avpkt, pid, t_sec);
             corru_apply_ref_desync(&cfg, avpkt, pid);
         }
@@ -2711,6 +2831,8 @@ int av_read_frame(AVFormatContext *s, AVPacket *pkt) {
         double t_sec = corru_update_video_time(ts, s->streams[pkt->stream_index]->time_base);
         CorruConfig cfg = corru_active_cfg(t_sec);
         uint64_t did = atomic_fetch_add(&g_demux_pkt_seq, 1);
+
+        corru_apply_datamosh(&cfg, pkt, did, 0, t_sec);
 
         if (pkt->data && pkt->size > 64 &&
             cfg.demux_rot > 0.0 && cfg.intensity > 0.0 &&

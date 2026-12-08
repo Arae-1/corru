@@ -101,6 +101,7 @@ HOOK_FIELDS = [
     "ref_desync",
     "bitstream_chop",
     "mem_poison",
+    "datamosh",
 ]
 
 MEDIA_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi"}

@@ -110,6 +110,7 @@ Available options for `run`:
 - `--hook-ref-desync <float>`: Override `CORRU_REF_DESYNC`.
 - `--hook-bitstream-chop <float>`: Override `CORRU_BITSTREAM_CHOP`.
 - `--hook-mem-poison <float>`: Override `CORRU_MEM_POISON`.
+- `--hook-datamosh <float>`: Override `CORRU_DATAMOSH`.
 
 Use `--segments` to apply different hook settings across time ranges in seconds:
 
@@ -184,7 +185,7 @@ Click `Randomize` to set random hook sliders, ELF modes, ELF intensity, and seed
 
 ## Presets
 
-`presets/presets.json` defines 16 presets:
+`presets/presets.json` defines 17 presets:
 - `subtle-rot`: Combines light `quant-skew` and `float-drift` with mild `temporal_echo`, `chroma_shift`, `luma_quant`, `audio_drift`, and `audio_crush`.
 - `chroma-bleed`: Combines `libswscale.so.9` `rodata-nudge` with `color_matrix`, `chroma_shift`, and light `audio_drift`.
 - `quant-melt`: Combines `quant-skew` and `zigzag-swap` with `luma_quant`, `audio_crush`, `audio_packet`, and `packet_nibble`.
@@ -196,11 +197,12 @@ Click `Randomize` to set random hook sliders, ELF modes, ELF intensity, and seed
 - `vhs-tear`: Combines `rodata-nudge` with `scanline_tear`, `chroma_shift`, `temporal_echo`, `audio_pitch`, and `audio_drift`.
 - `bit-rot`: Combines `quant-skew` and `zigzag-swap` with `bitplane_rot`, `block_scramble`, `luma_quant`, `audio_fold`, and `packet_nibble`.
 - `header-crime`: Combines `float-drift` with `header_pts`, `header_meta`, `frame_chaos`, `audio_stutter`, and `audio_packet`.
-- `datamosh-rot`: Combines `quant-skew` and `zigzag-swap` with `demux_rot`, `decode_skip`, `frame_chaos`, `packet_nibble`, and `audio_stutter`.
+- `datamosh`: Removes subsequent keyframes and duplicates P-frame motion vectors with `CORRU_DATAMOSH`.
+- `datamosh-rot`: Combines `quant-skew` and `zigzag-swap` with `datamosh`, `demux_rot`, `decode_skip`, `frame_chaos`, `packet_nibble`, and `audio_stutter`.
 - `acid-melt`: Combines `simd-warp` with `pixel_melt`, `feedback_trail`, `chroma_swap`, `edge_ring`, `audio_reverse`, and `audio_pitch`.
 - `interlace-cursed`: Combines `rodata-nudge` with `interlace_hell`, `scanline_tear`, `block_scramble`, `audio_robot`, and `audio_clip`.
 - `bitstream-rot`: Combines `quant-skew` and `zigzag-swap` with `nal_smash`, `ref_desync`, `bitstream_chop`, `mem_poison`, and `audio_packet`.
-- `nuclear`: Combines `all` ELF table mutations at `0.35` intensity with all 34 runtime hooks.
+- `nuclear`: Combines `all` ELF table mutations at `0.35` intensity with all 35 runtime hooks.
 
 ## Environment Variables
 
@@ -241,5 +243,6 @@ Click `Randomize` to set random hook sliders, ELF modes, ELF intensity, and seed
 - `CORRU_REF_DESYNC`: Reference frame and packet timestamp desync strength from `0.0` to `1.0`.
 - `CORRU_BITSTREAM_CHOP`: Compressed bitstream packet truncation and bitflip strength from `0.0` to `1.0`.
 - `CORRU_MEM_POISON`: Decoded frame buffer memory poison strength from `0.0` to `1.0`.
+- `CORRU_DATAMOSH`: Keyframe removal and P-frame bloom strength from `0.0` to `1.0`.
 - `CORRU_SEGMENTS`: Time-segment schedule formatted as `<start>-<end>:<spec>` items separated by `;`.
 - `CORRU_VERBOSE`: Set to `1` to print hook initialization details to `stderr`.

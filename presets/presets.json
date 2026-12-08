@@ -211,6 +211,17 @@
       "CORRU_AUDIO_PACKET": 0.25
     }
   },
+  "datamosh": {
+    "description": "True I-frame removal and P-frame motion-vector duplication/bloom at the demuxer and encoder.",
+    "elf_mode": [],
+    "elf_intensity": 0.0,
+    "elf_libs": [],
+    "use_hooks": true,
+    "hooks": {
+      "CORRU_INTENSITY": 1.0,
+      "CORRU_DATAMOSH": 0.75
+    }
+  },
   "datamosh-rot": {
     "description": "Demux payload rot, decoder slice skip/hold, frame chaos, packet nibble flips, and granular audio stutter.",
     "elf_mode": ["quant-skew", "zigzag-swap"],
@@ -219,6 +230,7 @@
     "use_hooks": true,
     "hooks": {
       "CORRU_INTENSITY": 1.0,
+      "CORRU_DATAMOSH": 0.65,
       "CORRU_DEMUX_ROT": 0.55,
       "CORRU_DECODE_SKIP": 0.50,
       "CORRU_FRAME_CHAOS": 0.35,
@@ -273,7 +285,7 @@
     }
   },
   "nuclear": {
-    "description": "All 34 runtime corruption hooks active at balanced-heavy levels paired with full ELF binary-table mutation.",
+    "description": "All 35 runtime corruption hooks active at balanced-heavy levels paired with full ELF binary-table mutation.",
     "elf_mode": "all",
     "elf_intensity": 0.35,
     "elf_libs": [],
@@ -313,7 +325,8 @@
       "CORRU_NAL_SMASH": 0.35,
       "CORRU_REF_DESYNC": 0.35,
       "CORRU_BITSTREAM_CHOP": 0.30,
-      "CORRU_MEM_POISON": 0.30
+      "CORRU_MEM_POISON": 0.30,
+      "CORRU_DATAMOSH": 0.35
     }
   }
 }

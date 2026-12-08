@@ -86,6 +86,7 @@ HOOK_FIELDS: dict[str, str] = {
     "ref_desync": "CORRU_REF_DESYNC",
     "bitstream_chop": "CORRU_BITSTREAM_CHOP",
     "mem_poison": "CORRU_MEM_POISON",
+    "datamosh": "CORRU_DATAMOSH",
 }
 
 

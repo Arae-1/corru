@@ -34,6 +34,7 @@
     { key: "ref_desync", env: "CORRU_REF_DESYNC", max: 1.0, group: "stream" },
     { key: "bitstream_chop", env: "CORRU_BITSTREAM_CHOP", max: 1.0, group: "stream" },
     { key: "mem_poison", env: "CORRU_MEM_POISON", max: 1.0, group: "stream" },
+    { key: "datamosh", env: "CORRU_DATAMOSH", max: 1.0, group: "stream" },
   ];
 
   const MIN_SEG_LEN = 0.05;
