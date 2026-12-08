@@ -3976,10 +3976,10 @@
     if (code.startsWith("Key")) return code.slice(3);
     if (code.startsWith("Digit")) return code.slice(5);
     const map = {
-      ArrowLeft: "\u2190",
-      ArrowRight: "\u2192",
-      ArrowUp: "\u2191",
-      ArrowDown: "\u2193",
+      ArrowLeft: "Left",
+      ArrowRight: "Right",
+      ArrowUp: "Up",
+      ArrowDown: "Down",
       BracketLeft: "[",
       BracketRight: "]",
       Slash: "/",
