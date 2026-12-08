@@ -205,10 +205,10 @@
         <div class="nle-timeline" id="nle-timeline">
           <div class="nle-track-labels">
             <div class="nle-label-spacer"></div>
-            <div class="nle-track-label nle-label-v2" title="V2 Overlay Track: blend modes, opacity, scale, X/Y position">V2</div>
-            <div class="nle-track-label nle-label-v1" title="V1 Main Video Track: sequential clips and datamosh seams">V1</div>
-            <div class="nle-track-label nle-label-a1" title="A1 Audio Track: positioned audio clips">A1</div>
-            <div class="nle-track-label nle-label-fx" title="FX Track: time-ranged runtime hook segments">FX</div>
+            <div class="nle-track-label nle-label-v2" title="V2 Overlay">V2</div>
+            <div class="nle-track-label nle-label-v1" title="V1 Main Video">V1</div>
+            <div class="nle-track-label nle-label-a1" title="A1 Audio">A1</div>
+            <div class="nle-track-label nle-label-fx" title="FX Segments">FX</div>
           </div>
           <div class="nle-tracks-scroll" id="nle-tracks-scroll">
             <div class="nle-tracks-inner" id="nle-tracks-inner">
@@ -227,7 +227,7 @@
         <div class="panel deck-left">
           <fieldset class="group inspector-group">
             <legend>Selection Inspector</legend>
-            <div id="inspector-empty" class="inspector-empty">Select a clip, overlay, audio, cut seam, or FX segment.</div>
+            <div id="inspector-empty" class="inspector-empty">No selection</div>
 
             <div class="nle-inspector hidden" id="v1-inspector">
               <div class="insp-header">
@@ -477,7 +477,7 @@
           <fieldset class="group hooks-group">
             <legend class="hooks-legend">
               <span>Runtime Hooks (34)</span>
-              <span id="hooks-target-badge" class="hooks-target-badge">Editing: Global</span>
+              <span id="hooks-target-badge" class="hooks-target-badge">Global</span>
               <button type="button" id="hooks-done-btn" class="btn btn-sm hidden">Done / Global</button>
             </legend>
             <div class="hooks-toolbar">
@@ -528,35 +528,39 @@
     <div id="tab-help" class="tab-content">
       <div class="help-grid">
         <section class="panel help-card">
-          <h3 class="help-heading">Keyboard Shortcuts</h3>
+          <h3 class="help-heading">Shortcuts</h3>
           <ul class="help-list help-shortcuts">
-            <li><kbd>Space</kbd><span>Play / Pause active video</span></li>
-            <li><kbd>S</kbd><span>Split selected clip, V1 clip, or FX segment at playhead</span></li>
-            <li><kbd>M</kbd><span>Toggle Datamosh on selected or nearest V1 seam</span></li>
-            <li><kbd>R</kbd><span>Toggle Reverse on selected clip (V1 / V2 / A1)</span></li>
-            <li><kbd>Ctrl+D</kbd> / <kbd>Cmd+D</kbd><span>Duplicate selected clip</span></li>
+            <li><kbd>Space</kbd><span>Play / Pause</span></li>
+            <li><kbd>S</kbd><span>Split at playhead</span></li>
+            <li><kbd>M</kbd><span>Toggle datamosh seam</span></li>
+            <li><kbd>R</kbd><span>Toggle reverse</span></li>
+            <li><kbd>Ctrl+D</kbd> / <kbd>Cmd+D</kbd><span>Duplicate</span></li>
             <li><kbd>Ctrl+Z</kbd> / <kbd>Cmd+Z</kbd><span>Undo</span></li>
             <li><kbd>Ctrl+Shift+Z</kbd> / <kbd>Ctrl+Y</kbd><span>Redo</span></li>
-            <li><kbd>Delete</kbd> / <kbd>Backspace</kbd><span>Delete selected clip or FX segment</span></li>
-            <li><kbd>&larr;</kbd> / <kbd>&rarr;</kbd><span>Step 1 frame (Shift = 10 frames)</span></li>
+            <li><kbd>Delete</kbd> / <kbd>Backspace</kbd><span>Delete selected</span></li>
+            <li><kbd>&larr;</kbd> / <kbd>&rarr;</kbd><span>Step 1 frame (Shift: 10)</span></li>
             <li><kbd>Ctrl+Wheel</kbd> / <kbd>Alt+Wheel</kbd><span>Zoom timeline (1.0&times;&ndash;10.0&times;)</span></li>
-            <li><kbd>?</kbd><span>Toggle Reference tab</span></li>
-            <li><kbd>Escape</kbd><span>Close open dropdown menus</span></li>
+            <li><kbd>?</kbd><span>Toggle Reference</span></li>
+            <li><kbd>Escape</kbd><span>Close menus</span></li>
           </ul>
         </section>
 
         <section class="panel help-card">
-          <h3 class="help-heading">4-Track NLE Timeline &amp; Projects</h3>
-          <ul class="help-list">
-            <li><strong>Media Bin</strong>: Upload video and audio files (<code>.mp4</code>, <code>.mkv</code>, <code>.webm</code>, <code>.mov</code>, <code>.avi</code>, <code>.mp3</code>, <code>.wav</code>, <code>.ogg</code>, <code>.flac</code>, <code>.m4a</code>, <code>.aac</code>, <code>.opus</code>); audio items show a <strong>&#x266A;</strong> badge.</li>
-            <li><strong>Timeline Zoom</strong>: Use <strong>&minus;</strong>, <strong>+</strong>, <strong>Fit</strong>, or <kbd>Ctrl+Wheel</kbd> / <kbd>Alt+Wheel</kbd> to zoom between <code>1.0&times;</code> and <code>10.0&times;</code>.</li>
-            <li><strong>V2 (Overlay)</strong>: Positioned overlays with blend modes (<code>difference</code>, <code>screen</code>, <code>multiply</code>, <code>addition</code>, <code>overlay</code>, <code>exclusion</code>), opacity, scale, X/Y, and horizontal drag.</li>
-            <li><strong>V1 (Main)</strong>: Sequential video clips with In/Out, Speed, Repeat, Reverse, Ping-Pong, Flip H/V, Mute, Volume, and clickable <strong>&#x2702;</strong> / <strong>&#x26A1;</strong> Datamosh Seams.</li>
-            <li><strong>A1 (Audio)</strong>: Positioned audio clips with Timeline Start drag, Speed, Reverse, and Volume.</li>
-            <li><strong>FX (Corruption)</strong>: Non-overlapping segments bound to the 34 C runtime hooks; empty space passes through clean.</li>
-            <li><strong>Auto-YTP Chop</strong>: Slices the selected V1 clip into 5&ndash;7 rapid chunks with randomized speed, reverse, repeat, flip, and datamosh seams.</li>
-            <li><strong>Projects</strong>: Save, load, import, export, and delete NLE projects on the server from the <strong>Projects</strong> tab or <strong>File</strong> menu.</li>
-          </ul>
+          <h3 class="help-heading">Tracks &amp; Projects</h3>
+          <div class="help-table-wrap">
+            <table class="help-table">
+              <tbody>
+                <tr><td><strong>Media Bin</strong></td><td>Video (<code>.mp4 .mkv .webm .mov .avi</code>) &amp; audio (<code>.mp3 .wav .ogg .flac .m4a .aac .opus</code>; &#x266A;)</td></tr>
+                <tr><td><strong>Zoom</strong></td><td><code>1.0&times;</code> &ndash; <code>10.0&times;</code></td></tr>
+                <tr><td><strong>V2</strong></td><td>Overlay &middot; blend (<code>difference</code>, <code>screen</code>, <code>multiply</code>, <code>addition</code>, <code>overlay</code>, <code>exclusion</code>), opacity, scale, X/Y</td></tr>
+                <tr><td><strong>V1</strong></td><td>Main video &middot; in/out, speed, repeat, reverse, ping-pong, flip H/V, mute, volume, seams (&#x2702; / &#x26A1;)</td></tr>
+                <tr><td><strong>A1</strong></td><td>Audio &middot; start, speed, reverse, volume</td></tr>
+                <tr><td><strong>FX</strong></td><td>34 hook segments &middot; unsegmented regions pass clean</td></tr>
+                <tr><td><strong>Auto-YTP Chop</strong></td><td>5&ndash;7 randomized V1 slices (speed, reverse, repeat, flip, datamosh)</td></tr>
+                <tr><td><strong>Projects</strong></td><td>Server save / load / delete &middot; JSON import / export</td></tr>
+              </tbody>
+            </table>
+          </div>
         </section>
 
         <section class="panel help-card help-card-wide">
@@ -571,14 +575,14 @@
                 </tr>
               </thead>
               <tbody>
-                <tr><td><code>quant-skew</code></td><td><code>.rodata</code></td><td>Perturbs quantizer matrices and QP scaling tables.</td></tr>
-                <tr><td><code>zigzag-swap</code></td><td><code>.rodata</code></td><td>Permutes DCT zigzag scan order tables.</td></tr>
-                <tr><td><code>float-drift</code></td><td><code>.rodata</code></td><td>Drifts floating-point filter and color constants.</td></tr>
-                <tr><td><code>rodata-nudge</code></td><td><code>.rodata</code></td><td>Nudges integer coefficient tables.</td></tr>
-                <tr><td><code>raw-rodata</code></td><td><code>.rodata</code></td><td>Applies raw byte mutations across read-only data sections.</td></tr>
-                <tr><td><code>text-nudge</code></td><td><code>.text</code></td><td>Nudges safe instruction immediates in executable code.</td></tr>
-                <tr><td><code>simd-warp</code></td><td><code>.text</code></td><td>Targets SIMD vector instructions for arithmetic/shuffle warping.</td></tr>
-                <tr><td><code>all</code></td><td><code>.rodata + .text</code></td><td>Combines all ELF table and code mutations.</td></tr>
+                <tr><td><code>quant-skew</code></td><td><code>.rodata</code></td><td>Quantizer matrices &amp; QP scaling</td></tr>
+                <tr><td><code>zigzag-swap</code></td><td><code>.rodata</code></td><td>DCT zigzag scan order</td></tr>
+                <tr><td><code>float-drift</code></td><td><code>.rodata</code></td><td>Filter &amp; color float constants</td></tr>
+                <tr><td><code>rodata-nudge</code></td><td><code>.rodata</code></td><td>Integer coefficient tables</td></tr>
+                <tr><td><code>raw-rodata</code></td><td><code>.rodata</code></td><td>Raw <code>.rodata</code> byte mutation</td></tr>
+                <tr><td><code>text-nudge</code></td><td><code>.text</code></td><td>Instruction immediates</td></tr>
+                <tr><td><code>simd-warp</code></td><td><code>.text</code></td><td>SIMD vector arithmetic &amp; shuffle</td></tr>
+                <tr><td><code>all</code></td><td><code>.rodata + .text</code></td><td>All <code>.rodata</code> + <code>.text</code> modes</td></tr>
               </tbody>
             </table>
           </div>

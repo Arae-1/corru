@@ -780,12 +780,12 @@
 
     if (seg) {
       const idx = state.segments.slice().sort((a, b) => a.start - b.start).findIndex((s) => s.id === seg.id) + 1;
-      badge.textContent = `Editing: FX Seg #${idx}`;
+      badge.textContent = `FX Seg #${idx}`;
       badge.classList.add("segment-mode");
       doneBtn.classList.remove("hidden");
       globalBtn.classList.remove("active");
     } else {
-      badge.textContent = "Editing: Global";
+      badge.textContent = "Global";
       badge.classList.remove("segment-mode");
       doneBtn.classList.add("hidden");
       globalBtn.classList.add("active");
@@ -1566,7 +1566,7 @@
     const track = $("nle-v2-track");
     track.innerHTML = "";
     if (state.v2.length === 0) {
-      track.innerHTML = '<div class="nle-track-empty">Drop media for V2 Overlay</div>';
+      track.innerHTML = '<div class="nle-track-empty">Empty</div>';
       return;
     }
     const dur = getTimelineDuration();
@@ -1589,7 +1589,7 @@
 
       const hL = document.createElement("div");
       hL.className = "nle-handle-l";
-      hL.title = "Drag to trim In";
+      hL.title = "Trim In";
       hL.addEventListener("mousedown", (e) => {
         e.stopPropagation();
         selectItem("v2", c.id);
@@ -1598,7 +1598,7 @@
 
       const hR = document.createElement("div");
       hR.className = "nle-handle-r";
-      hR.title = "Drag to trim Out";
+      hR.title = "Trim Out";
       hR.addEventListener("mousedown", (e) => {
         e.stopPropagation();
         selectItem("v2", c.id);
@@ -1619,7 +1619,7 @@
     const track = $("nle-v1-track");
     track.innerHTML = "";
     if (state.v1.length === 0) {
-      track.innerHTML = '<div class="nle-track-empty">Drop media or click + V1</div>';
+      track.innerHTML = '<div class="nle-track-empty">Empty</div>';
       return;
     }
     sortV1();
@@ -1646,7 +1646,7 @@
 
       const hL = document.createElement("div");
       hL.className = "nle-handle-l";
-      hL.title = "Drag to trim In";
+      hL.title = "Trim In";
       hL.addEventListener("mousedown", (e) => {
         e.stopPropagation();
         selectItem("v1", c.id);
@@ -1655,7 +1655,7 @@
 
       const hR = document.createElement("div");
       hR.className = "nle-handle-r";
-      hR.title = "Drag to trim Out";
+      hR.title = "Trim Out";
       hR.addEventListener("mousedown", (e) => {
         e.stopPropagation();
         selectItem("v1", c.id);
@@ -1689,7 +1689,7 @@
           if (state.selection.type === "seam" && state.selection.id === c.id) seam.classList.add("selected");
           seam.style.left = `${((clipEnd / dur) * 100).toFixed(3)}%`;
           seam.textContent = c.mosh_after ? "\u26A1" : "\u2702";
-          seam.title = c.mosh_after ? "Datamosh Cut (click to edit)" : "Clean Cut (click to enable datamosh)";
+          seam.title = c.mosh_after ? "Datamosh Cut" : "Clean Cut";
           seam.addEventListener("click", (e) => {
             e.stopPropagation();
             selectItem("seam", c.id);
@@ -1704,7 +1704,7 @@
     const track = $("nle-a1-track");
     track.innerHTML = "";
     if (state.a1.length === 0) {
-      track.innerHTML = '<div class="nle-track-empty">Drop media for A1 Audio</div>';
+      track.innerHTML = '<div class="nle-track-empty">Empty</div>';
       return;
     }
     const dur = getTimelineDuration();
@@ -1727,7 +1727,7 @@
 
       const hL = document.createElement("div");
       hL.className = "nle-handle-l";
-      hL.title = "Drag to trim In";
+      hL.title = "Trim In";
       hL.addEventListener("mousedown", (e) => {
         e.stopPropagation();
         selectItem("a1", c.id);
@@ -1736,7 +1736,7 @@
 
       const hR = document.createElement("div");
       hR.className = "nle-handle-r";
-      hR.title = "Drag to trim Out";
+      hR.title = "Trim Out";
       hR.addEventListener("mousedown", (e) => {
         e.stopPropagation();
         selectItem("a1", c.id);
@@ -1757,7 +1757,7 @@
     const track = $("nle-fx-track");
     track.innerHTML = "";
     if (state.segments.length === 0) {
-      track.innerHTML = '<div class="nle-track-empty">Clean pass-through (click + FX or press S)</div>';
+      track.innerHTML = '<div class="nle-track-empty">Pass-through</div>';
       return;
     }
     const dur = getTimelineDuration();
@@ -3179,7 +3179,7 @@
     if (!Array.isArray(projects) || projects.length === 0) {
       const empty = document.createElement("div");
       empty.className = "projects-empty";
-      empty.textContent = "No saved projects on server.";
+      empty.textContent = "No projects";
       list.appendChild(empty);
       return;
     }
