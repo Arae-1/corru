@@ -91,6 +91,7 @@ typedef struct {
     double start_sec;
     double end_sec;
     int is_none;
+    int ease_mode;
     CorruConfig cfg;
     CorruSegField overrides[CORRU_MAX_SEG_FIELDS];
     int num_overrides;
@@ -537,6 +538,14 @@ static void corru_parse_segments(const char *env_str) {
                 if (!eq) continue;
                 *eq = '\0';
                 char *val_str = eq + 1;
+                while (*val_str == ' ' || *val_str == '\t') val_str++;
+                if (strcmp(kv, "ease") == 0) {
+                    if (strcmp(val_str, "ease_in") == 0) seg->ease_mode = 1;
+                    else if (strcmp(val_str, "ease_out") == 0) seg->ease_mode = 2;
+                    else if (strcmp(val_str, "hold") == 0) seg->ease_mode = 3;
+                    else seg->ease_mode = 0;
+                    continue;
+                }
                 char *tilde = strchr(val_str, '~');
                 double v_start = 0.0, v_end = 0.0;
                 int valid = 0;
@@ -630,6 +639,13 @@ static CorruConfig corru_active_cfg(double t_sec) {
                 double u = (seg->end_sec > seg->start_sec)
                     ? clamp_d((t_sec - seg->start_sec) / (seg->end_sec - seg->start_sec), 0.0, 1.0)
                     : 0.0;
+                if (seg->ease_mode == 1) {
+                    u = u * u;
+                } else if (seg->ease_mode == 2) {
+                    u = 1.0 - (1.0 - u) * (1.0 - u);
+                } else if (seg->ease_mode == 3) {
+                    u = (u >= 0.9999) ? 1.0 : 0.0;
+                }
                 for (int j = 0; j < seg->num_overrides; j++) {
                     const CorruSegField *ov = &seg->overrides[j];
                     double *ptr = (double *)((char *)&out + ov->offset);

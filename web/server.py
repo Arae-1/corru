@@ -254,6 +254,17 @@ def _serialize_ramp_hooks(hooks_a: dict[str, Any], hooks_b: dict[str, Any]) -> s
     return ",".join(kvs) if kvs else "none"
 
 
+def _apply_ease(u: float, ease: str) -> float:
+    u = max(0.0, min(1.0, float(u)))
+    if ease == "ease_in":
+        return u * u
+    if ease == "ease_out":
+        return 1.0 - (1.0 - u) * (1.0 - u)
+    if ease == "hold":
+        return 1.0 if u >= 0.9999 else 0.0
+    return u
+
+
 def _lerp_hooks(hooks_a: dict[str, Any], hooks_b: dict[str, Any], alpha: float) -> dict[str, float]:
     u = max(0.0, min(1.0, float(alpha)))
     int_a = float(hooks_a.get("intensity", hooks_a.get("CORRU_INTENSITY", 1.0)))
@@ -287,13 +298,16 @@ def _serialize_segments(
     if global_keyframes is not None and not isinstance(global_keyframes, list):
         raise ValueError("global_keyframes must be a list")
 
-    raw_kfs: list[tuple[float, dict[str, Any]]] = []
+    raw_kfs: list[tuple[float, dict[str, Any], str]] = []
     for kf in (global_keyframes or []):
         if not isinstance(kf, dict):
             continue
         t_val = max(0.0, float(kf.get("t", 0.0)))
         kf_hooks = kf.get("hooks") if isinstance(kf.get("hooks"), dict) else {}
-        raw_kfs.append((t_val, kf_hooks))
+        ease_val = str(kf.get("ease") or "linear").strip().lower()
+        if ease_val not in ("linear", "ease_in", "ease_out", "hold"):
+            ease_val = "linear"
+        raw_kfs.append((t_val, kf_hooks, ease_val))
 
     if len(raw_kfs) <= 1 and len(raw_segments) == 0:
         return ""
@@ -326,53 +340,56 @@ def _serialize_segments(
 
     end_dur = float(total_dur) if total_dur and total_dur > 0.0 else 0.0
     if end_dur <= 0.0:
-        end_dur = max([t for t, _ in raw_kfs] + [e for _, e, _ in explicit_segs] + [0.0])
+        end_dur = max([t for t, _, _ in raw_kfs] + [e for _, e, _ in explicit_segs] + [0.0])
 
     clamped_kfs = sorted(
-        ((min(end_dur, max(0.0, t)), h) for t, h in raw_kfs),
+        ((min(end_dur, max(0.0, t)), h, ez) for t, h, ez in raw_kfs),
         key=lambda item: item[0],
     )
-    kfs: list[tuple[float, dict[str, Any]]] = []
-    for t_val, h_val in clamped_kfs:
+    kfs: list[tuple[float, dict[str, Any], str]] = []
+    for t_val, h_val, ez_val in clamped_kfs:
         if kfs and abs(t_val - kfs[-1][0]) <= 1e-4:
-            kfs[-1] = (kfs[-1][0], h_val)
+            kfs[-1] = (kfs[-1][0], h_val, ez_val)
         else:
-            kfs.append((t_val, h_val))
+            kfs.append((t_val, h_val, ez_val))
 
-    base_spans: list[tuple[float, float, dict[str, Any], dict[str, Any]]] = []
+    base_spans: list[tuple[float, float, dict[str, Any], dict[str, Any], str]] = []
     if len(kfs) == 1:
         if end_dur > 1e-4:
-            base_spans.append((0.0, end_dur, kfs[0][1], kfs[0][1]))
+            base_spans.append((0.0, end_dur, kfs[0][1], kfs[0][1], "linear"))
     else:
         if kfs[0][0] > 1e-4:
-            base_spans.append((0.0, kfs[0][0], kfs[0][1], kfs[0][1]))
+            base_spans.append((0.0, kfs[0][0], kfs[0][1], kfs[0][1], "linear"))
         for idx in range(len(kfs) - 1):
-            t_a, hooks_a = kfs[idx]
-            t_b, hooks_b = kfs[idx + 1]
+            t_a, hooks_a, ease_a = kfs[idx]
+            t_b, hooks_b, _ = kfs[idx + 1]
             if t_b > t_a + 1e-4:
-                base_spans.append((t_a, t_b, hooks_a, hooks_b))
+                base_spans.append((t_a, t_b, hooks_a, hooks_b, ease_a))
         if kfs[-1][0] < end_dur - 1e-4:
-            base_spans.append((kfs[-1][0], end_dur, kfs[-1][1], kfs[-1][1]))
+            base_spans.append((kfs[-1][0], end_dur, kfs[-1][1], kfs[-1][1], "linear"))
 
     for seg_s, seg_e, _ in explicit_segs:
-        next_spans: list[tuple[float, float, dict[str, Any], dict[str, Any]]] = []
-        for a, b, ha, hb in base_spans:
+        next_spans: list[tuple[float, float, dict[str, Any], dict[str, Any], str]] = []
+        for a, b, ha, hb, ez in base_spans:
             if seg_e <= a + 1e-4 or seg_s >= b - 1e-4:
-                next_spans.append((a, b, ha, hb))
+                next_spans.append((a, b, ha, hb, ez))
                 continue
             span = b - a
             if a < seg_s - 1e-4:
-                u_s = (seg_s - a) / span
-                next_spans.append((a, seg_s, ha, _lerp_hooks(ha, hb, u_s)))
+                u_s = _apply_ease((seg_s - a) / span, ez)
+                next_spans.append((a, seg_s, ha, _lerp_hooks(ha, hb, u_s), ez))
             if seg_e < b - 1e-4:
-                u_e = (seg_e - a) / span
-                next_spans.append((seg_e, b, _lerp_hooks(ha, hb, u_e), hb))
+                u_e = _apply_ease((seg_e - a) / span, ez)
+                next_spans.append((seg_e, b, _lerp_hooks(ha, hb, u_e), hb, ez))
         base_spans = next_spans
 
     combined: list[tuple[float, str]] = []
-    for a, b, ha, hb in base_spans:
+    for a, b, ha, hb, ez in base_spans:
         if b - a > 1e-4:
-            combined.append((a, f"{a:g}-{b:g}:{_serialize_ramp_hooks(ha, hb)}"))
+            body = _serialize_ramp_hooks(ha, hb)
+            if body != "none" and ez != "linear":
+                body = f"ease={ez},{body}"
+            combined.append((a, f"{a:g}-{b:g}:{body}"))
     for s, e, body in explicit_segs:
         combined.append((s, f"{s:g}-{e:g}:{body}"))
     combined.sort(key=lambda item: item[0])
@@ -1030,6 +1047,35 @@ def _parse_v2_clip(idx: int, item: Any) -> dict[str, Any]:
     if blend not in _NLE_BLEND_MODES:
         raise ValueError(f"V2 clip {idx} has unsupported blend mode: {blend}")
 
+    raw_kfs = item.get("keyframes")
+    keyframes: list[dict[str, Any]] = []
+    if raw_kfs is not None:
+        if not isinstance(raw_kfs, list):
+            raise ValueError(f"V2 clip {idx} keyframes must be a list")
+        for kf_idx, kf in enumerate(raw_kfs):
+            if not isinstance(kf, dict):
+                raise ValueError(f"V2 clip {idx} keyframe {kf_idx} must be an object")
+            try:
+                kf_t = max(0.0, float(kf.get("t", 0.0)))
+                kf_x = float(kf["x"]) if kf.get("x") is not None else x_pos
+                kf_y = float(kf["y"]) if kf.get("y") is not None else y_pos
+                kf_op = float(kf["opacity"]) if kf.get("opacity") is not None else opacity
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Invalid V2 clip {idx} keyframe {kf_idx}: {exc}") from exc
+            kf_ease = str(kf.get("ease") or "linear").strip().lower()
+            if kf_ease not in ("linear", "ease_in", "ease_out", "hold"):
+                kf_ease = "linear"
+            keyframes.append(
+                {
+                    "t": kf_t,
+                    "x": max(0.0, min(1.0, kf_x)),
+                    "y": max(0.0, min(1.0, kf_y)),
+                    "opacity": max(0.0, min(1.0, kf_op)),
+                    "ease": kf_ease,
+                }
+            )
+        keyframes.sort(key=lambda k: k["t"])
+
     effective_dur = base["seg_dur"] / base["speed"]
     base.update(
         {
@@ -1041,6 +1087,7 @@ def _parse_v2_clip(idx: int, item: Any) -> dict[str, Any]:
             "scale": max(0.1, min(2.0, scale)),
             "x": max(0.0, min(1.0, x_pos)),
             "y": max(0.0, min(1.0, y_pos)),
+            "keyframes": keyframes,
             "mute": bool(item.get("mute", False)),
             "effective_dur": effective_dur,
         }
@@ -1064,6 +1111,57 @@ def _parse_audio_clip(track_label: str, idx: int, item: Any) -> dict[str, Any]:
         }
     )
     return base
+
+
+def _build_piecewise_expr(
+    kfs: list[dict[str, Any]],
+    field: str,
+    t_start: float,
+    t_end: float,
+    ease_aware: bool = True,
+    time_var: str = "t",
+) -> str:
+    """Build an FFmpeg piecewise if(between(...)) expression for a V2 keyframed field."""
+    pts: list[tuple[float, float, str]] = []
+    for kf in kfs:
+        t_abs = min(t_end, max(t_start, t_start + float(kf["t"])))
+        val = float(kf[field])
+        ez = str(kf.get("ease") or "linear") if ease_aware else "linear"
+        if pts and abs(t_abs - pts[-1][0]) <= 1e-4:
+            pts[-1] = (pts[-1][0], val, ez)
+        else:
+            pts.append((t_abs, val, ez))
+
+    if not pts:
+        return "0.0"
+    vals = [p[1] for p in pts]
+    if len(pts) == 1 or (max(vals) - min(vals)) < 1e-5:
+        return f"{pts[0][1]:.6f}"
+
+    expr = f"{pts[-1][1]:.6f}"
+    for idx in range(len(pts) - 2, -1, -1):
+        t_a, v_a, ez_a = pts[idx]
+        t_b, v_b, _ = pts[idx + 1]
+        dt = t_b - t_a
+        if dt <= 1e-4:
+            continue
+        dv = v_b - v_a
+        if abs(dv) < 1e-5 or ez_a == "hold":
+            seg_expr = f"{v_a:.6f}"
+        else:
+            norm = f"(({time_var}-{t_a:.6f})/{dt:.6f})"
+            if ez_a == "ease_in":
+                u_expr = f"pow({norm},2)"
+            elif ez_a == "ease_out":
+                u_expr = f"(1-pow(1-{norm},2))"
+            else:
+                u_expr = norm
+            seg_expr = f"({v_a:.6f}+({dv:.6f})*{u_expr})"
+        expr = f"if(between({time_var},{t_a:.6f},{t_b:.6f}),{seg_expr},{expr})"
+
+    if pts[0][0] > t_start + 1e-4:
+        expr = f"if(lt({time_var},{pts[0][0]:.6f}),{pts[0][1]:.6f},{expr})"
+    return expr
 
 
 def _assemble_nle_timeline(
@@ -1278,26 +1376,62 @@ def _assemble_nle_timeline(
 
         v2_lbl = f"[v2_{j}]"
         v_next = f"[v_after_v2_{j}]"
-        if blend == "normal":
-            v2_chain += (
-                f",format=rgba,colorchannelmixer=aa={opacity:.4f},"
-                f"setpts=PTS-STARTPTS+{t_start:.6f}/TB{v2_lbl}"
-            )
+        kfs = c.get("keyframes") or []
+        has_kfs = len(kfs) > 0
+        if has_kfs:
+            op_vals = [float(k["opacity"]) for k in kfs]
+            op_varies = (max(op_vals) - min(op_vals)) >= 1e-5
+            x_vals = [float(k["x"]) for k in kfs]
+            y_vals = [float(k["y"]) for k in kfs]
+            xy_varies = (max(x_vals) - min(x_vals)) >= 1e-5 or (max(y_vals) - min(y_vals)) >= 1e-5
+            expr_x = _build_piecewise_expr(kfs, "x", t_start, t_end, ease_aware=True, time_var="t")
+            expr_y = _build_piecewise_expr(kfs, "y", t_start, t_end, ease_aware=True, time_var="t")
+            expr_op_t = _build_piecewise_expr(kfs, "opacity", t_start, t_end, ease_aware=True, time_var="T")
+            const_op = op_vals[0]
+        else:
+            op_varies = False
+            xy_varies = False
+            expr_x = f"{x_pos:.4f}"
+            expr_y = f"{y_pos:.4f}"
+            expr_op_t = f"{opacity:.4f}"
+            const_op = opacity
+
+        if blend == "normal" or xy_varies:
+            v2_chain += ",format=rgba"
+            if op_varies:
+                v2_chain += (
+                    f",setpts=PTS-STARTPTS+{t_start:.6f}/TB,"
+                    f"geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({expr_op_t})'{v2_lbl}"
+                )
+            else:
+                v2_chain += (
+                    f",colorchannelmixer=aa={const_op:.4f},"
+                    f"setpts=PTS-STARTPTS+{t_start:.6f}/TB{v2_lbl}"
+                )
             filter_parts.append(v2_chain)
+            fmt_opt = ":format=rgb" if blend != "normal" else ""
+            if has_kfs:
+                ov_x = f"'(W-w)*{expr_x}'"
+                ov_y = f"'(H-h)*{expr_y}'"
+            else:
+                ov_x = f"(W-w)*{x_pos:.4f}"
+                ov_y = f"(H-h)*{y_pos:.4f}"
             filter_parts.append(
-                f"{v_cur}{v2_lbl}overlay=x=(W-w)*{x_pos:.4f}:y=(H-h)*{y_pos:.4f}:"
+                f"{v_cur}{v2_lbl}overlay=x={ov_x}:y={ov_y}{fmt_opt}:"
                 f"eof_action=pass:enable='between(t,{t_start:.6f},{t_end:.6f})'{v_next}"
             )
         else:
             # Blend in rgb24 on the exact V2 bounding box so YUV padding never shifts chroma green.
+            static_x = float(kfs[0]["x"]) if has_kfs else x_pos
+            static_y = float(kfs[0]["y"]) if has_kfs else y_pos
             box_w = min(scaled_w, canvas_w)
             box_h = min(scaled_h, canvas_h)
             if box_w < scaled_w or box_h < scaled_h:
-                crop_x = max(0, int(round((scaled_w - box_w) * x_pos)))
-                crop_y = max(0, int(round((scaled_h - box_h) * y_pos)))
+                crop_x = max(0, int(round((scaled_w - box_w) * static_x)))
+                crop_y = max(0, int(round((scaled_h - box_h) * static_y)))
                 v2_chain += f",crop={box_w}:{box_h}:{crop_x}:{crop_y}"
-            ox = max(0, min(canvas_w - box_w, int(round((canvas_w - box_w) * x_pos))))
-            oy = max(0, min(canvas_h - box_h, int(round((canvas_h - box_h) * y_pos))))
+            ox = max(0, min(canvas_w - box_w, int(round((canvas_w - box_w) * static_x))))
+            oy = max(0, min(canvas_h - box_h, int(round((canvas_h - box_h) * static_y))))
             v2_chain += f",format=rgb24,setpts=PTS-STARTPTS+{t_start:.6f}/TB{v2_lbl}"
             filter_parts.append(v2_chain)
             b_main = f"[b_main_{j}]"
@@ -1311,7 +1445,7 @@ def _assemble_nle_timeline(
                 f"{b_sub}crop=w={box_w}:h={box_h}:x={ox}:y={oy},format=rgb24{sub_rgb}"
             )
             filter_parts.append(
-                f"{sub_rgb}{v2_lbl}blend=all_mode={blend}:all_opacity={opacity:.4f}:"
+                f"{sub_rgb}{v2_lbl}blend=all_mode={blend}:all_opacity={const_op:.4f}:"
                 f"eof_action=pass:enable='between(t,{t_start:.6f},{t_end:.6f})'{blended_rgb}"
             )
             filter_parts.append(

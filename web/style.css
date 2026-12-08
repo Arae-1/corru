@@ -1340,6 +1340,28 @@ input[type="checkbox"] {
   border-color: var(--violet);
 }
 
+.v2-kf-diamond {
+  position: absolute;
+  bottom: 2px;
+  width: 6px;
+  height: 6px;
+  background: var(--violet);
+  border: 1px solid var(--bg);
+  transform: translateX(-50%) rotate(45deg);
+  cursor: pointer;
+  z-index: 5;
+  pointer-events: auto;
+  transition: transform 0.1s ease, background-color 0.1s ease, box-shadow 0.1s ease;
+}
+
+.v2-kf-diamond:hover,
+.v2-kf-diamond.active {
+  background: #fff;
+  border-color: var(--violet);
+  box-shadow: 0 0 6px var(--violet);
+  transform: translateX(-50%) rotate(45deg) scale(1.25);
+}
+
 .nle-clip-a1 {
   background: rgba(52, 211, 153, 0.16);
   border-color: rgba(52, 211, 153, 0.45);
@@ -1482,6 +1504,26 @@ input[type="checkbox"] {
   background: rgba(139, 149, 167, 0.24);
 }
 
+.fx-ramp-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.fx-ramp-fill {
+  fill: color-mix(in srgb, var(--amber) 22%, transparent);
+}
+
+.fx-ramp-stroke {
+  fill: none;
+  stroke: var(--amber);
+  stroke-width: 1.75;
+  vector-effect: non-scaling-stroke;
+}
+
 .fx-kf-diamond {
   position: absolute;
   top: 50%;
@@ -1490,7 +1532,7 @@ input[type="checkbox"] {
   background: var(--amber);
   border: 1px solid var(--bg);
   transform: translate(-50%, -50%) rotate(45deg);
-  cursor: pointer;
+  cursor: grab;
   z-index: 6;
   pointer-events: auto;
   transition: transform 0.1s ease, background-color 0.1s ease, box-shadow 0.1s ease;
@@ -1505,6 +1547,14 @@ input[type="checkbox"] {
   border-color: var(--amber);
   box-shadow: 0 0 6px var(--amber);
   transform: translate(-50%, -50%) rotate(45deg) scale(1.25);
+}
+
+.fx-kf-diamond.dragging {
+  cursor: grabbing;
+  background: #fff;
+  border-color: var(--amber);
+  box-shadow: 0 0 8px var(--amber);
+  transform: translate(-50%, -50%) rotate(45deg) scale(1.3);
 }
 
 .nle-handle-l,
@@ -1647,11 +1697,23 @@ input[type="checkbox"] {
   gap: 6px;
 }
 
-.fx-kf-bar {
+.fx-kf-bar,
+.v2-kf-bar {
   display: flex;
   align-items: center;
   gap: 4px;
   flex-wrap: wrap;
+}
+
+.fx-kf-ease {
+  height: 24px;
+  padding: 0 6px;
+  font-size: 11px;
+  font-family: var(--mono);
+  color: var(--text);
+  background: var(--surface-2, var(--bg));
+  border: 1px solid var(--border);
+  border-radius: 4px;
 }
 
 .fx-kf-count {

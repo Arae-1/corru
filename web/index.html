@@ -317,6 +317,19 @@
                     <input type="number" id="v2-volume-input" min="0" max="4.0" step="0.05" />
                   </label>
                 </div>
+                <div class="v2-kf-bar">
+                  <button type="button" id="v2-kf-prev-btn" class="btn btn-sm" title="Previous V2 keyframe">&lt;</button>
+                  <button type="button" id="v2-kf-add-btn" class="btn btn-sm" title="Add or update V2 transform keyframe at playhead">+ Key</button>
+                  <button type="button" id="v2-kf-next-btn" class="btn btn-sm" title="Next V2 keyframe">&gt;</button>
+                  <button type="button" id="v2-kf-del-btn" class="btn btn-sm" title="Delete V2 keyframe at playhead">- Key</button>
+                  <select id="v2-kf-ease" class="fx-kf-ease" title="V2 keyframe easing">
+                    <option value="linear">Linear</option>
+                    <option value="ease_in">Ease In</option>
+                    <option value="ease_out">Ease Out</option>
+                    <option value="hold">Hold</option>
+                  </select>
+                  <span id="v2-kf-count" class="fx-kf-count">0 kf</span>
+                </div>
                 <div class="insp-checks">
                   <label class="checkbox-inline"><input type="checkbox" id="v2-reverse-input" /><span>Reverse</span></label>
                   <label class="checkbox-inline"><input type="checkbox" id="v2-fliph-input" /><span>Flip H</span></label>
@@ -460,6 +473,12 @@
                   <button type="button" id="global-kf-add-btn" class="btn btn-sm" title="Add or update global keyframe at playhead (K)">+ Key [K]</button>
                   <button type="button" id="global-kf-next-btn" class="btn btn-sm" title="Next global keyframe">&gt;</button>
                   <button type="button" id="global-kf-del-btn" class="btn btn-sm" title="Delete global keyframe at playhead">- Key</button>
+                  <select id="global-kf-ease" class="fx-kf-ease" title="Keyframe easing">
+                    <option value="linear">Linear</option>
+                    <option value="ease_in">Ease In</option>
+                    <option value="ease_out">Ease Out</option>
+                    <option value="hold">Hold</option>
+                  </select>
                   <span id="global-kf-count" class="fx-kf-count">0 kf</span>
                 </div>
 
@@ -569,7 +588,7 @@
               <div class="nle-track nle-a1-track" id="nle-a1-track"></div>
               <div class="nle-track nle-a2-track" id="nle-a2-track"></div>
               <div class="nle-track nle-a3-track" id="nle-a3-track"></div>
-              <div class="nle-track nle-fx-track" id="nle-fx-track"></div>
+              <div class="nle-track nle-fx-track" id="nle-fx-track"><svg id="fx-ramp-svg" class="fx-ramp-svg" viewBox="0 0 1000 100" preserveAspectRatio="none"></svg></div>
               <div class="nle-playhead" id="nle-playhead" style="left: 0%;"></div>
               <div id="nle-snap-line" class="nle-snap-line hidden"></div>
             </div>
@@ -651,16 +670,16 @@
                 <tr><td><strong>Media Bin</strong></td><td>Video (<code>.mp4 .mkv .webm .mov .avi</code>) &amp; audio (<code>.mp3 .wav .ogg .flac .m4a .aac .opus</code>)</td></tr>
                 <tr><td><strong>Zoom</strong></td><td><code>1.0&times;</code> &ndash; <code>10.0&times;</code></td></tr>
                 <tr><td><strong>Preview</strong></td><td>Left monitor previews V1 + V2 + A1&ndash;A3 live; drag V2 directly on the preview</td></tr>
-                <tr><td><strong>V2</strong></td><td>Overlay &middot; blend (<code>difference</code>, <code>screen</code>, <code>multiply</code>, <code>addition</code>, <code>overlay</code>, <code>exclusion</code>), opacity, scale, X/Y</td></tr>
+                <tr><td><strong>V2</strong></td><td>Overlay &middot; blend (<code>difference</code>, <code>screen</code>, <code>multiply</code>, <code>addition</code>, <code>overlay</code>, <code>exclusion</code>), opacity, scale, X/Y, transform keyframes (<code>X</code>/<code>Y</code>/<code>Opacity</code> + easing)</td></tr>
                 <tr><td><strong>V1</strong></td><td>Main video &middot; in/out, speed, repeat, reverse, ping-pong, flip H/V, mute, volume, cut/mosh seams</td></tr>
                 <tr><td><strong>A1&ndash;A3</strong></td><td>Multi-track audio &middot; start, speed, reverse, mute, volume</td></tr>
                 <tr><td><strong>Track Mute / FX Bypass</strong></td><td>Header icons on V2, V1, A1&ndash;A3 mute track audio; FX header icon bypasses FX</td></tr>
                 <tr><td><strong>FX</strong></td><td>34 hook segments &middot; unsegmented regions pass clean</td></tr>
-                <tr><td><strong>Keyframe</strong></td><td>Add global keyframe at playhead (<code>K</code>) &middot; click diamond to seek</td></tr>
+                <tr><td><strong>Keyframe</strong></td><td>Global keyframes (<code>K</code>) with ramp envelope, easing (Linear/Ease In/Ease Out/Hold), draggable diamonds, and right-click menu</td></tr>
                 <tr><td><strong>Live FX</strong></td><td>Preview-canvas approximation for hooks marked with a green dot (<code>Live FX</code> toggle in Transport Bar)</td></tr>
                 <tr><td><strong>Snap</strong></td><td>Magnetic playhead &amp; edge snapping (<code>Alt</code> bypasses while dragging)</td></tr>
-                <tr><td><strong>Context Menu</strong></td><td>Right-click clips, seams, FX segments, or empty track space</td></tr>
-                <tr><td><strong>Add FX</strong></td><td><code>+ FX</code> / <code>F</code> opens duration picker (<code>0.5s</code>, <code>1s</code>, <code>2s</code>, <code>5s</code>, <code>Fill Gap</code>)</td></tr>
+                <tr><td><strong>Context Menu</strong></td><td>Right-click clips, seams, FX segments, keyframes, or empty track space</td></tr>
+                <tr><td><strong>Add FX</strong></td><td><code>+ FX</code> / <code>F</code> opens duration picker (<code>0.5s</code>–<code>5s</code>, clip/gap fills, and keyframe-range fills)</td></tr>
                 <tr><td><strong>Auto-YTP Chop</strong></td><td>5&ndash;7 randomized V1 slices (speed, reverse, repeat, flip, datamosh)</td></tr>
                 <tr><td><strong>Autosave</strong></td><td>Automatic per-browser server autosave (<code>corru_sid</code> cookie)</td></tr>
                 <tr><td><strong>Projects</strong></td><td>Server save / load / delete &middot; JSON import / export</td></tr>
@@ -730,6 +749,9 @@
           <button type="button" id="fx-fill-left-btn" class="btn btn-sm fx-fill-chip">Start → Playhead</button>
           <button type="button" id="fx-fill-right-btn" class="btn btn-sm fx-fill-chip">Playhead → End</button>
           <button type="button" id="fx-fill-gap-btn" class="btn btn-sm fx-fill-chip">Entire Gap</button>
+          <button type="button" id="fx-fill-next-kf-btn" class="btn btn-sm fx-fill-chip">To Next Key</button>
+          <button type="button" id="fx-fill-prev-kf-btn" class="btn btn-sm fx-fill-chip">Prev Key → Here</button>
+          <button type="button" id="fx-fill-between-kf-btn" class="btn btn-sm fx-fill-chip">Between Keys</button>
         </div>
       </div>
       <div class="modal-footer">

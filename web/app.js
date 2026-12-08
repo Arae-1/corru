@@ -214,21 +214,99 @@
     return out;
   }
 
+  const VALID_EASES = ["linear", "ease_in", "ease_out", "hold"];
+  const EASE_LABELS = {
+    linear: "Linear",
+    ease_in: "Ease In",
+    ease_out: "Ease Out",
+    hold: "Hold",
+  };
+
+  function normalizeEase(ease) {
+    const s = String(ease || "linear").trim().toLowerCase();
+    return VALID_EASES.includes(s) ? s : "linear";
+  }
+
+  function applyEase(u, ease) {
+    const c = clamp(u, 0, 1);
+    if (ease === "ease_in") return c * c;
+    if (ease === "ease_out") return 1 - (1 - c) * (1 - c);
+    if (ease === "hold") return c >= 0.9999 ? 1 : 0;
+    return c;
+  }
+
   function cloneKeyframes(kfs) {
     if (!Array.isArray(kfs)) return [];
     return kfs
       .filter((kf) => kf && typeof kf === "object")
       .map((kf) => ({
         t: round2(Number(kf.t) || 0),
+        ease: normalizeEase(kf.ease),
         hooks: cloneHooks(kf.hooks),
       }))
       .sort((a, b) => a.t - b.t);
+  }
+
+  function cloneV2Keyframes(kfs) {
+    if (!Array.isArray(kfs)) return [];
+    return kfs
+      .filter((kf) => kf && typeof kf === "object")
+      .map((kf) => ({
+        t: round2(Math.max(0, Number(kf.t) || 0)),
+        x: round2(clamp(Number(kf.x ?? 0.5), 0, 1)),
+        y: round2(clamp(Number(kf.y ?? 0.5), 0, 1)),
+        opacity: round2(clamp(Number(kf.opacity ?? 1), 0, 1)),
+        ease: normalizeEase(kf.ease),
+      }))
+      .sort((a, b) => a.t - b.t);
+  }
+
+  function cloneV2Clip(c) {
+    return {
+      ...c,
+      keyframes: cloneV2Keyframes(c.keyframes),
+    };
   }
 
   function cloneSegment(s) {
     return {
       ...s,
       hooks: cloneHooks(s.hooks),
+    };
+  }
+
+  function interpolateV2Transform(clip, localT) {
+    const base = {
+      x: clamp(Number(clip.x ?? 0.5), 0, 1),
+      y: clamp(Number(clip.y ?? 0.5), 0, 1),
+      opacity: clamp(Number(clip.opacity ?? 1), 0, 1),
+    };
+    const kfs = Array.isArray(clip.keyframes) ? clip.keyframes : [];
+    if (kfs.length === 0) return base;
+    const sorted = kfs.slice().sort((a, b) => a.t - b.t);
+    if (sorted.length === 1 || localT <= sorted[0].t) {
+      return { x: sorted[0].x, y: sorted[0].y, opacity: sorted[0].opacity };
+    }
+    const last = sorted[sorted.length - 1];
+    if (localT >= last.t) {
+      return { x: last.x, y: last.y, opacity: last.opacity };
+    }
+    let a = sorted[0];
+    let b = last;
+    for (let i = 0; i < sorted.length - 1; i++) {
+      if (localT >= sorted[i].t && localT <= sorted[i + 1].t) {
+        a = sorted[i];
+        b = sorted[i + 1];
+        break;
+      }
+    }
+    const span = b.t - a.t;
+    if (span <= 1e-6) return { x: a.x, y: a.y, opacity: a.opacity };
+    const alpha = applyEase(clamp((localT - a.t) / span, 0, 1), normalizeEase(a.ease));
+    return {
+      x: a.x + (b.x - a.x) * alpha,
+      y: a.y + (b.y - a.y) * alpha,
+      opacity: a.opacity + (b.opacity - a.opacity) * alpha,
     };
   }
 
@@ -250,7 +328,7 @@
     }
     const span = b.t - a.t;
     if (span <= 1e-6) return a.hooks;
-    const alpha = clamp((t - a.t) / span, 0, 1);
+    const alpha = applyEase(clamp((t - a.t) / span, 0, 1), normalizeEase(a.ease));
     const intA = Number(a.hooks.intensity ?? 1.0);
     const intB = Number(b.hooks.intensity ?? 1.0);
     const out = { intensity: intA + (intB - intA) * alpha };
@@ -347,6 +425,8 @@
     hookSearch: "",
     globalHooks: createDefaultHooks(1.0),
     globalKeyframes: [],
+    defaultGlobalEase: "linear",
+    defaultV2Ease: "linear",
     v1: [],
     v2: [],
     a1: [],
@@ -390,7 +470,7 @@
   function captureSnapshot() {
     return {
       v1: state.v1.map((c) => ({ ...c })),
-      v2: state.v2.map((c) => ({ ...c })),
+      v2: state.v2.map(cloneV2Clip),
       a1: state.a1.map((c) => ({ ...c })),
       a2: state.a2.map((c) => ({ ...c })),
       a3: state.a3.map((c) => ({ ...c })),
@@ -410,7 +490,7 @@
 
   function restoreSnapshot(snap) {
     state.v1 = snap.v1.map((c) => ({ ...c }));
-    state.v2 = snap.v2.map((c) => ({ ...c }));
+    state.v2 = snap.v2.map(cloneV2Clip);
     state.a1 = (snap.a1 || []).map((c) => ({ ...c }));
     state.a2 = (snap.a2 || []).map((c) => ({ ...c }));
     state.a3 = (snap.a3 || []).map((c) => ({ ...c }));
@@ -1016,15 +1096,20 @@
     applyHookFilter();
   }
 
-  function upsertGlobalKeyframeAt(t, hooks) {
+  function upsertGlobalKeyframeAt(t, hooks, ease) {
     if (!Array.isArray(state.globalKeyframes)) state.globalKeyframes = [];
     const dur = Math.max(0, totalDuration());
     const clampedT = round2(clamp(t, 0, dur));
     let kf = state.globalKeyframes.find((k) => Math.abs(k.t - clampedT) <= 0.05);
     if (kf) {
       kf.hooks = cloneHooks(hooks);
+      if (ease !== undefined) kf.ease = normalizeEase(ease);
     } else {
-      kf = { t: clampedT, hooks: cloneHooks(hooks) };
+      kf = {
+        t: clampedT,
+        ease: normalizeEase(ease !== undefined ? ease : state.defaultGlobalEase),
+        hooks: cloneHooks(hooks),
+      };
       state.globalKeyframes.push(kf);
       state.globalKeyframes.sort((a, b) => a.t - b.t);
     }
@@ -1045,7 +1130,11 @@
       const t = round2(clamp(state.playheadSec, 0, dur));
       let kf = state.globalKeyframes.find((k) => Math.abs(k.t - t) <= 0.05);
       if (!kf) {
-        kf = { t, hooks: cloneHooks(interpolateGlobalKeyframes(t)) };
+        kf = {
+          t,
+          ease: normalizeEase(state.defaultGlobalEase),
+          hooks: cloneHooks(interpolateGlobalKeyframes(t)),
+        };
         state.globalKeyframes.push(kf);
         state.globalKeyframes.sort((a, b) => a.t - b.t);
       }
@@ -1064,6 +1153,23 @@
     });
   }
 
+  function findNearestGlobalKeyframe(t) {
+    const kfs = Array.isArray(state.globalKeyframes) ? state.globalKeyframes : [];
+    if (kfs.length === 0) return null;
+    const at = kfs.find((k) => Math.abs(k.t - t) <= 0.05);
+    if (at) return at;
+    let best = kfs[0];
+    let bestDist = Math.abs(kfs[0].t - t);
+    for (let i = 1; i < kfs.length; i++) {
+      const d = Math.abs(kfs[i].t - t);
+      if (d < bestDist) {
+        bestDist = d;
+        best = kfs[i];
+      }
+    }
+    return best;
+  }
+
   function updateGlobalKeyframeControlsState() {
     const kfs = Array.isArray(state.globalKeyframes) ? state.globalKeyframes : [];
     const countText = `${kfs.length} kf`;
@@ -1074,6 +1180,11 @@
     if ($("global-kf-prev-btn")) $("global-kf-prev-btn").disabled = !hasPrev;
     if ($("global-kf-next-btn")) $("global-kf-next-btn").disabled = !hasNext;
     if ($("global-kf-del-btn")) $("global-kf-del-btn").disabled = !hasAt;
+    const easeSel = $("global-kf-ease");
+    if (easeSel) {
+      const targetKf = findNearestGlobalKeyframe(state.playheadSec);
+      easeSel.value = targetKf ? normalizeEase(targetKf.ease) : normalizeEase(state.defaultGlobalEase);
+    }
   }
 
   function syncSlidersToPlayhead() {
@@ -1660,6 +1771,7 @@
       flip_h: false,
       flip_v: false,
       mute: true,
+      keyframes: [],
     };
     state.v2.push(clip);
     selectItem("v2", clip.id);
@@ -1856,7 +1968,35 @@
       ? { start: round2(target.gapStart), end: round2(target.gapEnd) }
       : null;
 
-    return { clip: clipRange, left, right, gap };
+    const sortedKfs = (Array.isArray(state.globalKeyframes) ? state.globalKeyframes : [])
+      .slice()
+      .sort((a, b) => a.t - b.t);
+    let prevKfObj = null;
+    let nextKfObj = null;
+    for (const kf of sortedKfs) {
+      if (kf.t < playhead - 1e-6) prevKfObj = kf;
+      if (!nextKfObj && kf.t > playhead + 1e-6) nextKfObj = kf;
+    }
+    let nextKf = null;
+    if (nextKfObj) {
+      const s = round2(Math.max(target.gapStart, playhead));
+      const e = round2(Math.min(target.gapEnd, nextKfObj.t));
+      if (e - s >= MIN_SEG_LEN) nextKf = { start: s, end: e };
+    }
+    let prevKf = null;
+    if (prevKfObj) {
+      const s = round2(Math.max(target.gapStart, prevKfObj.t));
+      const e = round2(Math.min(target.gapEnd, playhead));
+      if (e - s >= MIN_SEG_LEN) prevKf = { start: s, end: e };
+    }
+    let betweenKf = null;
+    if (prevKfObj && nextKfObj) {
+      const s = round2(Math.max(target.gapStart, prevKfObj.t));
+      const e = round2(Math.min(target.gapEnd, nextKfObj.t));
+      if (e - s >= MIN_SEG_LEN) betweenKf = { start: s, end: e };
+    }
+
+    return { clip: clipRange, left, right, gap, nextKf, prevKf, betweenKf };
   }
 
   function updateFxDurationRangePreview() {
@@ -1877,6 +2017,9 @@
     const leftBtn = $("fx-fill-left-btn");
     const rightBtn = $("fx-fill-right-btn");
     const gapBtn = $("fx-fill-gap-btn");
+    const nextKfBtn = $("fx-fill-next-kf-btn");
+    const prevKfBtn = $("fx-fill-prev-kf-btn");
+    const betweenKfBtn = $("fx-fill-between-kf-btn");
 
     if (clipBtn) {
       clipBtn.disabled = !ranges.clip;
@@ -1902,6 +2045,24 @@
       gapBtn.title = ranges.gap
         ? `Fill entire gap (${ranges.gap.start.toFixed(2)}s – ${ranges.gap.end.toFixed(2)}s)`
         : "No free gap available";
+    }
+    if (nextKfBtn) {
+      nextKfBtn.disabled = !ranges.nextKf;
+      nextKfBtn.title = ranges.nextKf
+        ? `Fill playhead to next keyframe (${ranges.nextKf.start.toFixed(2)}s – ${ranges.nextKf.end.toFixed(2)}s)`
+        : "No next global keyframe in this gap";
+    }
+    if (prevKfBtn) {
+      prevKfBtn.disabled = !ranges.prevKf;
+      prevKfBtn.title = ranges.prevKf
+        ? `Fill previous keyframe to playhead (${ranges.prevKf.start.toFixed(2)}s – ${ranges.prevKf.end.toFixed(2)}s)`
+        : "No previous global keyframe in this gap";
+    }
+    if (betweenKfBtn) {
+      betweenKfBtn.disabled = !ranges.betweenKf;
+      betweenKfBtn.title = ranges.betweenKf
+        ? `Fill between bracketing keyframes (${ranges.betweenKf.start.toFixed(2)}s – ${ranges.betweenKf.end.toFixed(2)}s)`
+        : "Requires bracketing global keyframes around playhead in this gap";
     }
   }
 
@@ -2435,7 +2596,11 @@
       const src = state.v2.find((c) => c.id === id);
       if (!src) return;
       pushHistory();
-      const copy = { ...src, id: state.nextId++, timeline_start: round2(src.timeline_start + v2EffDur(src)) };
+      const copy = {
+        ...cloneV2Clip(src),
+        id: state.nextId++,
+        timeline_start: round2(src.timeline_start + v2EffDur(src)),
+      };
       state.v2.push(copy);
       selectItem("v2", copy.id);
     } else if (isAudioTrack(type)) {
@@ -3102,9 +3267,12 @@
     }
 
     if (v2 && v2Vid && v2Vid.readyState >= 2) {
-      const { dx, dy, dw, dh } = getV2DrawRect(v2, v2Vid, W, H);
+      const localT = clamp(state.playheadSec - (Number(v2.timeline_start) || 0), 0, v2EffDur(v2));
+      const v2Tr = interpolateV2Transform(v2, localT);
+      const v2Render = { ...v2, x: v2Tr.x, y: v2Tr.y, opacity: v2Tr.opacity };
+      const { dx, dy, dw, dh } = getV2DrawRect(v2Render, v2Vid, W, H);
       ctx.save();
-      ctx.globalAlpha = clamp(Number(v2.opacity ?? 1), 0, 1);
+      ctx.globalAlpha = clamp(Number(v2Render.opacity ?? 1), 0, 1);
       ctx.globalCompositeOperation = BLEND_TO_COMPOSITE[v2.blend] || "source-over";
       ctx.translate(dx + dw / 2, dy + dh / 2);
       ctx.scale(v2.flip_h ? -1 : 1, v2.flip_v ? -1 : 1);
@@ -3120,7 +3288,10 @@
     }
 
     if (v2 && v2Vid && v2Vid.readyState >= 2) {
-      const { dx, dy, dw, dh } = getV2DrawRect(v2, v2Vid, W, H);
+      const localT = clamp(state.playheadSec - (Number(v2.timeline_start) || 0), 0, v2EffDur(v2));
+      const v2Tr = interpolateV2Transform(v2, localT);
+      const v2Render = { ...v2, x: v2Tr.x, y: v2Tr.y, opacity: v2Tr.opacity };
+      const { dx, dy, dw, dh } = getV2DrawRect(v2Render, v2Vid, W, H);
       if (state.selection.type === "v2" && state.selection.id === v2.id) {
         ctx.save();
         ctx.strokeStyle = "rgba(56, 189, 248, 0.85)";
@@ -3250,6 +3421,7 @@
     if ($("nle-playhead-readout")) $("nle-playhead-readout").textContent = tc;
     if ($("transport-timecode")) $("transport-timecode").textContent = tc;
     syncSlidersToPlayhead();
+    syncV2InspectorToPlayhead();
   }
 
   function seekSequenceTo(t, autoPlay = false) {
@@ -3449,6 +3621,26 @@
 
       el.append(hL, lbl);
       if (badges.childElementCount > 0) el.appendChild(badges);
+      const v2Kfs = Array.isArray(c.keyframes) ? c.keyframes.slice().sort((a, b) => a.t - b.t) : [];
+      for (const kf of v2Kfs) {
+        const kfEl = document.createElement("div");
+        kfEl.className = "v2-kf-diamond";
+        const absT = round2(start + kf.t);
+        if (Math.abs(absT - state.playheadSec) <= 0.05) kfEl.classList.add("active");
+        const kfPct = eff > 0 ? clamp((kf.t / eff) * 100, 0, 100) : 0;
+        kfEl.style.left = `${kfPct.toFixed(3)}%`;
+        kfEl.dataset.v2Id = String(c.id);
+        kfEl.dataset.v2KfT = String(kf.t);
+        const easeLbl = EASE_LABELS[normalizeEase(kf.ease)] || "Linear";
+        kfEl.title = `${kf.t.toFixed(2)}s [${easeLbl}] \u00B7 X:${kf.x.toFixed(2)} Y:${kf.y.toFixed(2)} Op:${kf.opacity.toFixed(2)}`;
+        kfEl.addEventListener("mousedown", (e) => {
+          if (e.button !== 0) return;
+          e.stopPropagation();
+          selectItem("v2", c.id);
+          seekSequenceTo(absT);
+        });
+        el.appendChild(kfEl);
+      }
       el.appendChild(hR);
       el.addEventListener("mousedown", (e) => {
         e.stopPropagation();
@@ -3585,6 +3777,26 @@
 
       el.append(hL, lbl);
       if (badges.childElementCount > 0) el.appendChild(badges);
+      const v2Kfs = Array.isArray(c.keyframes) ? c.keyframes.slice().sort((a, b) => a.t - b.t) : [];
+      for (const kf of v2Kfs) {
+        const kfEl = document.createElement("div");
+        kfEl.className = "v2-kf-diamond";
+        const absT = round2(start + kf.t);
+        if (Math.abs(absT - state.playheadSec) <= 0.05) kfEl.classList.add("active");
+        const kfPct = eff > 0 ? clamp((kf.t / eff) * 100, 0, 100) : 0;
+        kfEl.style.left = `${kfPct.toFixed(3)}%`;
+        kfEl.dataset.v2Id = String(c.id);
+        kfEl.dataset.v2KfT = String(kf.t);
+        const easeLbl = EASE_LABELS[normalizeEase(kf.ease)] || "Linear";
+        kfEl.title = `${kf.t.toFixed(2)}s [${easeLbl}] \u00B7 X:${kf.x.toFixed(2)} Y:${kf.y.toFixed(2)} Op:${kf.opacity.toFixed(2)}`;
+        kfEl.addEventListener("mousedown", (e) => {
+          if (e.button !== 0) return;
+          e.stopPropagation();
+          selectItem("v2", c.id);
+          seekSequenceTo(absT);
+        });
+        el.appendChild(kfEl);
+      }
       el.appendChild(hR);
       el.addEventListener("mousedown", (e) => {
         e.stopPropagation();
@@ -3595,12 +3807,135 @@
     }
   }
 
+  function getHooksNormalizedLevel(hooks) {
+    if (!hooks) return 0;
+    const master = clamp(Number(hooks.intensity ?? 1.0), 0, 2.0);
+    let peak = 0;
+    let sum = 0;
+    let active = 0;
+    for (const cfg of HOOK_CONFIG) {
+      const raw = Number(hooks[cfg.key] ?? 0);
+      if (raw > 0) {
+        const norm = clamp(raw / (cfg.max || 1), 0, 1);
+        if (norm > peak) peak = norm;
+        sum += norm;
+        active++;
+      }
+    }
+    if (active === 0) return 0;
+    const avg = sum / active;
+    return clamp((peak * 0.65 + avg * 0.35) * Math.min(1, master), 0, 1);
+  }
+
+  function formatKfTooltip(kf) {
+    const easeLabel = EASE_LABELS[normalizeEase(kf.ease)] || "Linear";
+    const active = HOOK_CONFIG
+      .map((cfg) => ({ label: cfg.label, val: Number(kf.hooks?.[cfg.key] ?? 0) }))
+      .filter((item) => item.val > 0.005)
+      .sort((a, b) => b.val - a.val)
+      .slice(0, 3)
+      .map((item) => `${item.label} ${item.val.toFixed(2)}`);
+    const hooksText = active.length > 0 ? active.join(", ") : "All 0";
+    return `${kf.t.toFixed(2)}s [${easeLabel}] \u00B7 ${hooksText}`;
+  }
+
+  function renderFxRampSvg() {
+    const svg = $("fx-ramp-svg");
+    if (!svg) return;
+    const kfs = Array.isArray(state.globalKeyframes) ? state.globalKeyframes : [];
+    if (kfs.length < 2) {
+      svg.innerHTML = "";
+      return;
+    }
+    const dur = Math.max(0.01, getTimelineDuration());
+    const samples = 120;
+    let lineD = "";
+    for (let i = 0; i <= samples; i++) {
+      const frac = i / samples;
+      const t = frac * dur;
+      const x = (frac * 1000).toFixed(2);
+      const lvl = getHooksNormalizedLevel(interpolateGlobalKeyframes(t));
+      const y = (96 - lvl * 88).toFixed(2);
+      lineD += i === 0 ? `M ${x} ${y}` : ` L ${x} ${y}`;
+    }
+    const fillD = `M 0 100 ${lineD.replace(/^M /, "L ")} L 1000 100 Z`;
+    svg.innerHTML = `<path class="fx-ramp-fill" d="${fillD}"></path><path class="fx-ramp-stroke" d="${lineD}"></path>`;
+  }
+
+  function startFxKeyframeDrag(e, kf, diamond) {
+    const startX = e.clientX;
+    let moved = false;
+    let pushedHistory = false;
+    const maxDur = Math.max(0, totalDuration());
+
+    const onMove = (me) => {
+      if (!moved && Math.abs(me.clientX - startX) < 3) return;
+      moved = true;
+      if (!pushedHistory) {
+        pushHistory();
+        pushedHistory = true;
+        diamond.classList.add("dragging");
+      }
+      let nextT = clamp(timeFromClientX(me.clientX), 0, maxDur);
+      if (state.snap && !me.altKey) {
+        const pts = collectSnapPoints({ trackType: "fxkf" });
+        const snapped = snapTime(nextT, pts, 10);
+        nextT = clamp(snapped.time, 0, maxDur);
+        if (snapped.snappedTo !== null) showSnapGuide(snapped.snappedTo);
+        else hideSnapGuide();
+      } else {
+        hideSnapGuide();
+      }
+      kf.t = round2(nextT);
+      const tlDur = Math.max(0.01, getTimelineDuration());
+      const pct = clamp((kf.t / tlDur) * 100, 0, 100);
+      diamond.style.left = `${pct.toFixed(3)}%`;
+      diamond.dataset.kfT = String(kf.t);
+      diamond.title = formatKfTooltip(kf);
+      renderFxRampSvg();
+      syncSlidersToPlayhead();
+      renderPreviewFrame();
+    };
+
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      hideSnapGuide();
+      diamond.classList.remove("dragging");
+      if (!moved) {
+        seekSequenceTo(kf.t);
+        return;
+      }
+      state.globalKeyframes.sort((a, b) => a.t - b.t);
+      renderFxTrack();
+      syncSlidersToPlayhead();
+      renderPreviewFrame();
+      scheduleAutosave();
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }
+
   function renderFxTrack() {
     const track = $("nle-fx-track");
+    let rampSvg = $("fx-ramp-svg");
+    if (!rampSvg) {
+      rampSvg = document.createElementNS(SVG_NS, "svg");
+      rampSvg.id = "fx-ramp-svg";
+      rampSvg.setAttribute("class", "fx-ramp-svg");
+      rampSvg.setAttribute("viewBox", "0 0 1000 100");
+      rampSvg.setAttribute("preserveAspectRatio", "none");
+    }
     track.innerHTML = "";
+    track.appendChild(rampSvg);
     const kfs = Array.isArray(state.globalKeyframes) ? state.globalKeyframes : [];
     if (state.segments.length === 0 && kfs.length === 0) {
-      track.innerHTML = '<div class="nle-track-empty">Pass-through</div>';
+      rampSvg.innerHTML = "";
+      const emptyEl = document.createElement("div");
+      emptyEl.className = "nle-track-empty";
+      emptyEl.textContent = "Pass-through";
+      track.appendChild(emptyEl);
       updateGlobalKeyframeControlsState();
       return;
     }
@@ -3644,6 +3979,8 @@
       track.appendChild(el);
     });
 
+    renderFxRampSvg();
+
     const sortedKfs = kfs.slice().sort((a, b) => a.t - b.t);
     for (const kf of sortedKfs) {
       const diamond = document.createElement("div");
@@ -3654,11 +3991,12 @@
       const pct = dur > 0 ? clamp((kf.t / dur) * 100, 0, 100) : 0;
       diamond.style.left = `${pct.toFixed(3)}%`;
       diamond.dataset.kfT = String(kf.t);
-      diamond.title = `Global Keyframe @ ${kf.t.toFixed(2)}s`;
+      diamond.title = formatKfTooltip(kf);
       diamond.addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
         e.stopPropagation();
         selectItem(null, null);
-        seekSequenceTo(kf.t);
+        startFxKeyframeDrag(e, kf, diamond);
       });
       track.appendChild(diamond);
     }
@@ -3685,6 +4023,66 @@
   }
 
   function buildNleContextMenuItems(e, clickSec) {
+    const kfEl = e.target.closest(".fx-kf-diamond");
+    if (kfEl) {
+      const kfT = Number(kfEl.dataset.kfT);
+      const kfs = Array.isArray(state.globalKeyframes) ? state.globalKeyframes : [];
+      const kf = kfs.find((k) => Math.abs(k.t - kfT) <= 0.02);
+      if (!kf) return [];
+      const curEase = normalizeEase(kf.ease);
+      return [
+        {
+          label: "Jump Here",
+          onClick: () => seekSequenceTo(kf.t),
+        },
+        {
+          label: "Duplicate to Playhead",
+          onClick: () => {
+            pushHistory();
+            upsertGlobalKeyframeAt(state.playheadSec, kf.hooks, kf.ease);
+            renderFxTrack();
+            syncSlidersToPlayhead();
+            renderPreviewFrame();
+            scheduleAutosave();
+          },
+        },
+        { sep: true },
+        ...VALID_EASES.map((mode) => ({
+          label: `Ease: ${EASE_LABELS[mode]}`,
+          checked: curEase === mode,
+          onClick: () => {
+            pushHistory();
+            kf.ease = mode;
+            state.defaultGlobalEase = mode;
+            renderFxTrack();
+            syncSlidersToPlayhead();
+            renderPreviewFrame();
+            scheduleAutosave();
+          },
+        })),
+        { sep: true },
+        {
+          label: "Delete Keyframe",
+          danger: true,
+          onClick: () => {
+            const idx = state.globalKeyframes.indexOf(kf);
+            if (idx < 0) return;
+            pushHistory();
+            state.globalKeyframes.splice(idx, 1);
+            if (state.globalKeyframes.length === 0) {
+              if (!getSelectedFxSegment()) syncHooksUI(state.globalHooks);
+            } else {
+              syncSlidersToPlayhead();
+            }
+            renderFxTrack();
+            updateGlobalKeyframeControlsState();
+            renderPreviewFrame();
+            scheduleAutosave();
+          },
+        },
+      ];
+    }
+
     const seamBtn = e.target.closest(".nle-seam-btn, .nle-cut-seam");
     if (seamBtn) {
       const seamId = Number(seamBtn.dataset.seamId);
@@ -4480,6 +4878,154 @@
     $("v1-mute-input").checked = Boolean(clip.mute);
   }
 
+  function getV2LocalTime(clip) {
+    const start = Number(clip.timeline_start) || 0;
+    const eff = v2EffDur(clip);
+    return round2(clamp(state.playheadSec - start, 0, eff));
+  }
+
+  function findNearestV2Keyframe(clip, localT) {
+    const kfs = Array.isArray(clip.keyframes) ? clip.keyframes : [];
+    if (kfs.length === 0) return null;
+    const at = kfs.find((k) => Math.abs(k.t - localT) <= 0.05);
+    if (at) return at;
+    let best = kfs[0];
+    let bestDist = Math.abs(kfs[0].t - localT);
+    for (let i = 1; i < kfs.length; i++) {
+      const d = Math.abs(kfs[i].t - localT);
+      if (d < bestDist) {
+        bestDist = d;
+        best = kfs[i];
+      }
+    }
+    return best;
+  }
+
+  function upsertV2KeyframeAtPlayhead(clip, patch = {}) {
+    if (!clip) return null;
+    if (!Array.isArray(clip.keyframes)) clip.keyframes = [];
+    const localT = getV2LocalTime(clip);
+    let kf = clip.keyframes.find((k) => Math.abs(k.t - localT) <= 0.05);
+    if (!kf) {
+      const cur = interpolateV2Transform(clip, localT);
+      kf = {
+        t: localT,
+        x: round2(cur.x),
+        y: round2(cur.y),
+        opacity: round2(cur.opacity),
+        ease: normalizeEase(patch.ease !== undefined ? patch.ease : state.defaultV2Ease),
+      };
+      clip.keyframes.push(kf);
+      clip.keyframes.sort((a, b) => a.t - b.t);
+    }
+    if (patch.x !== undefined) kf.x = round2(clamp(Number(patch.x), 0, 1));
+    if (patch.y !== undefined) kf.y = round2(clamp(Number(patch.y), 0, 1));
+    if (patch.opacity !== undefined) kf.opacity = round2(clamp(Number(patch.opacity), 0, 1));
+    if (patch.ease !== undefined) kf.ease = normalizeEase(patch.ease);
+    return kf;
+  }
+
+  function updateV2KeyframeControlsState(clip) {
+    const kfs = clip && Array.isArray(clip.keyframes) ? clip.keyframes : [];
+    const localT = clip ? getV2LocalTime(clip) : 0;
+    if ($("v2-kf-count")) $("v2-kf-count").textContent = `${kfs.length} kf`;
+    const hasPrev = kfs.some((k) => k.t < localT - 0.05);
+    const hasNext = kfs.some((k) => k.t > localT + 0.05);
+    const hasAt = kfs.some((k) => Math.abs(k.t - localT) <= 0.05);
+    if ($("v2-kf-prev-btn")) $("v2-kf-prev-btn").disabled = !clip || !hasPrev;
+    if ($("v2-kf-next-btn")) $("v2-kf-next-btn").disabled = !clip || !hasNext;
+    if ($("v2-kf-del-btn")) $("v2-kf-del-btn").disabled = !clip || !hasAt;
+    if ($("v2-kf-add-btn")) $("v2-kf-add-btn").disabled = !clip;
+    const easeSel = $("v2-kf-ease");
+    if (easeSel) {
+      const targetKf = clip ? findNearestV2Keyframe(clip, localT) : null;
+      easeSel.value = targetKf ? normalizeEase(targetKf.ease) : normalizeEase(state.defaultV2Ease);
+    }
+  }
+
+  function syncV2InspectorToPlayhead() {
+    const track = $("nle-v2-track");
+    if (track) {
+      track.querySelectorAll(".v2-kf-diamond").forEach((el) => {
+        const v2Id = Number(el.dataset.v2Id);
+        const kfT = Number(el.dataset.v2KfT);
+        const clip = state.v2.find((c) => c.id === v2Id);
+        const absT = clip ? (Number(clip.timeline_start) || 0) + kfT : NaN;
+        el.classList.toggle("active", Number.isFinite(absT) && Math.abs(absT - state.playheadSec) <= 0.05);
+      });
+    }
+    if (state.selection.type !== "v2" || state.selection.id === null) return;
+    const clip = state.v2.find((c) => c.id === state.selection.id);
+    if (!clip) return;
+    const localT = getV2LocalTime(clip);
+    if (Array.isArray(clip.keyframes) && clip.keyframes.length >= 1) {
+      const tr = interpolateV2Transform(clip, localT);
+      if ($("v2-x-input")) $("v2-x-input").value = String(round2(tr.x));
+      if ($("v2-y-input")) $("v2-y-input").value = String(round2(tr.y));
+      if ($("v2-opacity-input")) $("v2-opacity-input").value = String(round2(tr.opacity));
+    }
+    updateV2KeyframeControlsState(clip);
+  }
+
+  function addOrUpdateV2Keyframe() {
+    if (state.selection.type !== "v2") return;
+    const clip = state.v2.find((c) => c.id === state.selection.id);
+    if (!clip) return;
+    pushHistory();
+    const localT = getV2LocalTime(clip);
+    const cur = interpolateV2Transform(clip, localT);
+    upsertV2KeyframeAtPlayhead(clip, {
+      x: cur.x,
+      y: cur.y,
+      opacity: cur.opacity,
+      ease: state.defaultV2Ease,
+    });
+    renderV2Track();
+    syncV2InspectorToPlayhead();
+    renderPreviewFrame();
+    scheduleAutosave();
+  }
+
+  function deleteV2KeyframeAtPlayhead() {
+    if (state.selection.type !== "v2") return;
+    const clip = state.v2.find((c) => c.id === state.selection.id);
+    if (!clip || !Array.isArray(clip.keyframes) || clip.keyframes.length === 0) return;
+    const localT = getV2LocalTime(clip);
+    const idx = clip.keyframes.findIndex((k) => Math.abs(k.t - localT) <= 0.05);
+    if (idx < 0) return;
+    pushHistory();
+    clip.keyframes.splice(idx, 1);
+    renderV2Track();
+    renderV2Inspector(clip);
+    renderPreviewFrame();
+    scheduleAutosave();
+  }
+
+  function jumpToV2Keyframe(dir) {
+    if (state.selection.type !== "v2") return;
+    const clip = state.v2.find((c) => c.id === state.selection.id);
+    if (!clip || !Array.isArray(clip.keyframes) || clip.keyframes.length === 0) return;
+    const localT = getV2LocalTime(clip);
+    const sorted = clip.keyframes.slice().sort((a, b) => a.t - b.t);
+    let target = null;
+    if (dir < 0) {
+      for (let i = sorted.length - 1; i >= 0; i--) {
+        if (sorted[i].t < localT - 0.05) {
+          target = sorted[i];
+          break;
+        }
+      }
+    } else {
+      for (let i = 0; i < sorted.length; i++) {
+        if (sorted[i].t > localT + 0.05) {
+          target = sorted[i];
+          break;
+        }
+      }
+    }
+    if (target) seekSequenceTo(round2((Number(clip.timeline_start) || 0) + target.t));
+  }
+
   function renderV2Inspector(clip) {
     const idx = state.v2.findIndex((c) => c.id === clip.id) + 1;
     $("v2-inspector-label").textContent = `V2 #${idx} \u00B7 ${clip.name}`;
@@ -4497,6 +5043,7 @@
     $("v2-fliph-input").checked = Boolean(clip.flip_h);
     $("v2-flipv-input").checked = Boolean(clip.flip_v);
     $("v2-mute-input").checked = Boolean(clip.mute);
+    syncV2InspectorToPlayhead();
   }
 
   function renderAudioInspector(track, clip) {
@@ -4790,14 +5337,24 @@
     $("v2-opacity-input").addEventListener("input", () => {
       const c = getV2();
       if (!c) return;
-      c.opacity = round2(clamp(Number($("v2-opacity-input").value) || 0, 0, 1));
+      const val = round2(clamp(Number($("v2-opacity-input").value) || 0, 0, 1));
+      c.opacity = val;
+      if (Array.isArray(c.keyframes) && c.keyframes.length >= 1) {
+        upsertV2KeyframeAtPlayhead(c, { opacity: val });
+        renderV2Track();
+        updateV2KeyframeControlsState(c);
+      }
       renderPreviewFrame();
     });
     $("v2-opacity-input").addEventListener("change", () => {
       const c = getV2();
       if (!c) return;
       pushHistory();
-      c.opacity = round2(clamp(Number($("v2-opacity-input").value) || 0, 0, 1));
+      const val = round2(clamp(Number($("v2-opacity-input").value) || 0, 0, 1));
+      c.opacity = val;
+      if (Array.isArray(c.keyframes) && c.keyframes.length >= 1) {
+        upsertV2KeyframeAtPlayhead(c, { opacity: val });
+      }
       renderAll();
     });
     $("v2-scale-input").addEventListener("input", () => {
@@ -4816,27 +5373,47 @@
     $("v2-x-input").addEventListener("input", () => {
       const c = getV2();
       if (!c) return;
-      c.x = snapCoord(Number($("v2-x-input").value) ?? 0.5);
+      const val = snapCoord(Number($("v2-x-input").value) ?? 0.5);
+      c.x = val;
+      if (Array.isArray(c.keyframes) && c.keyframes.length >= 1) {
+        upsertV2KeyframeAtPlayhead(c, { x: val });
+        renderV2Track();
+        updateV2KeyframeControlsState(c);
+      }
       renderPreviewFrame();
     });
     $("v2-x-input").addEventListener("change", () => {
       const c = getV2();
       if (!c) return;
       pushHistory();
-      c.x = snapCoord(Number($("v2-x-input").value) ?? 0.5);
+      const val = snapCoord(Number($("v2-x-input").value) ?? 0.5);
+      c.x = val;
+      if (Array.isArray(c.keyframes) && c.keyframes.length >= 1) {
+        upsertV2KeyframeAtPlayhead(c, { x: val });
+      }
       renderAll();
     });
     $("v2-y-input").addEventListener("input", () => {
       const c = getV2();
       if (!c) return;
-      c.y = snapCoord(Number($("v2-y-input").value) ?? 0.5);
+      const val = snapCoord(Number($("v2-y-input").value) ?? 0.5);
+      c.y = val;
+      if (Array.isArray(c.keyframes) && c.keyframes.length >= 1) {
+        upsertV2KeyframeAtPlayhead(c, { y: val });
+        renderV2Track();
+        updateV2KeyframeControlsState(c);
+      }
       renderPreviewFrame();
     });
     $("v2-y-input").addEventListener("change", () => {
       const c = getV2();
       if (!c) return;
       pushHistory();
-      c.y = snapCoord(Number($("v2-y-input").value) ?? 0.5);
+      const val = snapCoord(Number($("v2-y-input").value) ?? 0.5);
+      c.y = val;
+      if (Array.isArray(c.keyframes) && c.keyframes.length >= 1) {
+        upsertV2KeyframeAtPlayhead(c, { y: val });
+      }
       renderAll();
     });
     $("v2-snap-bar").querySelectorAll("button[data-snap]").forEach((btn) => {
@@ -4869,8 +5446,31 @@
           c.x = 1.0;
           c.y = 1.0;
         }
+        if (Array.isArray(c.keyframes) && c.keyframes.length >= 1 && mode !== "half" && mode !== "quarter") {
+          upsertV2KeyframeAtPlayhead(c, { x: c.x, y: c.y });
+        }
         renderAll();
       });
+    });
+    $("v2-kf-prev-btn")?.addEventListener("click", () => jumpToV2Keyframe(-1));
+    $("v2-kf-add-btn")?.addEventListener("click", addOrUpdateV2Keyframe);
+    $("v2-kf-next-btn")?.addEventListener("click", () => jumpToV2Keyframe(1));
+    $("v2-kf-del-btn")?.addEventListener("click", deleteV2KeyframeAtPlayhead);
+    $("v2-kf-ease")?.addEventListener("change", () => {
+      const ease = normalizeEase($("v2-kf-ease").value);
+      state.defaultV2Ease = ease;
+      const c = getV2();
+      if (!c || !Array.isArray(c.keyframes)) return;
+      const localT = getV2LocalTime(c);
+      const kf = c.keyframes.find((k) => Math.abs(k.t - localT) <= 0.05);
+      if (kf) {
+        pushHistory();
+        kf.ease = ease;
+        renderV2Track();
+        updateV2KeyframeControlsState(c);
+        renderPreviewFrame();
+        scheduleAutosave();
+      }
     });
     $("v2-speed-input").addEventListener("change", () => {
       const c = getV2();
@@ -5097,6 +5697,20 @@
     $("global-kf-add-btn")?.addEventListener("click", addOrUpdateGlobalKeyframe);
     $("global-kf-next-btn")?.addEventListener("click", () => jumpToGlobalKeyframe(1));
     $("global-kf-del-btn")?.addEventListener("click", deleteGlobalKeyframeAtPlayhead);
+    $("global-kf-ease")?.addEventListener("change", () => {
+      const ease = normalizeEase($("global-kf-ease").value);
+      state.defaultGlobalEase = ease;
+      const kfs = Array.isArray(state.globalKeyframes) ? state.globalKeyframes : [];
+      const kf = kfs.find((k) => Math.abs(k.t - state.playheadSec) <= 0.05);
+      if (kf) {
+        pushHistory();
+        kf.ease = ease;
+        renderFxTrack();
+        syncSlidersToPlayhead();
+        renderPreviewFrame();
+        scheduleAutosave();
+      }
+    });
   }
 
   function renderAll() {
@@ -5264,6 +5878,7 @@
         flip_h: Boolean(c.flip_h),
         flip_v: Boolean(c.flip_v),
         mute: Boolean(c.mute),
+        keyframes: cloneV2Keyframes(c.keyframes),
       })),
       a1: state.a1.map((c) => ({
         path: c.path,
@@ -5505,13 +6120,15 @@
         renderInspector();
       }
       const pt = clientToCanvas(e.clientX, e.clientY);
-      const { dw, dh } = getV2DrawRect(v2, v2Vid, canvas.width, canvas.height);
+      const localT = clamp(state.playheadSec - (Number(v2.timeline_start) || 0), 0, v2EffDur(v2));
+      const curTr = interpolateV2Transform(v2, localT);
+      const { dw, dh } = getV2DrawRect({ ...v2, x: curTr.x, y: curTr.y }, v2Vid, canvas.width, canvas.height);
       drag = {
         clipId: v2.id,
         startX: pt.x,
         startY: pt.y,
-        origX: Number(v2.x ?? 0.5),
-        origY: Number(v2.y ?? 0.5),
+        origX: Number(curTr.x ?? 0.5),
+        origY: Number(curTr.y ?? 0.5),
         dw,
         dh,
         pushedHistory: false,
@@ -5540,6 +6157,11 @@
       const ny = snapCoord(rawY);
       v2.x = nx;
       v2.y = ny;
+      if (Array.isArray(v2.keyframes) && v2.keyframes.length >= 1) {
+        upsertV2KeyframeAtPlayhead(v2, { x: nx, y: ny });
+        renderV2Track();
+        updateV2KeyframeControlsState(v2);
+      }
       state.canvasSnapGuide = { x: nx === 0.5, y: ny === 0.5 };
       if ($("v2-x-input")) $("v2-x-input").value = String(nx);
       if ($("v2-y-input")) $("v2-y-input").value = String(ny);
@@ -6089,7 +6711,7 @@
     const segs = state.segments.map(cloneSegment);
     return {
       v1: state.v1.map((c) => ({ ...c })),
-      v2: state.v2.map((c) => ({ ...c })),
+      v2: state.v2.map(cloneV2Clip),
       a1: state.a1.map((c) => ({ ...c })),
       a2: state.a2.map((c) => ({ ...c })),
       a3: state.a3.map((c) => ({ ...c })),
@@ -6130,7 +6752,7 @@
         : [];
 
       state.v1 = filterClips(proj.v1);
-      state.v2 = filterClips(proj.v2);
+      state.v2 = filterClips(proj.v2).map(cloneV2Clip);
       state.a1 = filterClips(proj.a1);
       state.a2 = filterClips(proj.a2);
       state.a3 = filterClips(proj.a3);
@@ -6567,6 +7189,9 @@
       ["fx-fill-left-btn", "left"],
       ["fx-fill-right-btn", "right"],
       ["fx-fill-gap-btn", "gap"],
+      ["fx-fill-next-kf-btn", "nextKf"],
+      ["fx-fill-prev-kf-btn", "prevKf"],
+      ["fx-fill-between-kf-btn", "betweenKf"],
     ].forEach(([btnId, rangeKey]) => {
       const btn = $(btnId);
       if (!btn) return;
