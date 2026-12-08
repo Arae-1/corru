@@ -623,6 +623,9 @@
         toggleLogDrawer();
         break;
       }
+      case "open-keybinds":
+        switchTab("help");
+        break;
       case "open-help":
         switchTab("help");
         break;
@@ -1525,6 +1528,56 @@
     pushHistory();
     clip.reverse = !clip.reverse;
     renderAll();
+  }
+
+  function toggleMuteSelected() {
+    const { type, id } = state.selection;
+    if (!type || id === null) return;
+    let clip = null;
+    if (type === "v1") clip = state.v1.find((c) => c.id === id);
+    else if (type === "v2") clip = state.v2.find((c) => c.id === id);
+    if (!clip) return;
+    pushHistory();
+    clip.mute = !clip.mute;
+    renderAll();
+  }
+
+  function toggleFlipHSelected() {
+    const { type, id } = state.selection;
+    if (!type || id === null) return;
+    let clip = null;
+    if (type === "v1") clip = state.v1.find((c) => c.id === id);
+    else if (type === "v2") clip = state.v2.find((c) => c.id === id);
+    if (!clip) return;
+    pushHistory();
+    clip.flip_h = !clip.flip_h;
+    renderAll();
+  }
+
+  function jumpToV1Clip(direction) {
+    if (!state.v1.length) return;
+    const sorted = [...state.v1].sort((a, b) => v1ClipStart(a) - v1ClipStart(b));
+    const t = state.playheadSec;
+    let target = null;
+    if (direction < 0) {
+      for (let i = sorted.length - 1; i >= 0; i--) {
+        if (v1ClipStart(sorted[i]) < t - 0.02) {
+          target = sorted[i];
+          break;
+        }
+      }
+      if (!target) target = sorted[0];
+    } else {
+      for (let i = 0; i < sorted.length; i++) {
+        if (v1ClipStart(sorted[i]) > t + 0.02) {
+          target = sorted[i];
+          break;
+        }
+      }
+    }
+    if (!target) return;
+    selectItem("v1", target.id);
+    seekSequenceTo(v1ClipStart(target));
   }
 
   function selectItem(type, id) {
@@ -3826,63 +3879,369 @@
     });
   }
 
+  const KEYBINDS_STORAGE_KEY = "corru_keybinds";
+
+  const KEYBIND_DEFS = [
+    { id: "play_pause", label: "Play / Pause", defaultCombo: "Space" },
+    { id: "step_back", label: "Step -1 frame", defaultCombo: "ArrowLeft" },
+    { id: "step_fwd", label: "Step +1 frame", defaultCombo: "ArrowRight" },
+    { id: "step_back_10", label: "Step -10 frames", defaultCombo: "Shift+ArrowLeft" },
+    { id: "step_fwd_10", label: "Step +10 frames", defaultCombo: "Shift+ArrowRight" },
+    { id: "jump_back", label: "Jump -1s", defaultCombo: "PageUp" },
+    { id: "jump_fwd", label: "Jump +1s", defaultCombo: "PageDown" },
+    { id: "goto_start", label: "Jump to Start", defaultCombo: "Home" },
+    { id: "goto_end", label: "Jump to End", defaultCombo: "End" },
+    { id: "prev_clip", label: "Previous V1 Clip", defaultCombo: "BracketLeft" },
+    { id: "next_clip", label: "Next V1 Clip", defaultCombo: "BracketRight" },
+    { id: "split", label: "Split at Playhead", defaultCombo: "KeyS" },
+    { id: "mosh_seam", label: "Toggle Datamosh Seam", defaultCombo: "KeyM" },
+    { id: "reverse", label: "Toggle Reverse", defaultCombo: "KeyR" },
+    { id: "mute", label: "Toggle Mute", defaultCombo: "KeyU" },
+    { id: "flip_h", label: "Toggle Flip H", defaultCombo: "KeyH" },
+    { id: "add_fx", label: "Add FX Segment", defaultCombo: "KeyF" },
+    { id: "duplicate", label: "Duplicate Selected", defaultCombo: "Ctrl+KeyD" },
+    { id: "delete", label: "Delete Selected", defaultCombo: "Delete" },
+    { id: "ripple_delete", label: "Ripple Delete V1", defaultCombo: "Shift+Delete" },
+    { id: "undo", label: "Undo", defaultCombo: "Ctrl+KeyZ" },
+    { id: "redo", label: "Redo", defaultCombo: "Ctrl+Shift+KeyZ" },
+    { id: "render", label: "Render / Transcode", defaultCombo: "Ctrl+Enter" },
+    { id: "help", label: "Toggle Reference", defaultCombo: "Shift+Slash" },
+  ];
+
+  let listeningKeybindId = null;
+
+  function loadKeybindOverrides() {
+    const validIds = new Set(KEYBIND_DEFS.map((d) => d.id));
+    try {
+      const raw = localStorage.getItem(KEYBINDS_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return {};
+      const out = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (validIds.has(k) && typeof v === "string") {
+          out[k] = v;
+        }
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  }
+
+  function saveKeybindOverrides(overrides) {
+    try {
+      if (!overrides || Object.keys(overrides).length === 0) {
+        localStorage.removeItem(KEYBINDS_STORAGE_KEY);
+      } else {
+        localStorage.setItem(KEYBINDS_STORAGE_KEY, JSON.stringify(overrides));
+      }
+    } catch {
+      // Ignore storage quota/access errors
+    }
+  }
+
+  function getKeybindCombo(id, overrides = loadKeybindOverrides()) {
+    if (Object.prototype.hasOwnProperty.call(overrides, id)) {
+      return overrides[id];
+    }
+    const def = KEYBIND_DEFS.find((d) => d.id === id);
+    return def ? def.defaultCombo : "";
+  }
+
+  function eventToCombo(e) {
+    if (!e || !e.code) return "";
+    if (
+      e.code === "ControlLeft" ||
+      e.code === "ControlRight" ||
+      e.code === "ShiftLeft" ||
+      e.code === "ShiftRight" ||
+      e.code === "AltLeft" ||
+      e.code === "AltRight" ||
+      e.code === "MetaLeft" ||
+      e.code === "MetaRight"
+    ) {
+      return "";
+    }
+    const parts = [];
+    if (e.ctrlKey || e.metaKey) parts.push("Ctrl");
+    if (e.altKey) parts.push("Alt");
+    if (e.shiftKey) parts.push("Shift");
+    parts.push(e.code);
+    return parts.join("+");
+  }
+
+  function formatKeyCode(code) {
+    if (!code) return "";
+    if (code.startsWith("Key")) return code.slice(3);
+    if (code.startsWith("Digit")) return code.slice(5);
+    const map = {
+      ArrowLeft: "\u2190",
+      ArrowRight: "\u2192",
+      ArrowUp: "\u2191",
+      ArrowDown: "\u2193",
+      BracketLeft: "[",
+      BracketRight: "]",
+      Slash: "/",
+      Backslash: "\\",
+      Comma: ",",
+      Period: ".",
+      Semicolon: ";",
+      Quote: "'",
+      Minus: "-",
+      Equal: "=",
+      Backquote: "`",
+      Space: "Space",
+      Enter: "Enter",
+      Delete: "Del",
+      Backspace: "Backspace",
+      PageUp: "PgUp",
+      PageDown: "PgDn",
+      Home: "Home",
+      End: "End",
+      Tab: "Tab",
+    };
+    return map[code] || code;
+  }
+
+  function formatCombo(combo) {
+    if (!combo) return "Unbound";
+    return combo
+      .split("+")
+      .map((part) => (part === "Ctrl" || part === "Alt" || part === "Shift" ? part : formatKeyCode(part)))
+      .join("+");
+  }
+
+  function setKeybindCombo(id, combo) {
+    const def = KEYBIND_DEFS.find((d) => d.id === id);
+    if (!def) return;
+    const overrides = loadKeybindOverrides();
+    if (combo === def.defaultCombo) {
+      delete overrides[id];
+    } else {
+      overrides[id] = combo;
+    }
+    if (combo) {
+      for (const other of KEYBIND_DEFS) {
+        if (other.id === id) continue;
+        if (getKeybindCombo(other.id, overrides) === combo) {
+          overrides[other.id] = "";
+        }
+      }
+    }
+    saveKeybindOverrides(overrides);
+  }
+
+  function resetKeybindCombo(id) {
+    const def = KEYBIND_DEFS.find((d) => d.id === id);
+    if (!def) return;
+    const overrides = loadKeybindOverrides();
+    delete overrides[id];
+    for (const other of KEYBIND_DEFS) {
+      if (other.id === id) continue;
+      if (getKeybindCombo(other.id, overrides) === def.defaultCombo) {
+        overrides[other.id] = "";
+      }
+    }
+    saveKeybindOverrides(overrides);
+  }
+
+  function resetAllKeybinds() {
+    listeningKeybindId = null;
+    saveKeybindOverrides({});
+    renderKeybindsEditor();
+  }
+
+  function renderKeybindsEditor() {
+    const container = $("keybinds-editor");
+    if (!container) return;
+    const overrides = loadKeybindOverrides();
+    container.innerHTML = "";
+
+    for (const def of KEYBIND_DEFS) {
+      const combo = getKeybindCombo(def.id, overrides);
+      const isListening = listeningKeybindId === def.id;
+      const isCustomized = combo !== def.defaultCombo;
+
+      const row = document.createElement("div");
+      row.className = "kbd-row";
+
+      const labelEl = document.createElement("span");
+      labelEl.className = "kbd-label";
+      labelEl.textContent = def.label;
+
+      const actionsEl = document.createElement("div");
+      actionsEl.className = "kbd-actions";
+
+      const bindBtn = document.createElement("button");
+      bindBtn.type = "button";
+      bindBtn.className = "kbd-bind-btn";
+      if (isListening) bindBtn.classList.add("listening");
+      else if (!combo) bindBtn.classList.add("unbound");
+      bindBtn.dataset.keybindId = def.id;
+      bindBtn.textContent = isListening ? "Press key..." : formatCombo(combo);
+      bindBtn.addEventListener("click", () => {
+        listeningKeybindId = listeningKeybindId === def.id ? null : def.id;
+        renderKeybindsEditor();
+      });
+      actionsEl.appendChild(bindBtn);
+
+      if (isCustomized) {
+        const resetBtn = document.createElement("button");
+        resetBtn.type = "button";
+        resetBtn.className = "kbd-reset-btn";
+        resetBtn.title = `Reset to ${formatCombo(def.defaultCombo)}`;
+        resetBtn.textContent = "\u21BA";
+        resetBtn.addEventListener("click", () => {
+          if (listeningKeybindId === def.id) listeningKeybindId = null;
+          resetKeybindCombo(def.id);
+          renderKeybindsEditor();
+        });
+        actionsEl.appendChild(resetBtn);
+      }
+
+      row.appendChild(labelEl);
+      row.appendChild(actionsEl);
+      container.appendChild(row);
+    }
+  }
+
+  function runKeybindAction(actionId) {
+    switch (actionId) {
+      case "play_pause":
+        togglePlayPause();
+        break;
+      case "step_back":
+        seekSequenceTo(state.playheadSec - 1 / 30);
+        break;
+      case "step_fwd":
+        seekSequenceTo(state.playheadSec + 1 / 30);
+        break;
+      case "step_back_10":
+        seekSequenceTo(state.playheadSec - 10 / 30);
+        break;
+      case "step_fwd_10":
+        seekSequenceTo(state.playheadSec + 10 / 30);
+        break;
+      case "jump_back":
+        seekSequenceTo(state.playheadSec - 1.0);
+        break;
+      case "jump_fwd":
+        seekSequenceTo(state.playheadSec + 1.0);
+        break;
+      case "goto_start":
+        seekSequenceTo(0);
+        break;
+      case "goto_end":
+        seekSequenceTo(totalDuration());
+        break;
+      case "prev_clip":
+        jumpToV1Clip(-1);
+        break;
+      case "next_clip":
+        jumpToV1Clip(1);
+        break;
+      case "split":
+        splitAtPlayhead();
+        break;
+      case "mosh_seam":
+        toggleMoshSeam();
+        break;
+      case "reverse":
+        toggleReverseSelected();
+        break;
+      case "mute":
+        toggleMuteSelected();
+        break;
+      case "flip_h":
+        toggleFlipHSelected();
+        break;
+      case "add_fx":
+        addFxSegment();
+        break;
+      case "duplicate":
+        duplicateSelected();
+        break;
+      case "delete":
+        deleteSelected(false);
+        break;
+      case "ripple_delete":
+        deleteSelected(true);
+        break;
+      case "undo":
+        undo();
+        break;
+      case "redo":
+        redo();
+        break;
+      case "render": {
+        const btn = $("run-transcode-btn");
+        if (!btn || !btn.disabled) runTranscode();
+        break;
+      }
+      case "help": {
+        const helpActive = $("tab-help").classList.contains("active");
+        switchTab(helpActive ? "transcode" : "help");
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
   function setupKeyboardShortcuts() {
     document.addEventListener("keydown", (e) => {
+      if (listeningKeybindId) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.code === "Escape") {
+          listeningKeybindId = null;
+          renderKeybindsEditor();
+          return;
+        }
+        const newCombo = eventToCombo(e);
+        if (!newCombo) return;
+        const targetId = listeningKeybindId;
+        listeningKeybindId = null;
+        setKeybindCombo(targetId, newCombo);
+        renderKeybindsEditor();
+        return;
+      }
+
       if (e.key === "Escape") {
         closeAllMenus();
         return;
       }
       const tag = (e.target && e.target.tagName) || "";
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-
-      const mod = e.ctrlKey || e.metaKey;
-      const key = e.key.toLowerCase();
-
-      if (mod && key === "z" && !e.shiftKey) {
-        e.preventDefault();
-        undo();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (e.target && e.target.isContentEditable)) {
         return;
       }
-      if ((mod && key === "z" && e.shiftKey) || (mod && key === "y")) {
-        e.preventDefault();
-        redo();
-        return;
-      }
-      if (mod && key === "d") {
-        e.preventDefault();
-        duplicateSelected();
-        return;
-      }
-      if (mod || e.altKey) return;
 
-      if (e.code === "Space") {
-        e.preventDefault();
-        togglePlayPause();
-      } else if (key === "s") {
-        e.preventDefault();
-        splitAtPlayhead();
-      } else if (key === "m") {
-        e.preventDefault();
-        toggleMoshSeam();
-      } else if (key === "r") {
-        e.preventDefault();
-        toggleReverseSelected();
-      } else if (e.key === "ArrowLeft") {
-        e.preventDefault();
-        const frames = e.shiftKey ? 10 : 1;
-        seekSequenceTo(state.playheadSec - frames / 30);
-      } else if (e.key === "ArrowRight") {
-        e.preventDefault();
-        const frames = e.shiftKey ? 10 : 1;
-        seekSequenceTo(state.playheadSec + frames / 30);
-      } else if (e.key === "Delete" || e.key === "Backspace") {
-        e.preventDefault();
-        deleteSelected(e.shiftKey);
-      } else if (e.key === "?") {
-        e.preventDefault();
-        const helpActive = $("tab-help").classList.contains("active");
-        switchTab(helpActive ? "transcode" : "help");
+      const combo = eventToCombo(e);
+      if (!combo) return;
+
+      const overrides = loadKeybindOverrides();
+      let matchedId = null;
+      for (const def of KEYBIND_DEFS) {
+        if (getKeybindCombo(def.id, overrides) === combo) {
+          matchedId = def.id;
+          break;
+        }
       }
+
+      if (!matchedId) {
+        if (combo === "Backspace" && getKeybindCombo("delete", overrides) === "Delete") {
+          matchedId = "delete";
+        } else if (combo === "Shift+Backspace" && getKeybindCombo("ripple_delete", overrides) === "Shift+Delete") {
+          matchedId = "ripple_delete";
+        } else if (combo === "Ctrl+KeyY" && getKeybindCombo("redo", overrides) === "Ctrl+Shift+KeyZ") {
+          matchedId = "redo";
+        }
+      }
+
+      if (!matchedId) return;
+      e.preventDefault();
+      runKeybindAction(matchedId);
     });
   }
 
@@ -4244,6 +4603,10 @@
     setupTimelineInteractions();
     setupTransportAndVideos();
     setupSequenceCanvasDrag();
+    renderKeybindsEditor();
+    if ($("reset-keybinds-btn")) {
+      $("reset-keybinds-btn").addEventListener("click", resetAllKeybinds);
+    }
     setupKeyboardShortcuts();
 
     document.querySelectorAll(".tab").forEach((btn) => {

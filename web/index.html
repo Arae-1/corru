@@ -85,6 +85,7 @@
               <span>Friendly Names</span>
             </button>
             <button type="button" class="menu-action" data-action="toggle-log" role="menuitem">Toggle FFmpeg Log</button>
+            <button type="button" class="menu-action" id="menu-keybinds-btn" data-action="open-keybinds" role="menuitem">Keybinds...</button>
             <div class="menu-sep"></div>
             <div class="accent-row" role="group" aria-label="Accent Color">
               <span class="accent-label">Accent</span>
@@ -604,21 +605,11 @@
     <div id="tab-help" class="tab-content">
       <div class="help-grid">
         <section class="panel help-card">
-          <h3 class="help-heading">Shortcuts</h3>
-          <ul class="help-list help-shortcuts">
-            <li><kbd>Space</kbd><span>Play / Pause</span></li>
-            <li><kbd>S</kbd><span>Split at playhead</span></li>
-            <li><kbd>M</kbd><span>Toggle datamosh seam</span></li>
-            <li><kbd>R</kbd><span>Toggle reverse</span></li>
-            <li><kbd>Ctrl+D</kbd> / <kbd>Cmd+D</kbd><span>Duplicate</span></li>
-            <li><kbd>Ctrl+Z</kbd> / <kbd>Cmd+Z</kbd><span>Undo</span></li>
-            <li><kbd>Ctrl+Shift+Z</kbd> / <kbd>Ctrl+Y</kbd><span>Redo</span></li>
-            <li><kbd>Delete</kbd> / <kbd>Backspace</kbd><span>Delete selected</span></li>
-            <li><kbd>&larr;</kbd> / <kbd>&rarr;</kbd><span>Step 1 frame (Shift: 10)</span></li>
-            <li><kbd>Ctrl+Wheel</kbd> / <kbd>Alt+Wheel</kbd><span>Zoom timeline (1.0&times;&ndash;10.0&times;)</span></li>
-            <li><kbd>?</kbd><span>Toggle Reference</span></li>
-            <li><kbd>Escape</kbd><span>Close menus</span></li>
-          </ul>
+          <div class="help-card-header">
+            <h3 class="help-heading">Shortcuts</h3>
+            <button type="button" id="reset-keybinds-btn" class="btn btn-sm">Reset Defaults</button>
+          </div>
+          <div id="keybinds-editor" class="keybinds-editor"></div>
         </section>
 
         <section class="panel help-card">

@@ -1825,12 +1825,100 @@ input[type="range"]::-moz-range-thumb {
   grid-column: 1 / -1;
 }
 
+.help-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
 .help-heading {
   margin: 0;
   font-family: var(--mono);
   font-size: 12.5px;
   font-weight: 600;
   color: var(--accent);
+}
+
+.keybinds-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.kbd-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.kbd-label {
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kbd-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.kbd-bind-btn {
+  font-family: var(--mono);
+  font-size: 11px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 8px;
+  min-width: 96px;
+  text-align: center;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.kbd-bind-btn:hover {
+  border-color: var(--accent);
+}
+
+.kbd-bind-btn.listening {
+  border-color: var(--accent);
+  color: var(--bg);
+  background: var(--accent);
+}
+
+.kbd-bind-btn.unbound {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.kbd-reset-btn {
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 6px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.kbd-reset-btn:hover {
+  color: var(--accent);
+  border-color: var(--accent);
 }
 
 .help-list {
