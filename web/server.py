@@ -1000,22 +1000,26 @@ def _assemble_nle_timeline(
         speed = c["speed"]
         t_start = c["timeline_start"]
         t_end = t_start + c["effective_dur"]
+        has_vid = c.get("has_video", True)
+        v2_src_w = c["width"] if has_vid else canvas_w
+        v2_src_h = c["height"] if has_vid else canvas_h
         scaled_w = max(2, (int(round(canvas_w * c["scale"])) // 2) * 2)
+        scaled_h = max(2, (int(round(scaled_w * v2_src_h / max(1, v2_src_w))) // 2) * 2)
         blend = c["blend"]
         opacity = c["opacity"]
         x_pos = c["x"]
         y_pos = c["y"]
 
-        if c.get("has_video", True):
+        if has_vid:
             v2_chain = (
                 f"[{inp_idx}:v]trim=start={in_s:.6f}:end={out_s:.6f},setpts=PTS-STARTPTS,"
-                f"scale={scaled_w}:-2,setsar=1,fps=30"
+                f"scale={scaled_w}:{scaled_h},setsar=1,fps=30"
             )
         else:
             seg_dur = out_s - in_s
             v2_chain = (
                 f"color=c=black:s={canvas_w}x{canvas_h}:r=30:d={seg_dur:.6f},"
-                f"format=yuv420p,setsar=1,scale={scaled_w}:-2,fps=30"
+                f"format=yuv420p,scale={scaled_w}:{scaled_h},setsar=1,fps=30"
             )
         if c["reverse"]:
             v2_chain += ",reverse,setpts=PTS-STARTPTS"
@@ -1039,16 +1043,32 @@ def _assemble_nle_timeline(
                 f"eof_action=pass:enable='between(t,{t_start:.6f},{t_end:.6f})'{v_next}"
             )
         else:
-            v2_chain += (
-                f",crop=min(iw\\,{canvas_w}):min(ih\\,{canvas_h}):"
-                f"(iw-min(iw\\,{canvas_w}))*{x_pos:.4f}:(ih-min(ih\\,{canvas_h}))*{y_pos:.4f},"
-                f"pad={canvas_w}:{canvas_h}:({canvas_w}-iw)*{x_pos:.4f}:({canvas_h}-ih)*{y_pos:.4f},"
-                f"setsar=1,format=yuv420p,setpts=PTS-STARTPTS+{t_start:.6f}/TB{v2_lbl}"
-            )
+            # Blend in rgb24 on the exact V2 bounding box so YUV padding never shifts chroma green.
+            box_w = min(scaled_w, canvas_w)
+            box_h = min(scaled_h, canvas_h)
+            if box_w < scaled_w or box_h < scaled_h:
+                crop_x = max(0, int(round((scaled_w - box_w) * x_pos)))
+                crop_y = max(0, int(round((scaled_h - box_h) * y_pos)))
+                v2_chain += f",crop={box_w}:{box_h}:{crop_x}:{crop_y}"
+            ox = max(0, min(canvas_w - box_w, int(round((canvas_w - box_w) * x_pos))))
+            oy = max(0, min(canvas_h - box_h, int(round((canvas_h - box_h) * y_pos))))
+            v2_chain += f",format=rgb24,setpts=PTS-STARTPTS+{t_start:.6f}/TB{v2_lbl}"
             filter_parts.append(v2_chain)
+            b_main = f"[b_main_{j}]"
+            b_sub = f"[b_sub_{j}]"
+            sub_rgb = f"[sub_rgb_{j}]"
+            blended_rgb = f"[blended_rgb_{j}]"
+            filter_parts.append(f"{v_cur}split=2{b_main}{b_sub}")
             filter_parts.append(
-                f"{v_cur}{v2_lbl}blend=all_mode={blend}:all_opacity={opacity:.4f}:"
-                f"eof_action=pass:enable='between(t,{t_start:.6f},{t_end:.6f})'{v_next}"
+                f"{b_sub}crop=w={box_w}:h={box_h}:x={ox}:y={oy},format=rgb24{sub_rgb}"
+            )
+            filter_parts.append(
+                f"{sub_rgb}{v2_lbl}blend=all_mode={blend}:all_opacity={opacity:.4f}:"
+                f"eof_action=pass:enable='between(t,{t_start:.6f},{t_end:.6f})'{blended_rgb}"
+            )
+            filter_parts.append(
+                f"{b_main}{blended_rgb}overlay=x={ox}:y={oy}:"
+                f"eof_action=pass:enable='between(t,{t_start:.6f},{t_end:.6f})',format=yuv420p{v_next}"
             )
         v_cur = v_next
 
