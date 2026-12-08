@@ -458,7 +458,13 @@
   function updateFriendlyLabels() {
     for (const cfg of HOOK_CONFIG) {
       const lbl = $(`label-${cfg.key}`);
-      if (lbl) lbl.textContent = getHookLabel(cfg);
+      if (lbl) {
+        if (lbl.firstChild && lbl.firstChild.nodeType === Node.TEXT_NODE) {
+          lbl.firstChild.textContent = getHookLabel(cfg);
+        } else {
+          lbl.textContent = getHookLabel(cfg);
+        }
+      }
     }
 
     const elfSel = $("elf-mode-select");
@@ -956,6 +962,12 @@
       label.setAttribute("for", `hook-${cfg.key}`);
       label.textContent = getHookLabel(cfg);
       label.title = `${cfg.env}: ${cfg.desc}`;
+      if (LIVE_FX_KEYS.includes(cfg.key)) {
+        const dot = document.createElement("span");
+        dot.className = "live-fx-dot";
+        dot.title = "Live preview supported";
+        label.appendChild(dot);
+      }
 
       const out = document.createElement("output");
       out.id = `val-${cfg.key}`;
@@ -1013,7 +1025,10 @@
       if (helpList) {
         const hi = document.createElement("div");
         hi.className = "help-hook-item";
-        hi.innerHTML = `<div><strong>${cfg.label}</strong> (<code>${cfg.env}</code>)</div><div class="meta-text">${cfg.desc}</div>`;
+        const dotHtml = LIVE_FX_KEYS.includes(cfg.key)
+          ? '<span class="live-fx-dot" title="Live preview supported"></span>'
+          : "";
+        hi.innerHTML = `<div><strong>${cfg.label}</strong>${dotHtml} (<code>${cfg.env}</code>)</div><div class="meta-text">${cfg.desc}</div>`;
         helpList.appendChild(hi);
       }
     }
@@ -1966,7 +1981,7 @@
     return { dx, dy, dw, dh };
   }
 
-  function syncV2PreviewVideo(v2, isPlaying) {
+  function syncV2PreviewVideo(v2, isPlaying, forceSeek = false) {
     const v2Vid = $("v2-preview-video");
     if (!v2Vid) return;
     if (!v2) {
@@ -1991,9 +2006,9 @@
     }
 
     if (v2Vid.readyState >= 1) {
-      const threshold = isPlaying ? 0.15 : 0.03;
+      const threshold = forceSeek ? 0.03 : 0.15;
       const clampedTarget = clamp(targetSec, 0, v2Vid.duration || targetSec);
-      if (Math.abs(v2Vid.currentTime - clampedTarget) > threshold) {
+      if ((forceSeek || !v2Vid.seeking) && Math.abs(v2Vid.currentTime - clampedTarget) > threshold) {
         v2Vid.currentTime = clampedTarget;
       }
       v2Vid.playbackRate = v2.reverse ? 1.0 : spd;
@@ -2007,7 +2022,7 @@
     }
   }
 
-  function syncV1PreviewVideo(hit, isPlaying) {
+  function syncV1PreviewVideo(hit, isPlaying, forceSeek = false) {
     const srcVid = $("source-video");
     if (!srcVid) return;
     if (!hit) {
@@ -2034,9 +2049,9 @@
     }
 
     if (srcVid.readyState >= 1) {
-      const threshold = isPlaying ? 0.15 : 0.03;
+      const threshold = forceSeek ? 0.03 : 0.15;
       const clampedTarget = clamp(targetSec, 0, srcVid.duration || targetSec);
-      if (Math.abs(srcVid.currentTime - clampedTarget) > threshold) {
+      if ((forceSeek || !srcVid.seeking) && Math.abs(srcVid.currentTime - clampedTarget) > threshold) {
         srcVid.currentTime = clampedTarget;
       }
       srcVid.playbackRate = c.reverse ? 1.0 : spd;
@@ -2091,9 +2106,9 @@
     }
   }
 
-  function syncAllTracksToPlayhead(isPlaying) {
-    syncV1PreviewVideo(getV1ClipAtTime(state.playheadSec), isPlaying);
-    syncV2PreviewVideo(getV2ClipAtTime(state.playheadSec), isPlaying);
+  function syncAllTracksToPlayhead(isPlaying, forceSeek = false) {
+    syncV1PreviewVideo(getV1ClipAtTime(state.playheadSec), isPlaying, forceSeek);
+    syncV2PreviewVideo(getV2ClipAtTime(state.playheadSec), isPlaying, forceSeek);
     syncA1PreviewAudio(getA1ClipAtTime(state.playheadSec), isPlaying);
   }
 
@@ -2458,14 +2473,21 @@
 
     const W = canvas.width;
     const H = canvas.height;
-    ctx.fillStyle = "#000";
-    ctx.fillRect(0, 0, W, H);
-
     const srcVid = $("source-video");
     const v2Vid = $("v2-preview-video");
     const isPlaying = state.isPlaying;
 
     const v1Hit = getV1ClipAtTime(state.playheadSec);
+    const v2 = getV2ClipAtTime(state.playheadSec);
+    canvas.classList.toggle("can-drag", Boolean(v2));
+    syncV2PreviewVideo(v2, isPlaying);
+
+    if (v1Hit && (!srcVid || srcVid.readyState < 2 || srcVid.seeking)) return;
+    if (!v1Hit && v2 && (!v2Vid || v2Vid.readyState < 2 || v2Vid.seeking)) return;
+
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, W, H);
+
     if (v1Hit && srcVid && srcVid.readyState >= 2) {
       const vw = srcVid.videoWidth || W;
       const vh = srcVid.videoHeight || H;
@@ -2481,10 +2503,6 @@
       ctx.drawImage(srcVid, -dw / 2, -dh / 2, dw, dh);
       ctx.restore();
     }
-
-    const v2 = getV2ClipAtTime(state.playheadSec);
-    canvas.classList.toggle("can-drag", Boolean(v2));
-    syncV2PreviewVideo(v2, isPlaying);
 
     if (v2 && v2Vid && v2Vid.readyState >= 2) {
       const { dx, dy, dw, dh } = getV2DrawRect(v2, v2Vid, W, H);
@@ -2637,7 +2655,7 @@
   function seekSequenceTo(t, autoPlay = false) {
     state.playheadSec = clamp(t, 0, getTimelineDuration());
     updatePlayheadUI();
-    syncAllTracksToPlayhead(state.isPlaying || autoPlay);
+    syncAllTracksToPlayhead(state.isPlaying || autoPlay, true);
 
     if (state.syncAB) {
       const outVid = $("output-video");

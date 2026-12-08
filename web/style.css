@@ -2036,6 +2036,17 @@ input[type="range"]::-moz-range-thumb {
   color: var(--accent);
 }
 
+.live-fx-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok, #22c55e);
+  margin-left: 6px;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
 /* --- Projects Tab --- */
 
 .projects-panel {
