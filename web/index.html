@@ -110,6 +110,7 @@
       <span class="menubar-sep" aria-hidden="true"></span>
       <div class="menubar-tabs" role="tablist" aria-label="Workspace View">
         <button type="button" class="tab active" data-tab="transcode">NLE</button>
+        <button type="button" class="tab" data-tab="output">Output <span id="output-ready-dot" class="output-ready-dot hidden" aria-hidden="true"></span></button>
         <button type="button" class="tab" data-tab="projects">Projects</button>
         <button type="button" class="tab" data-tab="help">Help</button>
       </div>
@@ -134,13 +135,6 @@
         </aside>
 
         <div class="panel monitor-stage">
-          <div class="monitor-tabs" id="monitor-tabs" role="tablist">
-            <button type="button" class="monitor-tab active" data-monitor="preview" role="tab" aria-selected="true">Preview</button>
-            <button type="button" class="monitor-tab" data-monitor="output" role="tab" aria-selected="false">
-              Output
-              <span id="output-ready-dot" class="output-ready-dot hidden" aria-hidden="true"></span>
-            </button>
-          </div>
           <div class="monitor-viewport">
             <div class="player-card active" id="source-player-card" role="tabpanel">
               <div class="player-header">
@@ -151,14 +145,6 @@
                 <canvas id="sequence-canvas" width="640" height="360"></canvas>
                 <video id="source-video" preload="metadata"></video>
                 <video id="v2-preview-video" muted preload="auto"></video>
-              </div>
-            </div>
-            <div class="player-card" id="output-player-card" role="tabpanel">
-              <div class="player-header">
-                <span>Output</span>
-              </div>
-              <div class="player-wrap">
-                <video id="output-video" controls preload="metadata"></video>
               </div>
             </div>
           </div>
@@ -175,15 +161,7 @@
               <span id="transport-timecode" class="transport-timecode">00:00.00 / 00:00.00</span>
             </div>
             <div class="transport-right">
-              <div class="metrics-inline" aria-label="Render Metrics">
-                <span class="metric-pill"><span>PSNR</span><strong id="metric-psnr">-</strong></span>
-                <span class="metric-pill"><span>SSIM</span><strong id="metric-ssim">-</strong></span>
-                <span class="metric-pill"><span>RMS</span><strong id="metric-audrms">-</strong></span>
-                <span class="metric-pill"><span>Size</span><strong id="metric-size">-</strong></span>
-                <span class="metric-pill"><span>Dur</span><strong id="metric-duration">-</strong></span>
-              </div>
-              <a id="download-link" class="btn btn-sm download-link hidden" download>Download</a>
-              <button type="button" id="log-toggle-btn" class="btn btn-sm" title="Toggle FFmpeg Log">Log</button>
+              <button type="button" id="log-toggle-btn" class="btn btn-sm" title="Open Output &amp; FFmpeg Log">Log</button>
             </div>
           </div>
 
@@ -193,11 +171,6 @@
             </div>
             <span id="transcode-progress-label" class="transcode-progress-label">Preparing 0%</span>
           </div>
-
-          <details id="log-details" class="log-drawer">
-            <summary>FFmpeg Log</summary>
-            <pre id="log-output" class="log-pre"></pre>
-          </details>
         </div>
 
         <aside class="panel right-dock" id="right-dock">
@@ -579,6 +552,40 @@
             </div>
           </div>
         </div>
+      </section>
+    </div>
+
+    <div id="tab-output" class="tab-content">
+      <section class="panel output-stage">
+        <div class="player-card active" id="output-player-card" role="tabpanel">
+          <div class="player-header">
+            <span>Output</span>
+          </div>
+          <div class="player-wrap">
+            <video id="output-video" controls preload="metadata"></video>
+          </div>
+        </div>
+
+        <div class="output-toolbar">
+          <div class="output-toolbar-left">
+            <button type="button" id="output-play-btn" class="btn btn-sm transport-play">Play</button>
+            <a id="download-link" class="btn btn-sm download-link hidden" download>Download</a>
+          </div>
+          <div class="output-toolbar-right">
+            <div class="metrics-inline" aria-label="Render Metrics">
+              <span class="metric-pill"><span>PSNR</span><strong id="metric-psnr">-</strong></span>
+              <span class="metric-pill"><span>SSIM</span><strong id="metric-ssim">-</strong></span>
+              <span class="metric-pill"><span>RMS</span><strong id="metric-audrms">-</strong></span>
+              <span class="metric-pill"><span>Size</span><strong id="metric-size">-</strong></span>
+              <span class="metric-pill"><span>Dur</span><strong id="metric-duration">-</strong></span>
+            </div>
+          </div>
+        </div>
+
+        <details id="log-details" class="output-log-drawer" open>
+          <summary>FFmpeg Log</summary>
+          <pre id="log-output" class="log-pre"></pre>
+        </details>
       </section>
     </div>
 

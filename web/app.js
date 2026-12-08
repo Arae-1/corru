@@ -169,7 +169,7 @@
     zoom: 1.0,
     dragState: null,
     outputFilename: "",
-    activeMonitor: "preview",
+    activeTab: "transcode",
   };
 
   const $ = (id) => document.getElementById(id);
@@ -570,21 +570,42 @@
   function toggleLogDrawer() {
     const det = $("log-details");
     if (!det) return;
-    det.open = !det.open;
+    if (state.activeTab !== "output") {
+      switchTab("output");
+      det.open = true;
+    } else {
+      det.open = !det.open;
+    }
     const btn = $("log-toggle-btn");
-    if (btn) btn.classList.toggle("active", det.open);
+    if (btn) btn.classList.toggle("active", state.activeTab === "output" && det.open);
   }
 
   // --- Tabs ---
 
   function switchTab(tabName) {
+    state.activeTab = tabName;
     document.querySelectorAll(".tab").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.tab === tabName);
     });
     document.querySelectorAll(".tab-content").forEach((el) => {
       el.classList.toggle("active", el.id === `tab-${tabName}`);
     });
-    if (tabName === "projects") {
+    if (tabName === "output") {
+      const readyDot = $("output-ready-dot");
+      if (readyDot) readyDot.classList.add("hidden");
+    }
+    const activeVid = tabName === "output" ? $("output-video") : $("source-video");
+    const playLabel = activeVid && !activeVid.paused && !activeVid.ended ? "Pause" : "Play";
+    const playBtn = $("transport-play-btn");
+    if (playBtn) playBtn.textContent = playLabel;
+    const outPlayBtn = $("output-play-btn");
+    if (outPlayBtn) {
+      const outVid = $("output-video");
+      outPlayBtn.textContent = outVid && !outVid.paused && !outVid.ended ? "Pause" : "Play";
+    }
+    if (tabName === "transcode") {
+      renderPreviewFrame();
+    } else if (tabName === "projects") {
       loadProjectsList();
     }
   }
@@ -600,32 +621,11 @@
     });
   }
 
-  function switchMonitorTab(name) {
-    const monitor = name === "output" ? "output" : "preview";
-    state.activeMonitor = monitor;
-    document.querySelectorAll("#monitor-tabs .monitor-tab").forEach((btn) => {
-      const active = btn.dataset.monitor === monitor;
-      btn.classList.toggle("active", active);
-      btn.setAttribute("aria-selected", active ? "true" : "false");
-    });
-    const srcCard = $("source-player-card");
-    const outCard = $("output-player-card");
-    if (srcCard) srcCard.classList.toggle("active", monitor === "preview");
-    if (outCard) outCard.classList.toggle("active", monitor === "output");
-    const activeVid = monitor === "output" ? $("output-video") : $("source-video");
-    const playBtn = $("transport-play-btn");
-    if (playBtn && activeVid) {
-      playBtn.textContent = !activeVid.paused && !activeVid.ended ? "Pause" : "Play";
-    }
-    if (monitor === "preview") {
-      renderPreviewFrame();
-    }
-  }
-
   function togglePlayPause() {
-    const vid = state.activeMonitor === "output" ? $("output-video") : $("source-video");
+    const isOutput = state.activeTab === "output";
+    const vid = isOutput ? $("output-video") : $("source-video");
     if (!vid) return;
-    if (state.activeMonitor === "output" && !vid.src) return;
+    if (isOutput && !vid.src) return;
     if (vid.paused || vid.ended) {
       vid.play().catch(() => {});
     } else {
@@ -3180,7 +3180,7 @@
       $("output-video").src = data.output_url;
       const readyDot = $("output-ready-dot");
       if (readyDot) readyDot.classList.remove("hidden");
-      switchMonitorTab("output");
+      switchTab("output");
       const dl = $("download-link");
       dl.href = data.output_url;
       dl.download = data.filename;
@@ -3350,32 +3350,35 @@
     }
 
     srcVid.addEventListener("play", () => {
-      if (state.activeMonitor === "preview") $("transport-play-btn").textContent = "Pause";
+      if (state.activeTab !== "output") $("transport-play-btn").textContent = "Pause";
       if (state.syncAB && outVid.src && outVid.paused) outVid.play().catch(() => {});
       startPreviewLoop();
     });
     srcVid.addEventListener("pause", () => {
-      if (state.activeMonitor === "preview") $("transport-play-btn").textContent = "Play";
+      if (state.activeTab !== "output") $("transport-play-btn").textContent = "Play";
       if (state.syncAB && !outVid.paused) outVid.pause();
       if (v2Vid && !v2Vid.paused) v2Vid.pause();
       stopPreviewLoop();
       renderPreviewFrame();
     });
     srcVid.addEventListener("ended", () => {
-      if (state.activeMonitor === "preview") $("transport-play-btn").textContent = "Play";
+      if (state.activeTab !== "output") $("transport-play-btn").textContent = "Play";
       if (v2Vid && !v2Vid.paused) v2Vid.pause();
       stopPreviewLoop();
       renderPreviewFrame();
     });
 
     outVid.addEventListener("play", () => {
-      if (state.activeMonitor === "output") $("transport-play-btn").textContent = "Pause";
+      if (state.activeTab === "output") $("transport-play-btn").textContent = "Pause";
+      if ($("output-play-btn")) $("output-play-btn").textContent = "Pause";
     });
     outVid.addEventListener("pause", () => {
-      if (state.activeMonitor === "output") $("transport-play-btn").textContent = "Play";
+      if (state.activeTab === "output") $("transport-play-btn").textContent = "Play";
+      if ($("output-play-btn")) $("output-play-btn").textContent = "Play";
     });
     outVid.addEventListener("ended", () => {
-      if (state.activeMonitor === "output") $("transport-play-btn").textContent = "Play";
+      if (state.activeTab === "output") $("transport-play-btn").textContent = "Play";
+      if ($("output-play-btn")) $("output-play-btn").textContent = "Play";
     });
     srcVid.addEventListener("timeupdate", () => {
       const hit = getV1ClipAtTime(state.playheadSec);
@@ -3403,6 +3406,7 @@
     });
 
     $("transport-play-btn").addEventListener("click", togglePlayPause);
+    if ($("output-play-btn")) $("output-play-btn").addEventListener("click", togglePlayPause);
     $("transport-step-back-btn").addEventListener("click", () => {
       seekSequenceTo(state.playheadSec - 1 / 30);
     });
@@ -3777,15 +3781,11 @@
       btn.addEventListener("click", () => switchDockTab(btn.dataset.dock));
     });
 
-    document.querySelectorAll("#monitor-tabs .monitor-tab").forEach((btn) => {
-      btn.addEventListener("click", () => switchMonitorTab(btn.dataset.monitor));
-    });
-
     $("log-toggle-btn").addEventListener("click", toggleLogDrawer);
     $("log-details").addEventListener("toggle", () => {
       const det = $("log-details");
       const btn = $("log-toggle-btn");
-      if (det && btn) btn.classList.toggle("active", det.open);
+      if (det && btn) btn.classList.toggle("active", state.activeTab === "output" && det.open);
     });
 
     $("upload-btn").addEventListener("click", () => $("upload-input").click());
