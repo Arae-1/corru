@@ -15,6 +15,7 @@ import mimetypes
 import os
 from pathlib import Path
 import re
+import secrets
 import select
 import shutil
 import subprocess
@@ -34,6 +35,8 @@ SAMPLES_DIR = REPO_ROOT / "samples"
 UPLOADS_DIR = SAMPLES_DIR / "uploads"
 UI_OUTPUTS_DIR = SAMPLES_DIR / "ui_outputs"
 PROJECTS_DIR = REPO_ROOT / "projects"
+AUTOSAVE_DIR = PROJECTS_DIR / ".autosave"
+SID_RE = re.compile(r"^[a-f0-9]{16,32}$")
 WORK_DIR = REPO_ROOT / "work"
 BASELINE_DIR = WORK_DIR / "baseline"
 JOBS_WORK_DIR = WORK_DIR / "jobs"
@@ -1548,18 +1551,42 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
         raise
 
 
+def _get_or_create_sid(handler: BaseHTTPRequestHandler) -> tuple[str, str | None]:
+    cookie_header = handler.headers.get("Cookie", "")
+    raw_sid = ""
+    if cookie_header:
+        for part in cookie_header.split(";"):
+            name, sep, val = part.strip().partition("=")
+            if sep and name.strip() == "corru_sid":
+                raw_sid = val.strip().strip('"')
+                break
+    if raw_sid and SID_RE.fullmatch(raw_sid):
+        return raw_sid, None
+    sid = secrets.token_hex(12)
+    set_cookie = f"corru_sid={sid}; Path=/; Max-Age=31536000; SameSite=Lax"
+    return sid, set_cookie
+
+
 class CorruHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args: Any) -> None:
         return
 
-    def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+    def _send_json(
+        self,
+        status: int,
+        payload: dict[str, Any],
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
         body = json.dumps(payload).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
@@ -1669,6 +1696,10 @@ class CorruHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if req_path == "/api/autosave":
+            self._handle_autosave_get()
+            return
+
         if req_path == "/api/projects":
             self._send_json(HTTPStatus.OK, {"ok": True, "projects": _list_projects()})
             return
@@ -1747,6 +1778,8 @@ class CorruHandler(BaseHTTPRequestHandler):
             self._handle_transcode()
         elif req_path == "/api/media/delete":
             self._handle_media_delete()
+        elif req_path == "/api/autosave":
+            self._handle_autosave_post()
         elif req_path == "/api/projects":
             self._handle_project_save()
         elif req_path == "/api/projects/delete":
@@ -1999,6 +2032,43 @@ class CorruHandler(BaseHTTPRequestHandler):
         worker.start()
 
         self._send_json(HTTPStatus.OK, {"ok": True, "job_id": job_id})
+
+    def _handle_autosave_get(self) -> None:
+        sid, set_cookie = _get_or_create_sid(self)
+        headers = {"Set-Cookie": set_cookie} if set_cookie else None
+        target = AUTOSAVE_DIR / f"{sid}.json"
+        project: dict[str, Any] | None = None
+        if target.is_file():
+            try:
+                data = json.loads(target.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    inner = data.get("project")
+                    project = inner if isinstance(inner, dict) else data
+            except (OSError, json.JSONDecodeError):
+                project = None
+        self._send_json(HTTPStatus.OK, {"ok": True, "project": project}, extra_headers=headers)
+
+    def _handle_autosave_post(self) -> None:
+        sid, set_cookie = _get_or_create_sid(self)
+        headers = {"Set-Cookie": set_cookie} if set_cookie else None
+        try:
+            body = self._read_json_body()
+        except (ValueError, json.JSONDecodeError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid JSON: {exc}"}, extra_headers=headers)
+            return
+
+        project = body.get("project") if isinstance(body, dict) else None
+        if not isinstance(project, dict):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'project' must be an object"}, extra_headers=headers)
+            return
+
+        target = AUTOSAVE_DIR / f"{sid}.json"
+        payload = {
+            "updated_at": time.time(),
+            "project": project,
+        }
+        _atomic_write_json(target, payload)
+        self._send_json(HTTPStatus.OK, {"ok": True}, extra_headers=headers)
 
     def _handle_project_save(self) -> None:
         try:

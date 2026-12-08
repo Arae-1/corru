@@ -79,6 +79,10 @@
   const undoStack = [];
   const redoStack = [];
   let sliderDragPushed = false;
+  let autosaveTimer = null;
+  let autosaveDirty = false;
+  let isRestoring = false;
+  let autosaveReady = false;
 
   function loadFriendlyNamesPref() {
     try {
@@ -245,6 +249,7 @@
     if (undoStack.length > MAX_HISTORY) undoStack.shift();
     redoStack.length = 0;
     updateHistoryButtons();
+    scheduleAutosave();
   }
 
   function undo() {
@@ -780,6 +785,7 @@
       updateRangePct(intensityInput);
       getActiveTargetHooks().intensity = v;
       markSelectedSegmentCustom();
+      scheduleAutosave();
     });
     intensityInput.addEventListener("dblclick", () => {
       pushHistory();
@@ -836,6 +842,7 @@
         updateHookCounts();
         if (state.hookFilter === "active") applyHookFilter();
         renderFxTrack();
+        scheduleAutosave();
       });
 
       input.addEventListener("dblclick", () => {
@@ -846,6 +853,7 @@
         updateHookCounts();
         if (state.hookFilter === "active") applyHookFilter();
         renderFxTrack();
+        scheduleAutosave();
       });
 
       item.append(top, input);
@@ -2923,6 +2931,7 @@
       c.bloom = Number($("seam-bloom-slider").value);
       $("seam-bloom-val").textContent = c.bloom.toFixed(2);
       updateRangePct($("seam-bloom-slider"));
+      scheduleAutosave();
     });
 
     // FX Segment
@@ -2966,6 +2975,7 @@
     renderInspector();
     updateHooksTargetUI();
     renderPreviewFrame();
+    if (!isRestoring) scheduleAutosave();
   }
 
   function syncSourcePreviewToPlayhead(autoPlay = false) {
@@ -3523,48 +3533,125 @@
     };
   }
 
-  function restoreProjectPayload(proj, projectName = "") {
+  function applyProjectPayload(proj, projectName = "", { pushUndo = true } = {}) {
     if (!proj || typeof proj !== "object") return;
-    pushHistory();
+    isRestoring = true;
+    try {
+      if (pushUndo) pushHistory();
 
-    const segsSrc = Array.isArray(proj.segments)
-      ? proj.segments
-      : Array.isArray(proj.fx)
-      ? proj.fx
-      : [];
+      const validPaths = new Set((state.inputs || []).map((inp) => inp && inp.path).filter(Boolean));
+      const filterClips = (list) =>
+        Array.isArray(list)
+          ? list
+              .filter((c) => c && typeof c === "object" && validPaths.has(c.path))
+              .map((c) => ({ ...c }))
+          : [];
 
-    state.v1 = Array.isArray(proj.v1) ? proj.v1.map((c) => ({ ...c })) : [];
-    state.v2 = Array.isArray(proj.v2) ? proj.v2.map((c) => ({ ...c })) : [];
-    state.a1 = Array.isArray(proj.a1) ? proj.a1.map((c) => ({ ...c })) : [];
-    state.segments = segsSrc.map((s) => ({ ...s, hooks: cloneHooks(s.hooks) }));
-    state.globalHooks = cloneHooks(proj.globalHooks);
-    state.selection = { type: null, id: null };
+      const segsSrc = Array.isArray(proj.segments)
+        ? proj.segments
+        : Array.isArray(proj.fx)
+        ? proj.fx
+        : [];
 
-    let maxId = state.nextId - 1;
-    for (const item of [...state.v1, ...state.v2, ...state.a1, ...state.segments]) {
-      if (item && typeof item.id === "number" && item.id > maxId) maxId = item.id;
+      state.v1 = filterClips(proj.v1);
+      state.v2 = filterClips(proj.v2);
+      state.a1 = filterClips(proj.a1);
+      state.segments = segsSrc.map((s) => ({ ...s, hooks: cloneHooks(s.hooks) }));
+      state.globalHooks = cloneHooks(proj.globalHooks);
+      state.selection = { type: null, id: null };
+
+      let maxId = state.nextId - 1;
+      for (const item of [...state.v1, ...state.v2, ...state.a1, ...state.segments]) {
+        if (item && typeof item.id === "number" && item.id > maxId) maxId = item.id;
+      }
+      state.nextId = maxId + 1;
+
+      if ($("elf-mode-select") && proj.elfMode !== undefined) $("elf-mode-select").value = proj.elfMode;
+      if ($("elf-intensity-input") && proj.elfIntensity !== undefined) {
+        $("elf-intensity-input").value = String(proj.elfIntensity);
+        $("elf-intensity-val").textContent = Number(proj.elfIntensity).toFixed(2);
+        updateRangePct($("elf-intensity-input"));
+      }
+      if (Array.isArray(proj.elfLibs)) setCheckedLibs(proj.elfLibs);
+      if ($("codec-select") && proj.codec !== undefined) $("codec-select").value = proj.codec;
+      if ($("seed-input") && proj.seed !== undefined) $("seed-input").value = String(proj.seed);
+      if ($("use-hooks-input") && proj.useHooks !== undefined) $("use-hooks-input").checked = Boolean(proj.useHooks);
+
+      if (projectName && $("project-name-input")) {
+        $("project-name-input").value = projectName;
+      }
+
+      loadHooksIntoUI(state.globalHooks);
+      renderAll();
+      if (pushUndo) switchTab("transcode");
+    } finally {
+      isRestoring = false;
     }
-    state.nextId = maxId + 1;
-
-    if ($("elf-mode-select") && proj.elfMode !== undefined) $("elf-mode-select").value = proj.elfMode;
-    if ($("elf-intensity-input") && proj.elfIntensity !== undefined) {
-      $("elf-intensity-input").value = String(proj.elfIntensity);
-      $("elf-intensity-val").textContent = Number(proj.elfIntensity).toFixed(2);
-      updateRangePct($("elf-intensity-input"));
-    }
-    if (Array.isArray(proj.elfLibs)) setCheckedLibs(proj.elfLibs);
-    if ($("codec-select") && proj.codec !== undefined) $("codec-select").value = proj.codec;
-    if ($("seed-input") && proj.seed !== undefined) $("seed-input").value = String(proj.seed);
-    if ($("use-hooks-input") && proj.useHooks !== undefined) $("use-hooks-input").checked = Boolean(proj.useHooks);
-
-    if (projectName && $("project-name-input")) {
-      $("project-name-input").value = projectName;
-    }
-
-    loadHooksIntoUI(state.globalHooks);
-    renderAll();
-    switchTab("transcode");
   }
+
+  function restoreProjectPayload(proj, projectName = "") {
+    applyProjectPayload(proj, projectName, { pushUndo: true });
+    scheduleAutosave();
+  }
+
+  function scheduleAutosave() {
+    if (!autosaveReady || isRestoring) return;
+    autosaveDirty = true;
+    if (autosaveTimer) clearTimeout(autosaveTimer);
+    autosaveTimer = setTimeout(() => {
+      autosaveTimer = null;
+      flushAutosave();
+    }, 800);
+  }
+
+  async function flushAutosave() {
+    if (!autosaveReady || !autosaveDirty) return;
+    autosaveDirty = false;
+    try {
+      await fetch("/api/autosave", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ project: buildProjectPayload() }),
+      });
+    } catch {
+      autosaveDirty = true;
+    }
+  }
+
+  async function loadAutosave() {
+    try {
+      const res = await fetch("/api/autosave", { cache: "no-store" });
+      const data = await res.json();
+      if (res.ok && data.ok && data.project && typeof data.project === "object") {
+        applyProjectPayload(data.project, "", { pushUndo: false });
+        undoStack.length = 0;
+        redoStack.length = 0;
+      }
+    } catch {
+      // Ignore autosave load errors on startup
+    }
+  }
+
+  window.addEventListener("beforeunload", () => {
+    if (!autosaveReady || !autosaveDirty) return;
+    if (autosaveTimer) {
+      clearTimeout(autosaveTimer);
+      autosaveTimer = null;
+    }
+    autosaveDirty = false;
+    const payload = JSON.stringify({ project: buildProjectPayload() });
+    if (navigator.sendBeacon) {
+      const blob = new Blob([payload], { type: "application/json" });
+      navigator.sendBeacon("/api/autosave", blob);
+    } else {
+      fetch("/api/autosave", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: payload,
+        keepalive: true,
+      }).catch(() => {});
+    }
+  });
 
   function downloadJsonFile(filename, data) {
     const blob = new Blob([JSON.stringify(data, null, 2) + "\n"], { type: "application/json" });
@@ -3867,7 +3954,14 @@
       }
       $("elf-intensity-val").textContent = Number(elfInt.value).toFixed(2);
       updateRangePct(elfInt);
+      scheduleAutosave();
     });
+    $("codec-select")?.addEventListener("change", () => scheduleAutosave());
+    $("elf-mode-select")?.addEventListener("change", () => scheduleAutosave());
+    $("seed-input")?.addEventListener("input", () => scheduleAutosave());
+    $("seed-input")?.addEventListener("change", () => scheduleAutosave());
+    $("use-hooks-input")?.addEventListener("change", () => scheduleAutosave());
+    $("elf-libs-list")?.addEventListener("change", () => scheduleAutosave());
 
     $("zero-hooks-btn").addEventListener("click", zeroAllHooks);
     $("randomize-btn").addEventListener("click", () => {
@@ -3896,8 +3990,10 @@
     });
 
     await loadState();
+    await loadAutosave();
     updateHistoryButtons();
     renderAll();
+    autosaveReady = true;
   }
 
   document.addEventListener("DOMContentLoaded", init);
