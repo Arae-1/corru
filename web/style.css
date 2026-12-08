@@ -37,6 +37,9 @@ html, body {
 }
 
 .topbar {
+  position: sticky;
+  top: 0;
+  z-index: 50;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -715,6 +718,48 @@ video {
   letter-spacing: 0.03em;
 }
 
+.transcode-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+}
+
+.transcode-progress.hidden {
+  display: none;
+}
+
+.transcode-progress-track {
+  flex: 1;
+  height: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.transcode-progress-fill {
+  width: 0%;
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--accent-hover));
+  border-radius: 999px;
+  transition: width 0.2s ease-out;
+}
+
+.transcode-progress-label {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--cyan);
+  min-width: 112px;
+  text-align: right;
+  white-space: nowrap;
+}
+
 .metrics-bar {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -931,6 +976,31 @@ video {
   border-color: var(--cyan);
   background: var(--cyan-dim);
   color: #ffffff;
+}
+
+.media-del-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.media-del-btn:hover {
+  border-color: var(--err);
+  background: rgba(239, 68, 68, 0.16);
+  color: var(--err);
 }
 
 .nle-readout {

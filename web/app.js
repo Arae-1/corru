@@ -467,6 +467,50 @@
         addClipToSequence(item.path);
       });
 
+      let delBtn = null;
+      if (item.path.startsWith("samples/uploads/")) {
+        delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "media-del-btn";
+        delBtn.textContent = "×";
+        delBtn.title = "Delete upload";
+        delBtn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          if (state.busy) return;
+          try {
+            const res = await fetch("/api/media/delete", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ path: item.path }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.ok) {
+              $("log-output").textContent = data.error || "Delete failed";
+              setStatus("failed", "err");
+              return;
+            }
+            state.inputs = state.inputs.filter((entry) => entry.path !== item.path);
+            state.clips = state.clips.filter((clip) => clip.path !== item.path);
+            if (state.selectedClipId !== null && !state.clips.some((clip) => clip.id === state.selectedClipId)) {
+              state.selectedClipId = null;
+            }
+            if (state.selectedSeamClipId !== null && !state.clips.some((clip) => clip.id === state.selectedSeamClipId)) {
+              state.selectedSeamClipId = null;
+            }
+            if (state.selectedMediaPath === item.path) {
+              state.selectedMediaPath = state.inputs[0] ? state.inputs[0].path : null;
+            }
+            if (state.clips.length === 0 && state.inputs[0]) {
+              state.clips.push(createClipFromInput(state.inputs[0].path));
+            }
+            renderMediaBin(state.selectedMediaPath);
+          } catch (err) {
+            $("log-output").textContent = String(err);
+            setStatus("error", "err");
+          }
+        });
+      }
+
       chip.addEventListener("click", () => {
         state.selectedMediaPath = item.path;
         for (const el of list.querySelectorAll(".media-item")) {
@@ -486,7 +530,11 @@
         e.dataTransfer.effectAllowed = "copy";
       });
 
-      chip.append(nameEl, durEl, addBtn);
+      if (delBtn) {
+        chip.append(nameEl, durEl, addBtn, delBtn);
+      } else {
+        chip.append(nameEl, durEl, addBtn);
+      }
       list.appendChild(chip);
     }
 
@@ -1482,6 +1530,25 @@
     }
   }
 
+  function formatProgressStage(stage) {
+    const text = String(stage || "preparing").trim();
+    if (!text) return "Preparing";
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+
+  function setTranscodeProgress(visible, progress = 0, stage = "preparing") {
+    const bar = $("transcode-progress");
+    const fill = $("transcode-progress-fill");
+    const label = $("transcode-progress-label");
+    if (!bar || !fill || !label) return;
+
+    const pct = Math.max(0, Math.min(100, Math.round((Number(progress) || 0) * 100)));
+    bar.classList.toggle("hidden", !visible);
+    bar.setAttribute("aria-valuenow", String(pct));
+    fill.style.width = `${pct}%`;
+    label.textContent = `${formatProgressStage(stage)} ${pct}%`;
+  }
+
   async function runTranscode() {
     if (state.clips.length === 0) return;
 
@@ -1524,16 +1591,41 @@
     }
 
     setBusy(true, "transcoding");
+    setTranscodeProgress(true, 0, "preparing");
     try {
       const res = await fetch("/api/transcode", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const startData = await res.json();
+      if (!res.ok || !startData.ok || !startData.job_id) {
+        $("log-output").textContent = startData.stderr || startData.error || "Failed to start transcode";
+        setStatus("failed", "err");
+        return;
+      }
+
+      const jobId = startData.job_id;
+      let job = null;
+      while (true) {
+        const jobRes = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+        job = await jobRes.json();
+        if (!jobRes.ok || !job.ok) {
+          $("log-output").textContent = job.error || `Failed to poll job ${jobId}`;
+          setStatus("failed", "err");
+          return;
+        }
+        setTranscodeProgress(true, job.progress, job.stage);
+        if (job.status === "done" || job.status === "error") {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+
+      const data = job.result || {};
       $("log-output").textContent = data.stderr || data.error || "";
 
-      if (!data.ok) {
+      if (job.status === "error" || !data.ok) {
         setStatus("failed", "err");
         return;
       }
@@ -1557,6 +1649,7 @@
       $("log-output").textContent = String(err);
       setStatus("error", "err");
     } finally {
+      setTranscodeProgress(false, 0, "preparing");
       state.busy = false;
       $("run-transcode-btn").disabled = false;
       $("reset-btn").disabled = false;

@@ -13,6 +13,7 @@
       <input type="file" id="upload-input" accept="video/*,.mp4,.mkv,.webm,.mov,.avi" hidden />
       <button type="button" id="upload-btn" class="btn">Upload</button>
       <button type="button" id="reset-btn" class="btn btn-warn">Reset Libs</button>
+      <button type="button" id="run-transcode-btn" class="btn btn-primary">Run Transcode</button>
       <span id="status-badge" class="status-badge">idle</span>
     </div>
   </header>
@@ -53,6 +54,13 @@
             <button type="button" id="transport-loop-btn" class="btn btn-sm toggle-btn">Loop</button>
           </div>
           <span id="transport-timecode" class="transport-timecode">00:00.00 / 00:03.00</span>
+        </div>
+
+        <div id="transcode-progress" class="transcode-progress hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="transcode-progress-track">
+            <div id="transcode-progress-fill" class="transcode-progress-fill"></div>
+          </div>
+          <span id="transcode-progress-label" class="transcode-progress-label">Preparing 0%</span>
         </div>
 
         <div class="metrics-bar">
@@ -186,11 +194,6 @@
               <div id="elf-libs-list" class="pill-checks"></div>
             </div>
           </fieldset>
-
-          <div class="actions">
-            <button type="button" id="run-transcode-btn" class="btn btn-primary">Run Transcode</button>
-            <button type="button" id="randomize-btn" class="btn">Randomize</button>
-          </div>
         </div>
 
         <div class="panel deck-right">
@@ -211,6 +214,7 @@
                 <output id="val-intensity">1.00</output>
               </div>
               <button type="button" id="zero-hooks-btn" class="btn btn-sm">Zero All</button>
+              <button type="button" id="randomize-btn" class="btn btn-sm">Randomize</button>
             </div>
 
             <div class="hook-filters-row">

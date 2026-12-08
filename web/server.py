@@ -15,12 +15,14 @@ import mimetypes
 import os
 from pathlib import Path
 import re
+import select
 import subprocess
 import sys
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import unquote, urlparse
+import uuid
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = REPO_ROOT / "web"
@@ -105,7 +107,102 @@ HOOK_FIELDS = [
 
 MEDIA_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi"}
 CORRU_LOCK = threading.Lock()
+JOBS_LOCK = threading.Lock()
+JOBS: dict[str, dict[str, Any]] = {}
+MAX_JOBS = 50
 _INPUT_DURATION_CACHE: dict[tuple[str, int, int], float | None] = {}
+_FFMPEG_TIME_RE = re.compile(r"time=(\d+):(\d+):(\d+(?:\.\d+)?)")
+
+
+def _prune_jobs_locked() -> None:
+    """Prune oldest finished jobs when JOBS exceeds MAX_JOBS. Caller must hold JOBS_LOCK."""
+    if len(JOBS) <= MAX_JOBS:
+        return
+    finished = [
+        (jid, job.get("created_at", 0.0))
+        for jid, job in JOBS.items()
+        if job.get("status") in ("done", "error")
+    ]
+    finished.sort(key=lambda item: item[1])
+    for jid, _ in finished:
+        if len(JOBS) <= MAX_JOBS:
+            break
+        JOBS.pop(jid, None)
+
+
+def _update_job(job_id: str, **fields: Any) -> None:
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if job is not None:
+            job.update(fields)
+
+
+def _run_ffmpeg_streaming(
+    cmd: list[str],
+    *,
+    cwd: Path | None = None,
+    timeout: float = 120.0,
+    expected_duration: float | None = None,
+    on_progress: Callable[[float], None] | None = None,
+) -> tuple[int, str]:
+    """Run an ffmpeg/corru command and stream stderr/stdout for time=HH:MM:SS.xx progress."""
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    assert proc.stdout is not None
+    fd = proc.stdout.fileno()
+    collected: list[str] = []
+    buf = ""
+    deadline = time.monotonic() + timeout
+
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                proc.kill()
+                proc.wait()
+                raise subprocess.TimeoutExpired(cmd, timeout, output="".join(collected))
+
+            ready, _, _ = select.select([fd], [], [], min(0.25, remaining))
+            if not ready:
+                if proc.poll() is not None:
+                    break
+                continue
+
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+
+            text = chunk.decode("utf-8", errors="replace")
+            collected.append(text)
+            buf += text.replace("\r", "\n")
+            lines = buf.split("\n")
+            buf = lines.pop()
+
+            if on_progress is not None and expected_duration and expected_duration > 0.0:
+                for line in lines:
+                    match = _FFMPEG_TIME_RE.search(line)
+                    if match:
+                        h, m, s = match.groups()
+                        secs = int(h) * 3600 + int(m) * 60 + float(s)
+                        frac = min(1.0, max(0.0, secs / expected_duration))
+                        on_progress(frac)
+    finally:
+        proc.stdout.close()
+
+    returncode = proc.wait()
+    if on_progress is not None and expected_duration and expected_duration > 0.0 and buf:
+        match = _FFMPEG_TIME_RE.search(buf)
+        if match:
+            h, m, s = match.groups()
+            secs = int(h) * 3600 + int(m) * 60 + float(s)
+            frac = min(1.0, max(0.0, secs / expected_duration))
+            on_progress(frac)
+
+    return returncode, "".join(collected)
 
 
 def _serialize_segments(raw_segments: Any, global_hooks: dict[str, Any]) -> str:
@@ -336,7 +433,12 @@ def _extract_media_info(path: Path) -> tuple[int, int, float, bool]:
     return w, h, dur, has_audio
 
 
-def _concat_mosh_inputs(clip_a: Path, clip_b: Path, out_path: Path) -> tuple[float, str | None]:
+def _concat_mosh_inputs(
+    clip_a: Path,
+    clip_b: Path,
+    out_path: Path,
+    on_progress: Callable[[float], None] | None = None,
+) -> tuple[float, str | None]:
     w_a, h_a, dur_a, has_aud_a = _extract_media_info(clip_a)
     _w_b, _h_b, dur_b, has_aud_b = _extract_media_info(clip_b)
     if dur_a <= 0.0 or dur_b <= 0.0:
@@ -364,6 +466,9 @@ def _concat_mosh_inputs(clip_a: Path, clip_b: Path, out_path: Path) -> tuple[flo
     cmd = [
         str(SYSTEM_FFMPEG),
         "-hide_banner",
+        "-stats",
+        "-stats_period",
+        "0.25",
         "-y",
         "-i",
         str(clip_a),
@@ -391,19 +496,26 @@ def _concat_mosh_inputs(clip_a: Path, clip_b: Path, out_path: Path) -> tuple[flo
         "192k",
         str(out_path),
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-    if res.returncode != 0 or not out_path.is_file():
-        return dur_a, res.stderr or res.stdout or f"Pre-concat ffmpeg exited with code {res.returncode}"
+    returncode, output = _run_ffmpeg_streaming(
+        cmd,
+        timeout=60.0,
+        expected_duration=dur_a + dur_b,
+        on_progress=on_progress,
+    )
+    if returncode != 0 or not out_path.is_file():
+        return dur_a, output or f"Pre-concat ffmpeg exited with code {returncode}"
     return dur_a, None
 
 
 def _concat_sequence_clips(
-    parsed_clips: list[dict[str, Any]], out_path: Path
+    parsed_clips: list[dict[str, Any]],
+    out_path: Path,
+    on_progress: Callable[[float], None] | None = None,
 ) -> tuple[str | None, str | None]:
     w0 = parsed_clips[0]["width"]
     h0 = parsed_clips[0]["height"]
 
-    cmd: list[str] = [str(SYSTEM_FFMPEG), "-hide_banner", "-y"]
+    cmd: list[str] = [str(SYSTEM_FFMPEG), "-hide_banner", "-stats", "-stats_period", "0.25", "-y"]
     filter_parts: list[str] = []
     concat_inputs: list[str] = []
 
@@ -455,9 +567,15 @@ def _concat_sequence_clips(
             str(out_path),
         ]
     )
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-    if res.returncode != 0 or not out_path.is_file():
-        return None, res.stderr or res.stdout or f"Sequence pre-concat ffmpeg exited with code {res.returncode}"
+    total_dur = sum(float(c["clip_dur"]) for c in parsed_clips)
+    returncode, output = _run_ffmpeg_streaming(
+        cmd,
+        timeout=120.0,
+        expected_duration=total_dur,
+        on_progress=on_progress,
+    )
+    if returncode != 0 or not out_path.is_file():
+        return None, output or f"Sequence pre-concat ffmpeg exited with code {returncode}"
 
     cum_t = 0.0
     cut_specs: list[str] = []
@@ -498,6 +616,200 @@ def _list_inputs() -> list[dict[str, Any]]:
             }
         )
     return items
+
+
+def _run_transcode_job(job_id: str, params: dict[str, Any]) -> None:
+    """Execute a transcode job asynchronously and update JOBS progress/result."""
+    parsed_clips: list[dict[str, Any]] = params["parsed_clips"]
+    input_path: Path | None = params["input_path"]
+    mosh_b_path: Path | None = params["mosh_b_path"]
+    codec: str = params["codec"]
+    seed: int = params["seed"]
+    elf_mode: Any = params["elf_mode"]
+    elf_intensity: float = params["elf_intensity"]
+    elf_libs: Any = params["elf_libs"]
+    use_hooks: bool = params["use_hooks"]
+    hooks: dict[str, Any] = params["hooks"]
+    segments_str: str = params["segments_str"]
+    expected_duration: float = params["expected_duration"]
+
+    UI_OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    ts_ms = int(time.time() * 1000)
+    ext = "webm" if codec == "libvpx" else "mp4"
+    out_name = f"out_{ts_ms}_{seed}.{ext}"
+    out_path = UI_OUTPUTS_DIR / out_name
+
+    concat_path: Path | None = None
+    transcode_input: Path
+    mosh_cut: float | None = None
+    mosh_cuts_str: str | None = None
+
+    def _fail(error_msg: str, stderr_text: str = "") -> None:
+        result: dict[str, Any] = {"ok": False, "error": error_msg}
+        if stderr_text:
+            result["stderr"] = stderr_text
+        _update_job(job_id, status="error", stage="error", result=result)
+
+    try:
+        _update_job(job_id, stage="preparing", progress=0.01)
+
+        def _on_concat_progress(frac: float) -> None:
+            _update_job(job_id, progress=round(0.01 + 0.04 * frac, 4))
+
+        if parsed_clips:
+            if (
+                len(parsed_clips) == 1
+                and parsed_clips[0]["in_sec"] <= 0.01
+                and parsed_clips[0]["out_sec"] >= parsed_clips[0]["dur"] - 0.01
+            ):
+                transcode_input = parsed_clips[0]["path"]
+            else:
+                concat_path = UI_OUTPUTS_DIR / f"_seq_{ts_ms}.mp4"
+                try:
+                    mosh_cuts_str, seq_err = _concat_sequence_clips(
+                        parsed_clips, concat_path, on_progress=_on_concat_progress
+                    )
+                except (subprocess.SubprocessError, ValueError, OSError) as exc:
+                    _fail(f"Sequence pre-concat failed: {exc}")
+                    return
+                if seq_err is not None:
+                    _fail("Sequence pre-concat failed", seq_err)
+                    return
+                transcode_input = concat_path
+        else:
+            assert input_path is not None
+            transcode_input = input_path
+            if mosh_b_path is not None:
+                concat_path = UI_OUTPUTS_DIR / f"_mosh_concat_{ts_ms}_{seed}.mp4"
+                try:
+                    dur_a, concat_err = _concat_mosh_inputs(
+                        input_path, mosh_b_path, concat_path, on_progress=_on_concat_progress
+                    )
+                except (subprocess.SubprocessError, ValueError, OSError, json.JSONDecodeError) as exc:
+                    _fail(f"A->B pre-concat failed: {exc}")
+                    return
+                if concat_err is not None:
+                    _fail("A->B pre-concat failed", concat_err)
+                    return
+                transcode_input = concat_path
+                mosh_cut = dur_a
+
+        cmd = [sys.executable, str(CORRU_CLI), "run", "--seed", str(seed), "--verbose"]
+
+        if isinstance(elf_mode, list):
+            mode_str = ",".join(str(m) for m in elf_mode if str(m) != "none")
+        else:
+            mode_str = str(elf_mode or "").strip()
+        if not mode_str or mode_str == "none" or elf_intensity <= 0.0:
+            cmd.append("--no-elf")
+        else:
+            cmd.extend(["--elf-mode", mode_str, "--elf-intensity", str(elf_intensity)])
+            if isinstance(elf_libs, list) and elf_libs:
+                cmd.extend(["--elf-libs", ",".join(str(lib) for lib in elf_libs)])
+
+        if not use_hooks:
+            cmd.append("--no-hooks")
+        else:
+            global_int = hooks.get("intensity", hooks.get("CORRU_INTENSITY"))
+            if global_int is not None:
+                cmd.extend(["--intensity", str(float(global_int))])
+            for field in HOOK_FIELDS:
+                val = hooks.get(field, hooks.get(f"CORRU_{field.upper()}"))
+                if val is not None:
+                    cmd.extend([f"--hook-{field.replace('_', '-')}", str(float(val))])
+            if segments_str:
+                cmd.extend(["--segments", segments_str])
+            if mosh_cut is not None:
+                cmd.extend(["--mosh-cut", f"{mosh_cut:.6f}"])
+            if mosh_cuts_str:
+                cmd.extend(["--mosh-cuts", mosh_cuts_str])
+
+        if codec == "libx264":
+            ff_codec = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-b:v", "1200k", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"]
+        elif codec == "mpeg4":
+            ff_codec = ["-c:v", "mpeg4", "-q:v", "5", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"]
+        else:
+            ff_codec = ["-c:v", "libvpx", "-b:v", "1200k", "-c:a", "libvorbis", "-b:a", "128k"]
+
+        cmd.extend(
+            [
+                "--",
+                "-hide_banner",
+                "-stats",
+                "-stats_period",
+                "0.25",
+                "-y",
+                "-i",
+                str(transcode_input),
+                *ff_codec,
+                str(out_path),
+            ]
+        )
+
+        _update_job(job_id, stage="transcoding", progress=0.05)
+
+        def _on_transcode_progress(frac: float) -> None:
+            _update_job(job_id, progress=round(0.05 + 0.87 * frac, 4))
+
+        with CORRU_LOCK:
+            try:
+                returncode, combined_output = _run_ffmpeg_streaming(
+                    cmd,
+                    cwd=REPO_ROOT,
+                    timeout=60.0,
+                    expected_duration=expected_duration,
+                    on_progress=_on_transcode_progress,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raw_out = exc.output
+                stderr = raw_out.decode("utf-8", errors="replace") if isinstance(raw_out, bytes) else (raw_out or "")
+                _fail("Transcode timed out after 60s", stderr)
+                return
+
+        if returncode != 0 or not out_path.is_file():
+            _fail(f"FFmpeg exited with code {returncode}", combined_output)
+            return
+
+        _update_job(job_id, stage="analyzing", progress=0.95)
+
+        probe: dict[str, Any] = {}
+        duration = None
+        try:
+            probe = _probe_media(out_path)
+            raw_dur = probe.get("format", {}).get("duration")
+            duration = round(float(raw_dur), 3) if raw_dur is not None else None
+        except (subprocess.SubprocessError, ValueError, json.JSONDecodeError):
+            pass
+
+        psnr_db, ssim = _measure_psnr_ssim(out_path, transcode_input)
+        aud_rms = _measure_audio_rms(out_path, transcode_input)
+        rel_out = out_path.relative_to(REPO_ROOT).as_posix()
+
+        _update_job(
+            job_id,
+            status="done",
+            stage="done",
+            progress=1.0,
+            result={
+                "ok": True,
+                "output_url": f"/{rel_out}",
+                "filename": out_name,
+                "size": out_path.stat().st_size,
+                "duration": duration,
+                "probe": probe,
+                "stderr": combined_output,
+                "metrics": {
+                    "psnr_db": psnr_db,
+                    "ssim": ssim,
+                    "aud_rms": aud_rms,
+                },
+            },
+        )
+    except Exception as exc:
+        _fail(f"Unexpected transcode error: {exc}")
+    finally:
+        if concat_path is not None:
+            concat_path.unlink(missing_ok=True)
 
 
 class CorruHandler(BaseHTTPRequestHandler):
@@ -621,6 +933,27 @@ class CorruHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if req_path.startswith("/api/jobs/"):
+            job_id = req_path.removeprefix("/api/jobs/").strip("/")
+            with JOBS_LOCK:
+                job = JOBS.get(job_id)
+                snapshot = dict(job) if job is not None else None
+            if snapshot is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Job not found: {job_id}"})
+                return
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "job_id": snapshot["job_id"],
+                    "status": snapshot["status"],
+                    "progress": snapshot["progress"],
+                    "stage": snapshot["stage"],
+                    "result": snapshot["result"],
+                },
+            )
+            return
+
         if req_path.startswith("/samples/"):
             rel = req_path.removeprefix("/samples/")
             target = _resolve_under(SAMPLES_DIR, rel)
@@ -648,10 +981,36 @@ class CorruHandler(BaseHTTPRequestHandler):
             self._handle_upload()
         elif req_path == "/api/transcode":
             self._handle_transcode()
+        elif req_path == "/api/media/delete":
+            self._handle_media_delete()
         elif req_path == "/api/reset":
             self._handle_reset()
         else:
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Unknown endpoint"})
+
+    def _handle_media_delete(self) -> None:
+        try:
+            body = self._read_json_body()
+        except (ValueError, json.JSONDecodeError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid JSON: {exc}"})
+            return
+
+        raw_path = str(body.get("path") or "").strip().lstrip("/")
+        if not raw_path.startswith("samples/uploads/"):
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"ok": False, "error": "Only files under samples/uploads/ may be deleted"},
+            )
+            return
+
+        sub_rel = raw_path.removeprefix("samples/uploads/")
+        target = _resolve_under(UPLOADS_DIR, sub_rel)
+        if target is None or target == UPLOADS_DIR.resolve() or target.is_dir():
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Invalid delete target"})
+            return
+
+        target.unlink(missing_ok=True)
+        self._send_json(HTTPStatus.OK, {"ok": True, "deleted": raw_path})
 
     def _handle_upload(self) -> None:
         length = int(self.headers.get("Content-Length", "0") or "0")
@@ -717,6 +1076,10 @@ class CorruHandler(BaseHTTPRequestHandler):
             return
 
         parsed_clips: list[dict[str, Any]] = []
+        input_path: Path | None = None
+        mosh_b_path: Path | None = None
+        expected_duration = 0.0
+
         if isinstance(clips_raw, list) and len(clips_raw) >= 1:
             for idx, item in enumerate(clips_raw):
                 if not isinstance(item, dict):
@@ -769,6 +1132,7 @@ class CorruHandler(BaseHTTPRequestHandler):
                         "bloom": max(0.0, min(1.0, bloom)),
                     }
                 )
+            expected_duration = sum(c["clip_dur"] for c in parsed_clips)
         else:
             input_rel = str(body.get("input", "samples/source.mp4")).lstrip("/")
             if input_rel.startswith("samples/"):
@@ -778,9 +1142,9 @@ class CorruHandler(BaseHTTPRequestHandler):
             if input_path is None or not input_path.is_file():
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Input file not found: {input_rel}"})
                 return
+            expected_duration = _get_media_duration(input_path) or 0.0
 
             mosh_b_rel = str(body.get("mosh_b") or "").strip().lstrip("/")
-            mosh_b_path: Path | None = None
             if mosh_b_rel:
                 if mosh_b_rel.startswith("samples/"):
                     mosh_b_path = _resolve_under(SAMPLES_DIR, mosh_b_rel.removeprefix("samples/"))
@@ -789,14 +1153,20 @@ class CorruHandler(BaseHTTPRequestHandler):
                 if mosh_b_path is None or not mosh_b_path.is_file():
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Clip B file not found: {mosh_b_rel}"})
                     return
+                expected_duration += _get_media_duration(mosh_b_path) or 0.0
 
         codec = str(body.get("codec", "libx264"))
         if codec not in ("libx264", "mpeg4", "libvpx"):
             codec = "libx264"
 
-        seed = int(body.get("seed", 42))
+        try:
+            seed = int(body.get("seed", 42))
+            elf_intensity = float(body.get("elf_intensity", 0.25))
+        except (TypeError, ValueError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid numeric parameter: {exc}"})
+            return
+
         elf_mode = body.get("elf_mode", "none")
-        elf_intensity = float(body.get("elf_intensity", 0.25))
         elf_libs = body.get("elf_libs")
         use_hooks = bool(body.get("use_hooks", True))
         hooks = body.get("hooks") or {}
@@ -806,141 +1176,36 @@ class CorruHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid segments: {exc}"})
             return
 
-        UI_OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
-        ts_ms = int(time.time() * 1000)
-        ext = "webm" if codec == "libvpx" else "mp4"
-        out_name = f"out_{ts_ms}_{seed}.{ext}"
-        out_path = UI_OUTPUTS_DIR / out_name
+        job_id = uuid.uuid4().hex[:12]
+        with JOBS_LOCK:
+            _prune_jobs_locked()
+            JOBS[job_id] = {
+                "job_id": job_id,
+                "status": "running",
+                "stage": "preparing",
+                "progress": 0.0,
+                "result": None,
+                "created_at": time.time(),
+            }
 
-        concat_path: Path | None = None
-        transcode_input: Path
-        mosh_cut: float | None = None
-        mosh_cuts_str: str | None = None
-        try:
-            if parsed_clips:
-                if (
-                    len(parsed_clips) == 1
-                    and parsed_clips[0]["in_sec"] <= 0.01
-                    and parsed_clips[0]["out_sec"] >= parsed_clips[0]["dur"] - 0.01
-                ):
-                    transcode_input = parsed_clips[0]["path"]
-                else:
-                    concat_path = UI_OUTPUTS_DIR / f"_seq_{ts_ms}.mp4"
-                    try:
-                        mosh_cuts_str, seq_err = _concat_sequence_clips(parsed_clips, concat_path)
-                    except (subprocess.SubprocessError, ValueError, OSError) as exc:
-                        self._send_json(HTTPStatus.OK, {"ok": False, "error": f"Sequence pre-concat failed: {exc}"})
-                        return
-                    if seq_err is not None:
-                        self._send_json(HTTPStatus.OK, {"ok": False, "error": "Sequence pre-concat failed", "stderr": seq_err})
-                        return
-                    transcode_input = concat_path
-            else:
-                transcode_input = input_path
-                if mosh_b_path is not None:
-                    concat_path = UI_OUTPUTS_DIR / f"_mosh_concat_{ts_ms}_{seed}.mp4"
-                    try:
-                        dur_a, concat_err = _concat_mosh_inputs(input_path, mosh_b_path, concat_path)
-                    except (subprocess.SubprocessError, ValueError, OSError, json.JSONDecodeError) as exc:
-                        self._send_json(HTTPStatus.OK, {"ok": False, "error": f"A->B pre-concat failed: {exc}"})
-                        return
-                    if concat_err is not None:
-                        self._send_json(HTTPStatus.OK, {"ok": False, "error": "A->B pre-concat failed", "stderr": concat_err})
-                        return
-                    transcode_input = concat_path
-                    mosh_cut = dur_a
+        params = {
+            "parsed_clips": parsed_clips,
+            "input_path": input_path,
+            "mosh_b_path": mosh_b_path,
+            "codec": codec,
+            "seed": seed,
+            "elf_mode": elf_mode,
+            "elf_intensity": elf_intensity,
+            "elf_libs": elf_libs,
+            "use_hooks": use_hooks,
+            "hooks": hooks,
+            "segments_str": segments_str,
+            "expected_duration": expected_duration,
+        }
+        worker = threading.Thread(target=_run_transcode_job, args=(job_id, params), daemon=True)
+        worker.start()
 
-            cmd = [sys.executable, str(CORRU_CLI), "run", "--seed", str(seed), "--verbose"]
-
-            if isinstance(elf_mode, list):
-                mode_str = ",".join(str(m) for m in elf_mode if str(m) != "none")
-            else:
-                mode_str = str(elf_mode or "").strip()
-            if not mode_str or mode_str == "none" or elf_intensity <= 0.0:
-                cmd.append("--no-elf")
-            else:
-                cmd.extend(["--elf-mode", mode_str, "--elf-intensity", str(elf_intensity)])
-                if isinstance(elf_libs, list) and elf_libs:
-                    cmd.extend(["--elf-libs", ",".join(str(lib) for lib in elf_libs)])
-
-            if not use_hooks:
-                cmd.append("--no-hooks")
-            else:
-                global_int = hooks.get("intensity", hooks.get("CORRU_INTENSITY"))
-                if global_int is not None:
-                    cmd.extend(["--intensity", str(float(global_int))])
-                for field in HOOK_FIELDS:
-                    val = hooks.get(field, hooks.get(f"CORRU_{field.upper()}"))
-                    if val is not None:
-                        cmd.extend([f"--hook-{field.replace('_', '-')}", str(float(val))])
-                if segments_str:
-                    cmd.extend(["--segments", segments_str])
-                if mosh_cut is not None:
-                    cmd.extend(["--mosh-cut", f"{mosh_cut:.6f}"])
-                if mosh_cuts_str:
-                    cmd.extend(["--mosh-cuts", mosh_cuts_str])
-
-            if codec == "libx264":
-                ff_codec = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-b:v", "1200k", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"]
-            elif codec == "mpeg4":
-                ff_codec = ["-c:v", "mpeg4", "-q:v", "5", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"]
-            else:
-                ff_codec = ["-c:v", "libvpx", "-b:v", "1200k", "-c:a", "libvorbis", "-b:a", "128k"]
-
-            cmd.extend(["--", "-hide_banner", "-y", "-i", str(transcode_input), *ff_codec, str(out_path)])
-
-            with CORRU_LOCK:
-                try:
-                    proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, timeout=60)
-                except subprocess.TimeoutExpired as exc:
-                    stderr = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-                    self._send_json(HTTPStatus.OK, {"ok": False, "error": "Transcode timed out after 60s", "stderr": stderr})
-                    return
-
-            if proc.returncode != 0 or not out_path.is_file():
-                self._send_json(
-                    HTTPStatus.OK,
-                    {
-                        "ok": False,
-                        "error": f"FFmpeg exited with code {proc.returncode}",
-                        "stderr": proc.stderr or proc.stdout or "",
-                    },
-                )
-                return
-
-            probe: dict[str, Any] = {}
-            duration = None
-            try:
-                probe = _probe_media(out_path)
-                raw_dur = probe.get("format", {}).get("duration")
-                duration = round(float(raw_dur), 3) if raw_dur is not None else None
-            except (subprocess.SubprocessError, ValueError, json.JSONDecodeError):
-                pass
-
-            psnr_db, ssim = _measure_psnr_ssim(out_path, transcode_input)
-            aud_rms = _measure_audio_rms(out_path, transcode_input)
-            rel_out = out_path.relative_to(REPO_ROOT).as_posix()
-
-            self._send_json(
-                HTTPStatus.OK,
-                {
-                    "ok": True,
-                    "output_url": f"/{rel_out}",
-                    "filename": out_name,
-                    "size": out_path.stat().st_size,
-                    "duration": duration,
-                    "probe": probe,
-                    "stderr": proc.stderr or "",
-                    "metrics": {
-                        "psnr_db": psnr_db,
-                        "ssim": ssim,
-                        "aud_rms": aud_rms,
-                    },
-                },
-            )
-        finally:
-            if concat_path is not None:
-                concat_path.unlink(missing_ok=True)
+        self._send_json(HTTPStatus.OK, {"ok": True, "job_id": job_id})
 
     def _handle_reset(self) -> None:
         with CORRU_LOCK:
