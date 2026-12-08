@@ -64,6 +64,18 @@ html, body {
   flex-wrap: nowrap;
 }
 
+.topbar-toggle {
+  padding: 5px 10px;
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+}
+
+.topbar-toggle:hover {
+  border-color: var(--muted);
+  background: var(--panel-hover);
+}
+
 @media (max-width: 640px) {
   .topbar,
   .topbar-controls {
@@ -1510,6 +1522,12 @@ kbd {
 .help-hooks-table td:first-child {
   white-space: nowrap;
   width: 1%;
+}
+
+.help-hook-key {
+  margin-left: 4px;
+  font-size: 10px;
+  color: var(--muted);
 }
 
 .help-hooks-table td:last-child {

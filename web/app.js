@@ -1,40 +1,93 @@
 (() => {
   const HOOK_CONFIG = [
-    { key: "chroma_shift", env: "CORRU_CHROMA_SHIFT", max: 2.0, group: "video", desc: "Chroma plane horizontal/vertical offset shift." },
-    { key: "luma_quant", env: "CORRU_LUMA_QUANT", max: 1.0, group: "video", desc: "Luma quantization bitcrush." },
-    { key: "color_matrix", env: "CORRU_COLOR_MATRIX", max: 1.0, group: "video", desc: "YUV color matrix warp and channel skew." },
-    { key: "slice_jitter", env: "CORRU_SLICE_JITTER", max: 1.0, group: "video", desc: "Horizontal slice displacement jitter." },
-    { key: "temporal_echo", env: "CORRU_TEMPORAL_ECHO", max: 1.0, group: "video", desc: "Previous-frame echo blend." },
-    { key: "bitplane_rot", env: "CORRU_BITPLANE_ROT", max: 1.0, group: "video", desc: "Bitplane XOR and bitmask corruption." },
-    { key: "block_scramble", env: "CORRU_BLOCK_SCRAMBLE", max: 1.0, group: "video", desc: "Macroblock spatial swap and scramble." },
-    { key: "scanline_tear", env: "CORRU_SCANLINE_TEAR", max: 1.0, group: "video", desc: "Horizontal scanline wave and tear." },
-    { key: "frame_chaos", env: "CORRU_FRAME_CHAOS", max: 1.0, group: "video", desc: "Video frame freeze and drop/skip." },
-    { key: "header_pts", env: "CORRU_HEADER_PTS", max: 1.0, group: "stream", desc: "Packet and frame PTS timestamp jitter." },
-    { key: "header_meta", env: "CORRU_HEADER_META", max: 1.0, group: "stream", desc: "Color metadata, container metadata, and keyframe flag skew." },
-    { key: "audio_drift", env: "CORRU_AUDIO_DRIFT", max: 1.0, group: "audio", desc: "Audio sample timing and phase drift." },
-    { key: "audio_crush", env: "CORRU_AUDIO_CRUSH", max: 1.0, group: "audio", desc: "Audio sample-hold and bit-depth crush." },
-    { key: "audio_stutter", env: "CORRU_AUDIO_STUTTER", max: 1.0, group: "audio", desc: "Micro-buffer stutter, skip, and reverse-grain." },
-    { key: "audio_feedback", env: "CORRU_AUDIO_FEEDBACK", max: 1.0, group: "audio", desc: "Comb-filter feedback delay." },
-    { key: "audio_fold", env: "CORRU_AUDIO_FOLD", max: 1.0, group: "audio", desc: "Wavefolder, asymmetric overdrive, and bit-XOR." },
-    { key: "audio_stereo", env: "CORRU_AUDIO_STEREO", max: 1.0, group: "audio", desc: "Stereo phase wobble, cross-bleed, and delay skew." },
-    { key: "audio_pitch", env: "CORRU_AUDIO_PITCH", max: 1.0, group: "audio", desc: "Varispeed pitch wobble." },
-    { key: "packet_nibble", env: "CORRU_PACKET_NIBBLE", max: 1.0, group: "stream", desc: "Encoded packet nibble flip." },
-    { key: "chroma_swap", env: "CORRU_CHROMA_SWAP", max: 1.0, group: "video", desc: "Chroma plane swap, rotation, and luma bleed." },
-    { key: "feedback_trail", env: "CORRU_FEEDBACK_TRAIL", max: 1.0, group: "video", desc: "Nonlinear bright-pixel feedback persistence and smear." },
-    { key: "edge_ring", env: "CORRU_EDGE_RING", max: 1.0, group: "video", desc: "8x8 block boundary discontinuity and edge ringing." },
-    { key: "pixel_melt", env: "CORRU_PIXEL_MELT", max: 1.0, group: "video", desc: "Luma-driven pixel gravity drip." },
-    { key: "interlace_hell", env: "CORRU_INTERLACE_HELL", max: 1.0, group: "video", desc: "Alternating row temporal mixing and field jitter." },
-    { key: "audio_robot", env: "CORRU_AUDIO_ROBOT", max: 1.0, group: "audio", desc: "Periodic ring modulation and square-wave gating." },
-    { key: "audio_reverse", env: "CORRU_AUDIO_REVERSE", max: 1.0, group: "audio", desc: "Intermittent reverse-tape burst and stereo ping-pong echo." },
-    { key: "audio_clip", env: "CORRU_AUDIO_CLIP", max: 1.0, group: "audio", desc: "Asymmetric clipping and sub-harmonic rectifier." },
-    { key: "demux_rot", env: "CORRU_DEMUX_ROT", max: 1.0, group: "stream", desc: "Incoming non-keyframe video packet payload corruption." },
-    { key: "decode_skip", env: "CORRU_DECODE_SKIP", max: 1.0, group: "stream", desc: "Decoded video frame slice shift and frame hold." },
-    { key: "nal_smash", env: "CORRU_NAL_SMASH", max: 1.0, group: "stream", desc: "Encoded NAL unit payload corruption." },
-    { key: "ref_desync", env: "CORRU_REF_DESYNC", max: 1.0, group: "stream", desc: "Reference frame and packet timestamp desync." },
-    { key: "bitstream_chop", env: "CORRU_BITSTREAM_CHOP", max: 1.0, group: "stream", desc: "Compressed bitstream packet truncation and bitflip." },
-    { key: "mem_poison", env: "CORRU_MEM_POISON", max: 1.0, group: "stream", desc: "Decoded frame buffer memory poison." },
-    { key: "datamosh", env: "CORRU_DATAMOSH", max: 1.0, group: "stream", desc: "Keyframe removal and P-frame motion bloom." },
+    { key: "chroma_shift", label: "Chroma Shift", env: "CORRU_CHROMA_SHIFT", max: 2.0, group: "video", desc: "Chroma plane horizontal/vertical offset shift." },
+    { key: "luma_quant", label: "Luma Posterize", env: "CORRU_LUMA_QUANT", max: 1.0, group: "video", desc: "Luma quantization bitcrush." },
+    { key: "color_matrix", label: "Color Matrix Skew", env: "CORRU_COLOR_MATRIX", max: 1.0, group: "video", desc: "YUV color matrix warp and channel skew." },
+    { key: "slice_jitter", label: "Slice Jitter", env: "CORRU_SLICE_JITTER", max: 1.0, group: "video", desc: "Horizontal slice displacement jitter." },
+    { key: "temporal_echo", label: "Temporal Echo", env: "CORRU_TEMPORAL_ECHO", max: 1.0, group: "video", desc: "Previous-frame echo blend." },
+    { key: "bitplane_rot", label: "Bitplane Rot", env: "CORRU_BITPLANE_ROT", max: 1.0, group: "video", desc: "Bitplane XOR and bitmask corruption." },
+    { key: "block_scramble", label: "Macroblock Scramble", env: "CORRU_BLOCK_SCRAMBLE", max: 1.0, group: "video", desc: "Macroblock spatial swap and scramble." },
+    { key: "scanline_tear", label: "VHS Scanline Tear", env: "CORRU_SCANLINE_TEAR", max: 1.0, group: "video", desc: "Horizontal scanline wave and tear." },
+    { key: "frame_chaos", label: "Frame Drop/Freeze", env: "CORRU_FRAME_CHAOS", max: 1.0, group: "video", desc: "Video frame freeze and drop/skip." },
+    { key: "header_pts", label: "Timestamp Jitter", env: "CORRU_HEADER_PTS", max: 1.0, group: "stream", desc: "Packet and frame PTS timestamp jitter." },
+    { key: "header_meta", label: "Header & Color Tags", env: "CORRU_HEADER_META", max: 1.0, group: "stream", desc: "Color metadata, container metadata, and keyframe flag skew." },
+    { key: "audio_drift", label: "Audio Wow/Flutter", env: "CORRU_AUDIO_DRIFT", max: 1.0, group: "audio", desc: "Audio sample timing and phase drift." },
+    { key: "audio_crush", label: "Audio Bitcrush", env: "CORRU_AUDIO_CRUSH", max: 1.0, group: "audio", desc: "Audio sample-hold and bit-depth crush." },
+    { key: "audio_stutter", label: "Tape Stutter", env: "CORRU_AUDIO_STUTTER", max: 1.0, group: "audio", desc: "Micro-buffer stutter, skip, and reverse-grain." },
+    { key: "audio_feedback", label: "Resonant Comb Delay", env: "CORRU_AUDIO_FEEDBACK", max: 1.0, group: "audio", desc: "Comb-filter feedback delay." },
+    { key: "audio_fold", label: "Wavefolder Overdrive", env: "CORRU_AUDIO_FOLD", max: 1.0, group: "audio", desc: "Wavefolder, asymmetric overdrive, and bit-XOR." },
+    { key: "audio_stereo", label: "Stereo Phase Skew", env: "CORRU_AUDIO_STEREO", max: 1.0, group: "audio", desc: "Stereo phase wobble, cross-bleed, and delay skew." },
+    { key: "audio_pitch", label: "Tape Chew Pitch", env: "CORRU_AUDIO_PITCH", max: 1.0, group: "audio", desc: "Varispeed pitch wobble." },
+    { key: "packet_nibble", label: "Packet Byte Nibble", env: "CORRU_PACKET_NIBBLE", max: 1.0, group: "stream", desc: "Encoded packet nibble flip." },
+    { key: "chroma_swap", label: "Chroma Swap", env: "CORRU_CHROMA_SWAP", max: 1.0, group: "video", desc: "Chroma plane swap, rotation, and luma bleed." },
+    { key: "feedback_trail", label: "Feedback Trail", env: "CORRU_FEEDBACK_TRAIL", max: 1.0, group: "video", desc: "Nonlinear bright-pixel feedback persistence and smear." },
+    { key: "edge_ring", label: "DCT Edge Ring", env: "CORRU_EDGE_RING", max: 1.0, group: "video", desc: "8x8 block boundary discontinuity and edge ringing." },
+    { key: "pixel_melt", label: "Gravity Pixel Melt", env: "CORRU_PIXEL_MELT", max: 1.0, group: "video", desc: "Luma-driven pixel gravity drip." },
+    { key: "interlace_hell", label: "Interlace Comb", env: "CORRU_INTERLACE_HELL", max: 1.0, group: "video", desc: "Alternating row temporal mixing and field jitter." },
+    { key: "audio_robot", label: "Robot Vocoder", env: "CORRU_AUDIO_ROBOT", max: 1.0, group: "audio", desc: "Periodic ring modulation and square-wave gating." },
+    { key: "audio_reverse", label: "Backwards Tape", env: "CORRU_AUDIO_REVERSE", max: 1.0, group: "audio", desc: "Intermittent reverse-tape burst and stereo ping-pong echo." },
+    { key: "audio_clip", label: "Sub-Harmonic Clip", env: "CORRU_AUDIO_CLIP", max: 1.0, group: "audio", desc: "Asymmetric clipping and sub-harmonic rectifier." },
+    { key: "demux_rot", label: "Demuxer Datamosh", env: "CORRU_DEMUX_ROT", max: 1.0, group: "stream", desc: "Incoming non-keyframe video packet payload corruption." },
+    { key: "decode_skip", label: "Decoder Slice Skip", env: "CORRU_DECODE_SKIP", max: 1.0, group: "stream", desc: "Decoded video frame slice shift and frame hold." },
+    { key: "nal_smash", label: "NAL Slice Smash", env: "CORRU_NAL_SMASH", max: 1.0, group: "stream", desc: "Encoded NAL unit payload corruption." },
+    { key: "ref_desync", label: "Reference Desync", env: "CORRU_REF_DESYNC", max: 1.0, group: "stream", desc: "Reference frame and packet timestamp desync." },
+    { key: "bitstream_chop", label: "Bitstream Chop", env: "CORRU_BITSTREAM_CHOP", max: 1.0, group: "stream", desc: "Compressed bitstream packet truncation and bitflip." },
+    { key: "mem_poison", label: "Decoder Memory Poison", env: "CORRU_MEM_POISON", max: 1.0, group: "stream", desc: "Decoded frame buffer memory poison." },
+    { key: "datamosh", label: "I-Frame Datamosh", env: "CORRU_DATAMOSH", max: 1.0, group: "stream", desc: "Keyframe removal and P-frame motion bloom." },
   ];
+
+  const HOOK_BY_KEY = Object.fromEntries(HOOK_CONFIG.map((cfg) => [cfg.key, cfg]));
+
+  const ELF_MODE_LABELS = {
+    none: "None (Clean)",
+    "quant-skew": "Quantization Skew",
+    "zigzag-swap": "Zigzag Scan Swap",
+    "float-drift": "DCT Float Drift",
+    "rodata-nudge": "Lookup Table Nudge",
+    "raw-rodata": "Raw .rodata Fuzz",
+    "text-nudge": "x86 Instruction Nudge",
+    "simd-warp": "SIMD Vector Warp",
+    all: "All ELF Tables",
+  };
+
+  const PRESET_LABELS = {
+    "subtle-rot": "Subtle Rot",
+    "chroma-bleed": "Chroma Bleed",
+    "quant-melt": "Quantization Melt",
+    "tape-ghost": "Tape Ghost",
+    "codec-bruise": "Codec Bruise",
+    "audio-warp": "Audio Warp",
+    "full-spectrum": "Full Spectrum",
+    "tape-chew": "Tape Chew",
+    "vhs-tear": "VHS Tear",
+    "bit-rot": "Bit Rot",
+    "header-crime": "Header Crime",
+    datamosh: "Datamosh",
+    "datamosh-rot": "Datamosh Rot",
+    "acid-melt": "Acid Melt",
+    "interlace-cursed": "Interlace Cursed",
+    "bitstream-rot": "Bitstream Rot",
+    nuclear: "Nuclear",
+  };
+
+  const FRIENDLY_NAMES_STORAGE_KEY = "corru_friendly_names";
+
+  function loadFriendlyNamesPref() {
+    try {
+      const val = localStorage.getItem(FRIENDLY_NAMES_STORAGE_KEY);
+      return val === null ? true : val === "true";
+    } catch {
+      return true;
+    }
+  }
+
+  function saveFriendlyNamesPref(enabled) {
+    try {
+      localStorage.setItem(FRIENDLY_NAMES_STORAGE_KEY, String(Boolean(enabled)));
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+  }
 
   const MIN_SEG_LEN = 0.05;
 
@@ -62,6 +115,7 @@
     elfModes: [],
     libs: [],
     busy: false,
+    friendlyNames: loadFriendlyNamesPref(),
     hookFilter: "all",
     hookSearch: "",
     globalHooks: createDefaultHooks(1.0),
@@ -128,6 +182,53 @@
     input.style.setProperty("--pct", `${pct.toFixed(2)}%`);
   }
 
+  function getHookLabel(cfg) {
+    if (!cfg) return "";
+    return state.friendlyNames ? (cfg.label || cfg.key) : cfg.key;
+  }
+
+  function getElfModeLabel(mode) {
+    return state.friendlyNames ? (ELF_MODE_LABELS[mode] || mode) : mode;
+  }
+
+  function getPresetLabel(name) {
+    return state.friendlyNames ? (PRESET_LABELS[name] || name) : name;
+  }
+
+  function updateFriendlyLabels() {
+    const container = $("hook-sliders");
+    if (container) {
+      for (const row of container.querySelectorAll(".slider-row")) {
+        const cfg = HOOK_BY_KEY[row.dataset.key];
+        const label = row.querySelector(".slider-head label");
+        if (cfg && label) {
+          label.textContent = getHookLabel(cfg);
+          label.title = `${cfg.key} — ${cfg.desc}`;
+        }
+      }
+    }
+
+    const elfSel = $("elf-mode-select");
+    if (elfSel) {
+      for (const opt of elfSel.options) {
+        opt.textContent = getElfModeLabel(opt.value);
+        opt.title = opt.value;
+      }
+    }
+
+    const presetSel = $("preset-select");
+    if (presetSel) {
+      for (const opt of presetSel.options) {
+        if (opt.value) {
+          opt.textContent = getPresetLabel(opt.value);
+          opt.title = opt.value;
+        }
+      }
+    }
+
+    renderHelpHooks();
+  }
+
   function applyHookFilter() {
     const filter = state.hookFilter;
     const query = state.hookSearch.trim().toLowerCase();
@@ -144,7 +245,9 @@
         visible = group === filter;
       }
       if (visible && query) {
-        visible = key.toLowerCase().includes(query);
+        const cfg = HOOK_BY_KEY[key];
+        const label = cfg && cfg.label ? cfg.label.toLowerCase() : "";
+        visible = key.toLowerCase().includes(query) || label.includes(query);
       }
       row.classList.toggle("hidden", !visible);
     }
@@ -252,7 +355,8 @@
 
       const label = document.createElement("label");
       label.htmlFor = `hook-${cfg.key}`;
-      label.textContent = cfg.key;
+      label.textContent = getHookLabel(cfg);
+      label.title = `${cfg.key} — ${cfg.desc}`;
 
       const out = document.createElement("output");
       out.id = `val-${cfg.key}`;
@@ -355,7 +459,8 @@
     if (!Array.from(sel.options).some((opt) => opt.value === modeStr)) {
       const opt = document.createElement("option");
       opt.value = modeStr;
-      opt.textContent = modeStr;
+      opt.textContent = getElfModeLabel(modeStr);
+      opt.title = modeStr;
       sel.appendChild(opt);
     }
     sel.value = modeStr;
@@ -585,7 +690,8 @@
     for (const name of Object.keys(state.presets)) {
       const opt = document.createElement("option");
       opt.value = name;
-      opt.textContent = name;
+      opt.textContent = getPresetLabel(name);
+      opt.title = name;
       presetSel.appendChild(opt);
     }
     if (currentPreset && state.presets[currentPreset]) {
@@ -597,7 +703,8 @@
       for (const m of state.elfModes) {
         const opt = document.createElement("option");
         opt.value = m;
-        opt.textContent = m;
+        opt.textContent = getElfModeLabel(m);
+        opt.title = m;
         elfSel.appendChild(opt);
       }
       renderLibCheckboxes("elf-libs-list", state.libs);
@@ -1937,9 +2044,18 @@
       for (const cfg of hooks) {
         const tr = document.createElement("tr");
         const tdName = document.createElement("td");
-        const code = document.createElement("code");
-        code.textContent = cfg.key;
-        tdName.appendChild(code);
+        if (state.friendlyNames && cfg.label) {
+          const strong = document.createElement("strong");
+          strong.textContent = cfg.label;
+          const code = document.createElement("code");
+          code.className = "help-hook-key";
+          code.textContent = cfg.key;
+          tdName.append(strong, code);
+        } else {
+          const code = document.createElement("code");
+          code.textContent = cfg.key;
+          tdName.appendChild(code);
+        }
 
         const tdDesc = document.createElement("td");
         tdDesc.textContent = cfg.desc || cfg.env;
@@ -1955,6 +2071,16 @@
   }
 
   function init() {
+    const friendlyToggle = $("friendly-names-input");
+    if (friendlyToggle) {
+      friendlyToggle.checked = state.friendlyNames;
+      friendlyToggle.addEventListener("change", () => {
+        state.friendlyNames = friendlyToggle.checked;
+        saveFriendlyNamesPref(state.friendlyNames);
+        updateFriendlyLabels();
+      });
+    }
+
     buildHookSliders();
     renderHelpHooks();
     setupTimelineInteractions();
