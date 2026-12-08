@@ -5110,7 +5110,10 @@
   }
 
   function setupKeyboardShortcuts() {
-    document.addEventListener("keydown", (e) => {
+    const TEXT_INPUT_TYPES = new Set(["text", "search", "number", "email", "password", "url"]);
+    const HISTORY_COMBOS = new Set(["Ctrl+KeyZ", "Ctrl+Shift+KeyZ", "Ctrl+KeyY"]);
+
+    window.addEventListener("keydown", (e) => {
       if (listeningKeybindId) {
         e.preventDefault();
         e.stopPropagation();
@@ -5132,6 +5135,7 @@
       if (fxModal && !fxModal.classList.contains("hidden")) {
         if (e.key === "Escape") {
           e.preventDefault();
+          e.stopPropagation();
           closeFxDurationModal();
         }
         return;
@@ -5141,13 +5145,26 @@
         closeAllMenus();
         return;
       }
-      const tag = (e.target && e.target.tagName) || "";
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (e.target && e.target.isContentEditable)) {
-        return;
-      }
 
       const combo = eventToCombo(e);
       if (!combo) return;
+
+      const target = e.target;
+      const tag = (target && target.tagName) ? target.tagName.toUpperCase() : "";
+      const inputType = tag === "INPUT" ? String(target.type || "text").toLowerCase() : "";
+      const isTextInput =
+        tag === "TEXTAREA" ||
+        (tag === "INPUT" && TEXT_INPUT_TYPES.has(inputType)) ||
+        Boolean(target && target.isContentEditable);
+      const isBlockedControl = isTextInput || tag === "SELECT";
+
+      if (isBlockedControl) {
+        const allowCtrlEnter = combo === "Ctrl+Enter";
+        const allowHistory = HISTORY_COMBOS.has(combo) && !isTextInput;
+        if (!allowCtrlEnter && !allowHistory) {
+          return;
+        }
+      }
 
       const overrides = loadKeybindOverrides();
       let matchedId = null;
@@ -5170,8 +5187,9 @@
 
       if (!matchedId) return;
       e.preventDefault();
+      e.stopPropagation();
       runKeybindAction(matchedId);
-    });
+    }, { capture: true });
   }
 
   // --- Server-Side Projects ---
