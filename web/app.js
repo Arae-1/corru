@@ -281,8 +281,20 @@
     return Math.max(MIN_CLIP_LEN, seg / spd);
   }
 
+  function v1ClipStart(c) {
+    return Math.max(0, Number(c.timeline_start) || 0);
+  }
+
+  function v1ClipEnd(c) {
+    return v1ClipStart(c) + v1EffDur(c);
+  }
+
+  function sortV1() {
+    state.v1.sort((a, b) => v1ClipStart(a) - v1ClipStart(b));
+  }
+
   function v1Duration() {
-    return state.v1.reduce((acc, c) => acc + v1EffDur(c), 0);
+    return state.v1.reduce((m, c) => Math.max(m, v1ClipEnd(c)), 0);
   }
 
   function totalDuration() {
@@ -946,8 +958,10 @@
   function addV1Clip(path, durationOverride = 0) {
     pushHistory();
     const base = makeBaseClipData(path, durationOverride);
+    const timelineStart = state.v1.length === 0 ? 0 : round2(v1Duration());
     const clip = {
       ...base,
+      timeline_start: timelineStart,
       repeat: 1,
       pingpong: false,
       flip_h: false,
@@ -1075,6 +1089,7 @@
       const right = {
         ...clip,
         id: state.nextId++,
+        timeline_start: round2(t),
         in_sec: clip.reverse ? clip.in_sec : splitSrc,
         out_sec: clip.reverse ? splitSrc : clip.out_sec,
         repeat: 1,
@@ -1226,6 +1241,7 @@
         path: src.path,
         name: src.name,
         maxDur: src.maxDur,
+        timeline_start: 0,
         in_sec: inSec,
         out_sec: outSec,
         speed,
@@ -1242,6 +1258,20 @@
     }
 
     if (chunks.length === 0) return;
+    let cursor = v1ClipStart(src);
+    for (const chunk of chunks) {
+      chunk.timeline_start = round2(cursor);
+      cursor += v1EffDur(chunk);
+    }
+    if (targetIdx < state.v1.length - 1) {
+      const nextStart = v1ClipStart(state.v1[targetIdx + 1]);
+      if (cursor > nextStart) {
+        const shift = round2(cursor - nextStart);
+        for (let i = targetIdx + 1; i < state.v1.length; i++) {
+          state.v1[i].timeline_start = round2(v1ClipStart(state.v1[i]) + shift);
+        }
+      }
+    }
     chunks[chunks.length - 1].mosh_after = src.mosh_after;
     state.v1.splice(targetIdx, 1, ...chunks);
     selectItem("v1", chunks[0].id);
@@ -1263,11 +1293,12 @@
       }
     }
     if (!targetClip) {
-      let cursor = 0;
       let bestDist = Infinity;
       for (let i = 0; i < state.v1.length - 1; i++) {
-        cursor += v1EffDur(state.v1[i]);
-        const dist = Math.abs(cursor - state.playheadSec);
+        const clipEnd = v1ClipEnd(state.v1[i]);
+        const nextStart = v1ClipStart(state.v1[i + 1]);
+        if (nextStart - clipEnd > 0.08) continue;
+        const dist = Math.abs(clipEnd - state.playheadSec);
         if (dist < bestDist) {
           bestDist = dist;
           targetClip = state.v1[i];
@@ -1318,7 +1349,20 @@
       const idx = state.v1.findIndex((c) => c.id === id);
       if (idx < 0) return;
       pushHistory();
-      const copy = { ...state.v1[idx], id: state.nextId++ };
+      const src = state.v1[idx];
+      const srcEnd = round2(v1ClipEnd(src));
+      const copyEff = v1EffDur(src);
+      if (idx < state.v1.length - 1) {
+        const nextStart = v1ClipStart(state.v1[idx + 1]);
+        const gap = nextStart - srcEnd;
+        if (gap < copyEff - 0.01) {
+          const shift = round2(copyEff - gap);
+          for (let i = idx + 1; i < state.v1.length; i++) {
+            state.v1[i].timeline_start = round2(v1ClipStart(state.v1[i]) + shift);
+          }
+        }
+      }
+      const copy = { ...src, id: state.nextId++, timeline_start: srcEnd };
       state.v1.splice(idx + 1, 0, copy);
       selectItem("v1", copy.id);
     } else if (type === "v2") {
@@ -1339,13 +1383,26 @@
     renderAll();
   }
 
-  function deleteSelected() {
+  function deleteSelected(ripple = false) {
     const { type, id } = state.selection;
     if (!type || id === null) return;
     if (type !== "v1" && type !== "v2" && type !== "a1" && type !== "fx") return;
     pushHistory();
     if (type === "v1") {
-      state.v1 = state.v1.filter((c) => c.id !== id);
+      if (ripple) {
+        const idx = state.v1.findIndex((c) => c.id === id);
+        if (idx >= 0) {
+          const removedStart = v1ClipStart(state.v1[idx]);
+          const nextStart = idx < state.v1.length - 1 ? v1ClipStart(state.v1[idx + 1]) : removedStart;
+          const shift = Math.max(0, nextStart - removedStart);
+          state.v1.splice(idx, 1);
+          for (let i = idx; i < state.v1.length; i++) {
+            state.v1[i].timeline_start = round2(Math.max(0, v1ClipStart(state.v1[i]) - shift));
+          }
+        }
+      } else {
+        state.v1 = state.v1.filter((c) => c.id !== id);
+      }
     } else if (type === "v2") {
       state.v2 = state.v2.filter((c) => c.id !== id);
     } else if (type === "a1") {
@@ -1362,23 +1419,19 @@
   // --- Playhead & Transport ---
 
   function getV1ClipWindow(clipId) {
-    let cursor = 0;
-    for (const c of state.v1) {
-      const d = v1EffDur(c);
-      if (c.id === clipId) return { start: cursor, end: cursor + d, clip: c };
-      cursor += d;
-    }
-    return null;
+    const c = state.v1.find((x) => x.id === clipId);
+    if (!c) return null;
+    const start = v1ClipStart(c);
+    return { start, end: start + v1EffDur(c), clip: c };
   }
 
   function getV1ClipAtTime(t) {
-    let cursor = 0;
     for (const c of state.v1) {
-      const d = v1EffDur(c);
-      if (t >= cursor && t <= cursor + d) {
-        return { clip: c, localOffset: t - cursor };
+      const start = v1ClipStart(c);
+      const end = start + v1EffDur(c);
+      if (t >= start && t <= end) {
+        return { clip: c, localOffset: t - start };
       }
-      cursor += d;
     }
     return null;
   }
@@ -1401,6 +1454,7 @@
     const hit = getV1ClipAtTime(state.playheadSec);
     const srcVid = $("source-video");
     if (hit && srcVid) {
+      srcVid.style.opacity = "";
       const meta = getInputMetaByPath(hit.clip.path);
       const targetUrl = meta ? meta.url : `/${hit.clip.path}`;
       const targetSec = clamp(hit.clip.in_sec + hit.localOffset * (hit.clip.speed || 1), 0, hit.clip.maxDur);
@@ -1412,6 +1466,9 @@
         srcVid.currentTime = targetSec;
         if (autoPlay && srcVid.paused) srcVid.play().catch(() => {});
       }
+    } else if (srcVid) {
+      if (!srcVid.paused) srcVid.pause();
+      srcVid.style.opacity = "0";
     }
 
     if (state.syncAB) {
@@ -1510,14 +1567,16 @@
       track.innerHTML = '<div class="nle-track-empty">Drop media or click + V1</div>';
       return;
     }
+    sortV1();
     const dur = getTimelineDuration();
-    let cursor = 0;
     state.v1.forEach((c, idx) => {
+      const start = v1ClipStart(c);
       const eff = v1EffDur(c);
+      const clipEnd = start + eff;
       const el = document.createElement("div");
       el.className = "nle-clip nle-clip-v1";
       if (state.selection.type === "v1" && state.selection.id === c.id) el.classList.add("selected");
-      el.style.left = `${((cursor / dur) * 100).toFixed(3)}%`;
+      el.style.left = `${((start / dur) * 100).toFixed(3)}%`;
       el.style.width = `${Math.max(1.2, (eff / dur) * 100).toFixed(3)}%`;
 
       const lbl = document.createElement("span");
@@ -1558,28 +1617,30 @@
       }
       el.appendChild(hR);
 
-      el.addEventListener("click", (e) => {
+      el.addEventListener("mousedown", (e) => {
         e.stopPropagation();
         selectItem("v1", c.id);
+        startClipSlideDrag(e, "v1", c);
       });
       track.appendChild(el);
 
-      cursor += eff;
-
       if (idx < state.v1.length - 1) {
-        const seam = document.createElement("button");
-        seam.type = "button";
-        seam.className = "nle-cut-seam";
-        if (c.mosh_after) seam.classList.add("mosh");
-        if (state.selection.type === "seam" && state.selection.id === c.id) seam.classList.add("selected");
-        seam.style.left = `${((cursor / dur) * 100).toFixed(3)}%`;
-        seam.textContent = c.mosh_after ? "\u26A1" : "\u2702";
-        seam.title = c.mosh_after ? "Datamosh Cut (click to edit)" : "Clean Cut (click to enable datamosh)";
-        seam.addEventListener("click", (e) => {
-          e.stopPropagation();
-          selectItem("seam", c.id);
-        });
-        track.appendChild(seam);
+        const nextStart = v1ClipStart(state.v1[idx + 1]);
+        if (nextStart - clipEnd <= 0.08) {
+          const seam = document.createElement("button");
+          seam.type = "button";
+          seam.className = "nle-cut-seam";
+          if (c.mosh_after) seam.classList.add("mosh");
+          if (state.selection.type === "seam" && state.selection.id === c.id) seam.classList.add("selected");
+          seam.style.left = `${((clipEnd / dur) * 100).toFixed(3)}%`;
+          seam.textContent = c.mosh_after ? "\u26A1" : "\u2702";
+          seam.title = c.mosh_after ? "Datamosh Cut (click to edit)" : "Clean Cut (click to enable datamosh)";
+          seam.addEventListener("click", (e) => {
+            e.stopPropagation();
+            selectItem("seam", c.id);
+          });
+          track.appendChild(seam);
+        }
       }
     });
   }
@@ -1779,7 +1840,23 @@
       const dt = dx / d.pxPerSec;
 
       if (d.kind === "clip-slide") {
-        d.clip.timeline_start = round2(Math.max(0, d.origStart + dt));
+        if (d.trackType === "v1") {
+          const idx = state.v1.findIndex((x) => x.id === d.clip.id);
+          const prevEnd = idx > 0 ? v1ClipEnd(state.v1[idx - 1]) : 0;
+          const eff = v1EffDur(d.clip);
+          const maxStart = idx >= 0 && idx < state.v1.length - 1
+            ? Math.max(prevEnd, v1ClipStart(state.v1[idx + 1]) - eff)
+            : Infinity;
+          let newStart = clamp(d.origStart + dt, prevEnd, maxStart);
+          if (Math.abs(newStart - prevEnd) <= 0.1) {
+            newStart = prevEnd;
+          } else if (Number.isFinite(maxStart) && Math.abs(newStart - maxStart) <= 0.1) {
+            newStart = maxStart;
+          }
+          d.clip.timeline_start = round2(newStart);
+        } else {
+          d.clip.timeline_start = round2(Math.max(0, d.origStart + dt));
+        }
         renderTimeline();
         renderInspector();
         return;
@@ -1793,7 +1870,15 @@
         const maxDur = Math.max(MIN_CLIP_LEN, c.maxDur || c.out_sec);
         if (d.side === "left") {
           let newIn = round2(clamp(d.origIn + dSrc, 0, d.origOut - MIN_CLIP_LEN));
-          if (d.trackType === "v2" || d.trackType === "a1") {
+          if (d.trackType === "v1") {
+            const idx = state.v1.findIndex((x) => x.id === c.id);
+            const prevEnd = idx > 0 ? v1ClipEnd(state.v1[idx - 1]) : 0;
+            const maxExtendLeft = Math.max(0, d.origStart - prevEnd);
+            const minInForStart = d.origIn - (maxExtendLeft * speed) / mult;
+            newIn = round2(clamp(newIn, Math.max(0, minInForStart), d.origOut - MIN_CLIP_LEN));
+            const actualDt = ((newIn - d.origIn) * mult) / speed;
+            c.timeline_start = round2(Math.max(prevEnd, d.origStart + actualDt));
+          } else if (d.trackType === "v2" || d.trackType === "a1") {
             const minInForStart = d.origIn - d.origStart * speed;
             newIn = round2(clamp(newIn, Math.max(0, minInForStart), d.origOut - MIN_CLIP_LEN));
             const actualDt = (newIn - d.origIn) / speed;
@@ -1801,7 +1886,19 @@
           }
           c.in_sec = newIn;
         } else {
-          c.out_sec = round2(clamp(d.origOut + dSrc, d.origIn + MIN_CLIP_LEN, maxDur));
+          if (d.trackType === "v1") {
+            const idx = state.v1.findIndex((x) => x.id === c.id);
+            const nextStart = idx >= 0 && idx < state.v1.length - 1 ? v1ClipStart(state.v1[idx + 1]) : Infinity;
+            const maxSegFromNext = Number.isFinite(nextStart)
+              ? ((nextStart - v1ClipStart(c)) * speed) / mult
+              : Infinity;
+            const maxOut = Number.isFinite(maxSegFromNext)
+              ? Math.min(maxDur, c.in_sec + maxSegFromNext)
+              : maxDur;
+            c.out_sec = round2(clamp(d.origOut + dSrc, c.in_sec + MIN_CLIP_LEN, Math.max(c.in_sec + MIN_CLIP_LEN, maxOut)));
+          } else {
+            c.out_sec = round2(clamp(d.origOut + dSrc, d.origIn + MIN_CLIP_LEN, maxDur));
+          }
         }
         renderTimeline();
         renderInspector();
@@ -2060,11 +2157,36 @@
       c.mute = $("v1-mute-input").checked;
       renderAll();
     });
+    $("v1-snap-left-btn").addEventListener("click", () => {
+      const idx = state.v1.findIndex((c) => c.id === state.selection.id);
+      if (idx < 0) return;
+      pushHistory();
+      const prevEnd = idx > 0 ? v1ClipEnd(state.v1[idx - 1]) : 0;
+      state.v1[idx].timeline_start = round2(prevEnd);
+      renderAll();
+    });
+    $("v1-close-gaps-btn").addEventListener("click", () => {
+      if (state.v1.length === 0) return;
+      pushHistory();
+      sortV1();
+      let cursor = 0;
+      for (const c of state.v1) {
+        c.timeline_start = round2(cursor);
+        cursor += v1EffDur(c);
+      }
+      renderAll();
+    });
     $("v1-move-left-btn").addEventListener("click", () => {
       const idx = state.v1.findIndex((c) => c.id === state.selection.id);
       if (idx > 0) {
         pushHistory();
-        [state.v1[idx - 1], state.v1[idx]] = [state.v1[idx], state.v1[idx - 1]];
+        const left = state.v1[idx - 1];
+        const right = state.v1[idx];
+        const startA = v1ClipStart(left);
+        const gap = Math.max(0, v1ClipStart(right) - (startA + v1EffDur(left)));
+        right.timeline_start = round2(startA);
+        left.timeline_start = round2(startA + v1EffDur(right) + gap);
+        [state.v1[idx - 1], state.v1[idx]] = [right, left];
         renderAll();
       }
     });
@@ -2072,13 +2194,19 @@
       const idx = state.v1.findIndex((c) => c.id === state.selection.id);
       if (idx >= 0 && idx < state.v1.length - 1) {
         pushHistory();
-        [state.v1[idx], state.v1[idx + 1]] = [state.v1[idx + 1], state.v1[idx]];
+        const left = state.v1[idx];
+        const right = state.v1[idx + 1];
+        const startA = v1ClipStart(left);
+        const gap = Math.max(0, v1ClipStart(right) - (startA + v1EffDur(left)));
+        right.timeline_start = round2(startA);
+        left.timeline_start = round2(startA + v1EffDur(right) + gap);
+        [state.v1[idx], state.v1[idx + 1]] = [right, left];
         renderAll();
       }
     });
     $("v1-dup-btn").addEventListener("click", duplicateSelected);
     $("v1-ytp-btn").addEventListener("click", () => autoYtpChop(state.selection.id));
-    $("v1-delete-btn").addEventListener("click", deleteSelected);
+    $("v1-delete-btn").addEventListener("click", () => deleteSelected(false));
 
     // V1 Quick-Actions
     $("v1-qa-rev").addEventListener("click", toggleReverseSelected);
@@ -2505,6 +2633,7 @@
     const payload = {
       v1: state.v1.map((c) => ({
         path: c.path,
+        timeline_start: v1ClipStart(c),
         in_sec: c.in_sec,
         out_sec: c.out_sec,
         speed: c.speed,
@@ -2671,8 +2800,21 @@
         const win = getV1ClipWindow(hit.clip.id);
         if (win) {
           const local = (srcVid.currentTime - hit.clip.in_sec) / (hit.clip.speed || 1);
-          state.playheadSec = clamp(win.start + local, 0, getTimelineDuration());
+          const nextT = clamp(win.start + local, 0, getTimelineDuration());
+          state.playheadSec = nextT;
           updatePlayheadUI();
+          if (nextT >= win.end - 0.02) {
+            const probeT = win.end + 0.03;
+            const nextHit = getV1ClipAtTime(probeT);
+            if (!nextHit) {
+              srcVid.pause();
+              state.playheadSec = Math.min(getTimelineDuration(), probeT);
+              updatePlayheadUI();
+              srcVid.style.opacity = "0";
+            } else if (nextHit.clip.id !== hit.clip.id) {
+              seekSequenceTo(probeT, true);
+            }
+          }
         }
       }
     });
@@ -2757,7 +2899,7 @@
         seekSequenceTo(state.playheadSec + frames / 30);
       } else if (e.key === "Delete" || e.key === "Backspace") {
         e.preventDefault();
-        deleteSelected();
+        deleteSelected(e.shiftKey);
       } else if (e.key === "?") {
         e.preventDefault();
         const helpActive = $("tab-help").classList.contains("active");

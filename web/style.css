@@ -877,6 +877,7 @@ select:focus {
   background: rgba(56, 189, 248, 0.16);
   border-color: rgba(56, 189, 248, 0.45);
   color: var(--text);
+  cursor: grab;
 }
 
 .nle-clip-v1.selected {

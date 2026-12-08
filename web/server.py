@@ -653,8 +653,10 @@ def _is_nle_fast_path(
     if len(v1) != 1 or len(v2) != 0 or len(a1) != 0:
         return False
     c = v1[0]
+    t_start = c.get("timeline_start")
     return (
-        c["in_sec"] <= 0.01
+        (t_start is None or t_start <= 0.02)
+        and c["in_sec"] <= 0.01
         and c["out_sec"] >= c["dur"] - 0.01
         and abs(c["speed"] - 1.0) <= 1e-4
         and not c["reverse"]
@@ -715,16 +717,19 @@ def _parse_v1_clip(idx: int, item: Any) -> dict[str, Any]:
     """Parse a V1 main-track clip dict."""
     base = _parse_base_clip(f"V1 clip {idx}", item)
     try:
+        t_start_raw = item.get("timeline_start")
+        t_start = max(0.0, float(t_start_raw)) if t_start_raw is not None else None
         repeat_raw = int(item["repeat"]) if item.get("repeat") is not None else 1
         bloom_raw = float(item["bloom"]) if item.get("bloom") is not None else 0.75
     except (TypeError, ValueError) as exc:
-        raise ValueError(f"Invalid V1 clip {idx} repeat/bloom: {exc}") from exc
+        raise ValueError(f"Invalid V1 clip {idx} timeline_start/repeat/bloom: {exc}") from exc
 
     repeat = max(1, min(12, repeat_raw))
     pingpong = bool(item.get("pingpong", False))
     effective_dur = base["seg_dur"] * (2 if pingpong else 1) * repeat / base["speed"]
     base.update(
         {
+            "timeline_start": t_start,
             "repeat": repeat,
             "pingpong": pingpong,
             "flip_h": bool(item.get("flip_h", False)),
@@ -736,6 +741,27 @@ def _parse_v1_clip(idx: int, item: Any) -> dict[str, Any]:
         }
     )
     return base
+
+
+def _order_v1_clips(v1: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Sort V1 clips by timeline_start when provided, preserving sequential order otherwise."""
+    if any(c.get("timeline_start") is not None for c in v1):
+        return sorted(
+            v1,
+            key=lambda c: (0, c["timeline_start"]) if c.get("timeline_start") is not None else (1, 0.0),
+        )
+    return list(v1)
+
+
+def _v1_total_end(v1: list[dict[str, Any]]) -> float:
+    """Return total V1 duration including any gaps before timeline_start positions."""
+    cursor = 0.0
+    for c in _order_v1_clips(v1):
+        t_start = c.get("timeline_start")
+        if t_start is not None and t_start > cursor + 0.02:
+            cursor = t_start
+        cursor += c["effective_dur"]
+    return cursor
 
 
 def _parse_v2_clip(idx: int, item: Any) -> dict[str, Any]:
@@ -797,12 +823,13 @@ def _assemble_nle_timeline(
     on_progress: Callable[[float], None] | None = None,
 ) -> tuple[str | None, str | None]:
     """Assemble V1, V2 overlay/blend, and A1 audio tracks into an intermediate MP4."""
-    canvas_w = v1[0]["width"] if v1 else 640
-    canvas_h = v1[0]["height"] if v1 else 360
+    v1_ordered = _order_v1_clips(v1)
+    canvas_w = v1_ordered[0]["width"] if v1_ordered else 640
+    canvas_h = v1_ordered[0]["height"] if v1_ordered else 360
     canvas_w = max(2, canvas_w & ~1)
     canvas_h = max(2, canvas_h & ~1)
 
-    v1_dur = sum(c["effective_dur"] for c in v1)
+    v1_dur = _v1_total_end(v1_ordered)
     max_v2_end = max((c["timeline_start"] + c["effective_dur"] for c in v2), default=0.0)
     max_a1_end = max((c["timeline_start"] + c["effective_dur"] for c in a1), default=0.0)
     total_dur = max(v1_dur, max_v2_end, max_a1_end)
@@ -817,8 +844,28 @@ def _assemble_nle_timeline(
     v1_concat_inputs: list[str] = []
     v1_v_labels: list[str] = []
     v1_a_labels: list[str] = []
+    cursor = 0.0
+    cut_specs: list[str] = []
+    n_v1 = len(v1_ordered)
 
-    for i, c in enumerate(v1):
+    for i, c in enumerate(v1_ordered):
+        t_start = c.get("timeline_start")
+        clip_start = t_start if t_start is not None else cursor
+        if clip_start > cursor + 0.02:
+            gap = clip_start - cursor
+            gap_v_lbl = f"[v1v_gap_{i}]"
+            gap_a_lbl = f"[v1a_gap_{i}]"
+            filter_parts.append(
+                f"color=c=black:s={canvas_w}x{canvas_h}:r=30:d={gap:.6f},format=yuv420p,setsar=1{gap_v_lbl}"
+            )
+            filter_parts.append(
+                f"anullsrc=r=48000:cl=stereo,atrim=0:{gap:.6f},asetpts=PTS-STARTPTS{gap_a_lbl}"
+            )
+            v1_v_labels.append(gap_v_lbl)
+            v1_a_labels.append(gap_a_lbl)
+            v1_concat_inputs.append(f"{gap_v_lbl}{gap_a_lbl}")
+            cursor += gap
+
         cmd.extend(["-i", str(c["path"])])
         in_s = c["in_sec"]
         out_s = c["out_sec"]
@@ -891,14 +938,21 @@ def _assemble_nle_timeline(
         v1_a_labels.append(a_final_lbl)
         v1_concat_inputs.append(f"{v_final_lbl}{a_final_lbl}")
         inp_idx += 1
+        cursor += c["effective_dur"]
 
-    if len(v1) > 1:
+        if c["mosh_after"] and i < n_v1 - 1:
+            next_start = v1_ordered[i + 1].get("timeline_start")
+            next_gap = (next_start - cursor) if next_start is not None else 0.0
+            if next_gap <= 0.05:
+                cut_specs.append(f"{cursor:.3f}:{c['bloom']:.2f}")
+
+    if len(v1_concat_inputs) > 1:
         filter_parts.append(
-            f"{''.join(v1_concat_inputs)}concat=n={len(v1)}:v=1:a=1[v1_v_raw][v1_a_raw]"
+            f"{''.join(v1_concat_inputs)}concat=n={len(v1_concat_inputs)}:v=1:a=1[v1_v_raw][v1_a_raw]"
         )
         v_cur = "[v1_v_raw]"
         a_v1 = "[v1_a_raw]"
-    elif len(v1) == 1:
+    elif len(v1_concat_inputs) == 1:
         v_cur = v1_v_labels[0]
         a_v1 = v1_a_labels[0]
     else:
@@ -909,7 +963,7 @@ def _assemble_nle_timeline(
         v_cur = "[v_base]"
         a_v1 = "[a_v1]"
 
-    if len(v1) > 0 and total_dur > v1_dur + 0.001:
+    if len(v1_concat_inputs) > 0 and total_dur > v1_dur + 0.001:
         pad_dur = total_dur - v1_dur
         filter_parts.append(
             f"{v_cur}tpad=stop_mode=add:stop_duration={pad_dur:.6f}:color=black[v_base]"
@@ -1048,13 +1102,6 @@ def _assemble_nle_timeline(
     if returncode != 0 or not out_path.is_file():
         return None, output or f"NLE pre-assembly ffmpeg exited with code {returncode}"
 
-    cum_t = 0.0
-    cut_specs: list[str] = []
-    n_v1 = len(v1)
-    for idx, c in enumerate(v1):
-        cum_t += c["effective_dur"]
-        if c["mosh_after"] and idx < n_v1 - 1:
-            cut_specs.append(f"{cum_t:.3f}:{c['bloom']:.2f}")
     return (",".join(cut_specs) if cut_specs else None), None
 
 
@@ -1606,7 +1653,7 @@ class CorruHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "NLE timeline has no clips"})
                 return
             nle_tracks = {"v1": parsed_v1, "v2": parsed_v2, "a1": parsed_a1}
-            v1_dur = sum(c["effective_dur"] for c in parsed_v1)
+            v1_dur = _v1_total_end(parsed_v1)
             v2_end = max((c["timeline_start"] + c["effective_dur"] for c in parsed_v2), default=0.0)
             a1_end = max((c["timeline_start"] + c["effective_dur"] for c in parsed_a1), default=0.0)
             expected_duration = max(v1_dur, v2_end, a1_end)
