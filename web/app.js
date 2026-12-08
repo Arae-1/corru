@@ -73,6 +73,10 @@
   const FRIENDLY_NAMES_STORAGE_KEY = "corru_friendly_names";
   const MIN_SEG_LEN = 0.05;
   const MIN_CLIP_LEN = 0.05;
+  const MAX_HISTORY = 50;
+  const undoStack = [];
+  const redoStack = [];
+  let sliderDragPushed = false;
 
   function loadFriendlyNamesPref() {
     try {
@@ -124,6 +128,7 @@
     a1: [],
     segments: [],
     selection: { type: null, id: null }, // type: 'v1' | 'v2' | 'a1' | 'seam' | 'fx'
+    lastClickedTrack: null,
     nextId: 1,
     playheadSec: 0,
     pendingSeekOffset: null,
@@ -142,6 +147,89 @@
 
   function round2(v) {
     return Math.round(v * 100) / 100;
+  }
+
+  function captureSnapshot() {
+    return {
+      v1: state.v1.map((c) => ({ ...c })),
+      v2: state.v2.map((c) => ({ ...c })),
+      a1: state.a1.map((c) => ({ ...c })),
+      segments: state.segments.map((s) => ({ ...s, hooks: cloneHooks(s.hooks) })),
+      globalHooks: cloneHooks(state.globalHooks),
+      elfMode: $("elf-mode-select") ? $("elf-mode-select").value : "none",
+      elfIntensity: $("elf-intensity-input") ? Number($("elf-intensity-input").value) : 0.25,
+      elfLibs: getCheckedLibs(),
+      codec: $("codec-select") ? $("codec-select").value : "libx264",
+      seed: $("seed-input") ? $("seed-input").value : "42",
+      selected: { ...state.selection },
+      nextId: state.nextId,
+    };
+  }
+
+  function restoreSnapshot(snap) {
+    state.v1 = snap.v1.map((c) => ({ ...c }));
+    state.v2 = snap.v2.map((c) => ({ ...c }));
+    state.a1 = snap.a1.map((c) => ({ ...c }));
+    state.segments = snap.segments.map((s) => ({ ...s, hooks: cloneHooks(s.hooks) }));
+    state.globalHooks = cloneHooks(snap.globalHooks);
+    state.selection = snap.selected ? { ...snap.selected } : { type: null, id: null };
+    state.nextId = Math.max(state.nextId, snap.nextId || 1);
+
+    if ($("elf-mode-select") && snap.elfMode !== undefined) $("elf-mode-select").value = snap.elfMode;
+    if ($("elf-intensity-input") && snap.elfIntensity !== undefined) {
+      $("elf-intensity-input").value = String(snap.elfIntensity);
+      $("elf-intensity-val").textContent = Number(snap.elfIntensity).toFixed(2);
+      updateRangePct($("elf-intensity-input"));
+    }
+    if (snap.elfLibs) setCheckedLibs(snap.elfLibs);
+    if ($("codec-select") && snap.codec !== undefined) $("codec-select").value = snap.codec;
+    if ($("seed-input") && snap.seed !== undefined) $("seed-input").value = String(snap.seed);
+
+    if (state.selection.type === "fx") {
+      const seg = getSelectedFxSegment();
+      loadHooksIntoUI(seg ? seg.hooks : state.globalHooks);
+    } else {
+      loadHooksIntoUI(state.globalHooks);
+    }
+    renderAll();
+  }
+
+  function updateHistoryButtons() {
+    const canUndo = undoStack.length > 0;
+    const canRedo = redoStack.length > 0;
+    const uBtn = $("nle-undo-btn");
+    const rBtn = $("nle-redo-btn");
+    const muBtn = $("menu-undo-btn");
+    const mrBtn = $("menu-redo-btn");
+    if (uBtn) uBtn.disabled = !canUndo;
+    if (rBtn) rBtn.disabled = !canRedo;
+    if (muBtn) muBtn.disabled = !canUndo;
+    if (mrBtn) mrBtn.disabled = !canRedo;
+  }
+
+  function pushHistory() {
+    undoStack.push(captureSnapshot());
+    if (undoStack.length > MAX_HISTORY) undoStack.shift();
+    redoStack.length = 0;
+    updateHistoryButtons();
+  }
+
+  function undo() {
+    if (undoStack.length === 0) return;
+    redoStack.push(captureSnapshot());
+    if (redoStack.length > MAX_HISTORY) redoStack.shift();
+    const snap = undoStack.pop();
+    restoreSnapshot(snap);
+    updateHistoryButtons();
+  }
+
+  function redo() {
+    if (redoStack.length === 0) return;
+    undoStack.push(captureSnapshot());
+    if (undoStack.length > MAX_HISTORY) undoStack.shift();
+    const snap = redoStack.pop();
+    restoreSnapshot(snap);
+    updateHistoryButtons();
   }
 
   function formatBytes(bytes) {
@@ -345,8 +433,18 @@
       case "reset-libs":
         resetLibs();
         break;
+      case "undo":
+        undo();
+        break;
+      case "redo":
+        redo();
+        break;
+      case "split-at-playhead":
       case "split-fx":
-        splitFxAtPlayhead();
+        splitAtPlayhead();
+        break;
+      case "mosh-seam":
+        toggleMoshSeam();
         break;
       case "duplicate-selected":
         duplicateSelected();
@@ -358,10 +456,12 @@
         zeroAllHooks();
         break;
       case "randomize-hooks":
+        pushHistory();
         loadHooksIntoUI(buildRandomHooks());
         markSelectedSegmentCustom();
         break;
       case "chaos-hooks":
+        pushHistory();
         loadHooksIntoUI(buildChaosHooks());
         markSelectedSegmentCustom();
         break;
@@ -514,6 +614,7 @@
   }
 
   function zeroAllHooks() {
+    pushHistory();
     const zero = createDefaultHooks(1.0);
     loadHooksIntoUI(zero);
     markSelectedSegmentCustom();
@@ -548,7 +649,14 @@
 
     const intensityInput = $("hook-intensity");
     updateRangePct(intensityInput);
+    intensityInput.addEventListener("pointerdown", () => {
+      sliderDragPushed = false;
+    });
     intensityInput.addEventListener("input", () => {
+      if (!sliderDragPushed) {
+        pushHistory();
+        sliderDragPushed = true;
+      }
       const v = Number(intensityInput.value);
       $("val-intensity").textContent = v.toFixed(2);
       updateRangePct(intensityInput);
@@ -556,6 +664,7 @@
       markSelectedSegmentCustom();
     });
     intensityInput.addEventListener("dblclick", () => {
+      pushHistory();
       setHookSliderValue("intensity", 1.0);
       getActiveTargetHooks().intensity = 1.0;
       markSelectedSegmentCustom();
@@ -591,7 +700,15 @@
       input.title = cfg.desc;
       updateRangePct(input);
 
+      input.addEventListener("pointerdown", () => {
+        sliderDragPushed = false;
+      });
+
       input.addEventListener("input", () => {
+        if (!sliderDragPushed) {
+          pushHistory();
+          sliderDragPushed = true;
+        }
         const v = Number(input.value);
         out.textContent = v.toFixed(2);
         updateRangePct(input);
@@ -604,6 +721,7 @@
       });
 
       input.addEventListener("dblclick", () => {
+        pushHistory();
         setHookSliderValue(cfg.key, 0);
         getActiveTargetHooks()[cfg.key] = 0;
         markSelectedSegmentCustom();
@@ -679,6 +797,7 @@
 
   function applyPreset(name) {
     if (!name || !state.presets[name]) return;
+    pushHistory();
     const p = state.presets[name];
     if (p.codec) $("codec-select").value = p.codec;
     if (p.seed !== undefined) $("seed-input").value = String(p.seed);
@@ -825,6 +944,7 @@
   }
 
   function addV1Clip(path, durationOverride = 0) {
+    pushHistory();
     const base = makeBaseClipData(path, durationOverride);
     const clip = {
       ...base,
@@ -842,6 +962,7 @@
   }
 
   function addV2Clip(path, timelineStart = 0, durationOverride = 0) {
+    pushHistory();
     const base = makeBaseClipData(path, durationOverride);
     const clip = {
       ...base,
@@ -861,6 +982,7 @@
   }
 
   function addA1Clip(path, timelineStart = 0, durationOverride = 0) {
+    pushHistory();
     const base = makeBaseClipData(path, durationOverride);
     const clip = {
       ...base,
@@ -898,6 +1020,7 @@
     end = Math.min(dur, nextSeg ? nextSeg.start : dur, start + Math.max(0.5, dur * 0.25));
     if (end - start < MIN_SEG_LEN) return;
 
+    pushHistory();
     const seg = {
       id: state.nextId++,
       start: round2(start),
@@ -911,29 +1034,153 @@
     renderAll();
   }
 
-  function splitFxAtPlayhead() {
+  function splitClipAtTime(trackType, clip, t) {
+    let winStart = 0;
+    let eff = 0;
+    if (trackType === "v1") {
+      const win = getV1ClipWindow(clip.id);
+      if (!win) return false;
+      winStart = win.start;
+      eff = win.end - win.start;
+    } else if (trackType === "v2") {
+      winStart = Math.max(0, clip.timeline_start || 0);
+      eff = v2EffDur(clip);
+    } else if (trackType === "a1") {
+      winStart = Math.max(0, clip.timeline_start || 0);
+      eff = a1EffDur(clip);
+    } else {
+      return false;
+    }
+
+    const winEnd = winStart + eff;
+    if (t <= winStart + MIN_CLIP_LEN || t >= winEnd - MIN_CLIP_LEN) return false;
+
+    const relTimeline = t - winStart;
+    const speed = Math.max(0.25, clip.speed || 1);
+    const srcSpan = clip.out_sec - clip.in_sec;
+    if (srcSpan < MIN_CLIP_LEN * 2) return false;
+
+    const rawDelta = trackType === "v1"
+      ? (relTimeline * speed) % srcSpan || (relTimeline * speed)
+      : relTimeline * speed;
+    const splitSrc = clip.reverse
+      ? round2(clamp(clip.out_sec - rawDelta, clip.in_sec + MIN_CLIP_LEN, clip.out_sec - MIN_CLIP_LEN))
+      : round2(clamp(clip.in_sec + rawDelta, clip.in_sec + MIN_CLIP_LEN, clip.out_sec - MIN_CLIP_LEN));
+
+    pushHistory();
+
+    if (trackType === "v1") {
+      const idx = state.v1.findIndex((c) => c.id === clip.id);
+      if (idx < 0) return false;
+      const right = {
+        ...clip,
+        id: state.nextId++,
+        in_sec: clip.reverse ? clip.in_sec : splitSrc,
+        out_sec: clip.reverse ? splitSrc : clip.out_sec,
+        repeat: 1,
+        pingpong: false,
+      };
+      if (clip.reverse) {
+        clip.in_sec = splitSrc;
+      } else {
+        clip.out_sec = splitSrc;
+      }
+      clip.repeat = 1;
+      clip.pingpong = false;
+      clip.mosh_after = false;
+      state.v1.splice(idx + 1, 0, right);
+      selectItem("v1", right.id);
+      renderAll();
+      return true;
+    }
+
+    const list = trackType === "v2" ? state.v2 : state.a1;
+    const right = {
+      ...clip,
+      id: state.nextId++,
+      timeline_start: round2(t),
+      in_sec: clip.reverse ? clip.in_sec : splitSrc,
+      out_sec: clip.reverse ? splitSrc : clip.out_sec,
+    };
+    if (clip.reverse) {
+      clip.in_sec = splitSrc;
+    } else {
+      clip.out_sec = splitSrc;
+    }
+    list.push(right);
+    selectItem(trackType, right.id);
+    renderAll();
+    return true;
+  }
+
+  function splitAtPlayhead() {
     const dur = getTimelineDuration();
     const t = clamp(state.playheadSec, 0, dur);
-    const existing = state.segments.find((s) => t > s.start + MIN_SEG_LEN && t < s.end - MIN_SEG_LEN);
-    if (existing) {
+
+    // 1. If FX segment is selected or FX track was last clicked, split FX segment
+    if (state.selection.type === "fx" || state.lastClickedTrack === "fx") {
+      const existing = state.segments.find((s) => t > s.start + MIN_SEG_LEN && t < s.end - MIN_SEG_LEN);
+      if (existing) {
+        pushHistory();
+        const right = {
+          id: state.nextId++,
+          start: round2(t),
+          end: existing.end,
+          mode: existing.mode,
+          hooks: cloneHooks(existing.hooks),
+        };
+        existing.end = round2(t);
+        state.segments.push(right);
+        sortSegments();
+        selectItem("fx", right.id);
+        renderAll();
+        return;
+      }
+      if (state.lastClickedTrack === "fx") {
+        addFxSegment();
+        return;
+      }
+    }
+
+    // 2. If a V1, V2, or A1 clip is selected under the playhead, split it
+    const { type, id } = state.selection;
+    if (type === "v1") {
+      const c = state.v1.find((x) => x.id === id);
+      if (c && splitClipAtTime("v1", c, t)) return;
+    } else if (type === "v2") {
+      const c = state.v2.find((x) => x.id === id);
+      if (c && splitClipAtTime("v2", c, t)) return;
+    } else if (type === "a1") {
+      const c = state.a1.find((x) => x.id === id);
+      if (c && splitClipAtTime("a1", c, t)) return;
+    }
+
+    // 3. Otherwise split whichever V1 clip is under the playhead
+    const v1Under = getV1ClipAtTime(t);
+    if (v1Under && splitClipAtTime("v1", v1Under.clip, t)) return;
+
+    // 4. Fallback: split FX segment under playhead if present
+    const existingFx = state.segments.find((s) => t > s.start + MIN_SEG_LEN && t < s.end - MIN_SEG_LEN);
+    if (existingFx) {
+      pushHistory();
       const right = {
         id: state.nextId++,
         start: round2(t),
-        end: existing.end,
-        mode: existing.mode,
-        hooks: cloneHooks(existing.hooks),
+        end: existingFx.end,
+        mode: existingFx.mode,
+        hooks: cloneHooks(existingFx.hooks),
       };
-      existing.end = round2(t);
+      existingFx.end = round2(t);
       state.segments.push(right);
       sortSegments();
       selectItem("fx", right.id);
       renderAll();
-    } else {
-      addFxSegment();
     }
   }
 
   function clearSequence() {
+    if (state.v1.length === 0 && state.v2.length === 0 && state.a1.length === 0 && state.segments.length === 0) return;
+    pushHistory();
     state.v1 = [];
     state.v2 = [];
     state.a1 = [];
@@ -955,6 +1202,7 @@
     const span = src.out_sec - src.in_sec;
     if (span < 0.25) return;
 
+    pushHistory();
     const count = 5 + Math.floor(Math.random() * 3); // 5-7 chunks
     const chunks = [];
     const speeds = [0.6, 0.75, 1.0, 1.25, 1.5, 1.8, 2.2];
@@ -1002,8 +1250,56 @@
 
   // --- Selection, Duplicate, Delete ---
 
+  function toggleMoshSeam() {
+    if (state.v1.length < 2) return;
+    let targetClip = null;
+    const { type, id } = state.selection;
+    if (type === "seam" || type === "v1") {
+      const idx = state.v1.findIndex((c) => c.id === id);
+      if (idx >= 0 && idx < state.v1.length - 1) {
+        targetClip = state.v1[idx];
+      } else if (idx === state.v1.length - 1) {
+        targetClip = state.v1[idx - 1];
+      }
+    }
+    if (!targetClip) {
+      let cursor = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < state.v1.length - 1; i++) {
+        cursor += v1EffDur(state.v1[i]);
+        const dist = Math.abs(cursor - state.playheadSec);
+        if (dist < bestDist) {
+          bestDist = dist;
+          targetClip = state.v1[i];
+        }
+      }
+    }
+    if (!targetClip) return;
+    pushHistory();
+    targetClip.mosh_after = !targetClip.mosh_after;
+    selectItem("seam", targetClip.id);
+    renderAll();
+  }
+
+  function toggleReverseSelected() {
+    const { type, id } = state.selection;
+    if (!type || id === null) return;
+    let clip = null;
+    if (type === "v1") clip = state.v1.find((c) => c.id === id);
+    else if (type === "v2") clip = state.v2.find((c) => c.id === id);
+    else if (type === "a1") clip = state.a1.find((c) => c.id === id);
+    if (!clip) return;
+    pushHistory();
+    clip.reverse = !clip.reverse;
+    renderAll();
+  }
+
   function selectItem(type, id) {
     state.selection = { type, id };
+    if (type === "v1" || type === "seam") state.lastClickedTrack = "v1";
+    else if (type === "v2") state.lastClickedTrack = "v2";
+    else if (type === "a1") state.lastClickedTrack = "a1";
+    else if (type === "fx") state.lastClickedTrack = "fx";
     if (type === "fx") {
       const seg = getSelectedFxSegment();
       if (seg) loadHooksIntoUI(seg.hooks);
@@ -1021,18 +1317,21 @@
     if (type === "v1") {
       const idx = state.v1.findIndex((c) => c.id === id);
       if (idx < 0) return;
+      pushHistory();
       const copy = { ...state.v1[idx], id: state.nextId++ };
       state.v1.splice(idx + 1, 0, copy);
       selectItem("v1", copy.id);
     } else if (type === "v2") {
       const src = state.v2.find((c) => c.id === id);
       if (!src) return;
+      pushHistory();
       const copy = { ...src, id: state.nextId++, timeline_start: round2(src.timeline_start + v2EffDur(src)) };
       state.v2.push(copy);
       selectItem("v2", copy.id);
     } else if (type === "a1") {
       const src = state.a1.find((c) => c.id === id);
       if (!src) return;
+      pushHistory();
       const copy = { ...src, id: state.nextId++, timeline_start: round2(src.timeline_start + a1EffDur(src)) };
       state.a1.push(copy);
       selectItem("a1", copy.id);
@@ -1043,6 +1342,8 @@
   function deleteSelected() {
     const { type, id } = state.selection;
     if (!type || id === null) return;
+    if (type !== "v1" && type !== "v2" && type !== "a1" && type !== "fx") return;
+    pushHistory();
     if (type === "v1") {
       state.v1 = state.v1.filter((c) => c.id !== id);
     } else if (type === "v2") {
@@ -1051,8 +1352,6 @@
       state.a1 = state.a1.filter((c) => c.id !== id);
     } else if (type === "fx") {
       state.segments = state.segments.filter((s) => s.id !== id);
-    } else {
-      return;
     }
     state.selection = { type: null, id: null };
     loadHooksIntoUI(state.globalHooks);
@@ -1176,7 +1475,25 @@
       badge.className = "nle-clip-badge";
       badge.textContent = `${c.blend} \u00B7 ${Math.round((c.opacity ?? 1) * 100)}%`;
 
-      el.append(lbl, badge);
+      const hL = document.createElement("div");
+      hL.className = "nle-handle-l";
+      hL.title = "Drag to trim In";
+      hL.addEventListener("mousedown", (e) => {
+        e.stopPropagation();
+        selectItem("v2", c.id);
+        startClipTrimDrag(e, "v2", c, "left");
+      });
+
+      const hR = document.createElement("div");
+      hR.className = "nle-handle-r";
+      hR.title = "Drag to trim Out";
+      hR.addEventListener("mousedown", (e) => {
+        e.stopPropagation();
+        selectItem("v2", c.id);
+        startClipTrimDrag(e, "v2", c, "right");
+      });
+
+      el.append(hL, lbl, badge, hR);
       el.addEventListener("mousedown", (e) => {
         e.stopPropagation();
         selectItem("v2", c.id);
@@ -1213,6 +1530,25 @@
       if (c.repeat > 1) meta.push(`x${c.repeat}`);
       if (c.pingpong) meta.push("PP");
 
+      const hL = document.createElement("div");
+      hL.className = "nle-handle-l";
+      hL.title = "Drag to trim In";
+      hL.addEventListener("mousedown", (e) => {
+        e.stopPropagation();
+        selectItem("v1", c.id);
+        startClipTrimDrag(e, "v1", c, "left");
+      });
+
+      const hR = document.createElement("div");
+      hR.className = "nle-handle-r";
+      hR.title = "Drag to trim Out";
+      hR.addEventListener("mousedown", (e) => {
+        e.stopPropagation();
+        selectItem("v1", c.id);
+        startClipTrimDrag(e, "v1", c, "right");
+      });
+
+      el.appendChild(hL);
       el.appendChild(lbl);
       if (meta.length > 0) {
         const badge = document.createElement("span");
@@ -1220,6 +1556,7 @@
         badge.textContent = meta.join(" ");
         el.appendChild(badge);
       }
+      el.appendChild(hR);
 
       el.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -1272,7 +1609,25 @@
       badge.className = "nle-clip-badge";
       badge.textContent = `${Math.round((c.volume ?? 1) * 100)}%`;
 
-      el.append(lbl, badge);
+      const hL = document.createElement("div");
+      hL.className = "nle-handle-l";
+      hL.title = "Drag to trim In";
+      hL.addEventListener("mousedown", (e) => {
+        e.stopPropagation();
+        selectItem("a1", c.id);
+        startClipTrimDrag(e, "a1", c, "left");
+      });
+
+      const hR = document.createElement("div");
+      hR.className = "nle-handle-r";
+      hR.title = "Drag to trim Out";
+      hR.addEventListener("mousedown", (e) => {
+        e.stopPropagation();
+        selectItem("a1", c.id);
+        startClipTrimDrag(e, "a1", c, "right");
+      });
+
+      el.append(hL, lbl, badge, hR);
       el.addEventListener("mousedown", (e) => {
         e.stopPropagation();
         selectItem("a1", c.id);
@@ -1358,6 +1713,25 @@
       startX: e.clientX,
       origStart: clip.timeline_start || 0,
       pxPerSec: rect.width / Math.max(0.1, dur),
+      historyPushed: false,
+    };
+  }
+
+  function startClipTrimDrag(e, trackType, clip, side) {
+    const area = $("nle-tracks-area");
+    const rect = area.getBoundingClientRect();
+    const dur = getTimelineDuration();
+    state.dragState = {
+      kind: "clip-trim",
+      trackType,
+      clip,
+      side,
+      startX: e.clientX,
+      origIn: clip.in_sec,
+      origOut: clip.out_sec,
+      origStart: clip.timeline_start || 0,
+      pxPerSec: rect.width / Math.max(0.1, dur),
+      historyPushed: false,
     };
   }
 
@@ -1373,6 +1747,7 @@
       origStart: seg.start,
       origEnd: seg.end,
       pxPerSec: rect.width / Math.max(0.1, dur),
+      historyPushed: false,
     };
   }
 
@@ -1383,6 +1758,11 @@
       seekSequenceTo(timeFromClientX(e.clientX));
     });
 
+    $("nle-v2-track").addEventListener("mousedown", () => { state.lastClickedTrack = "v2"; });
+    $("nle-v1-track").addEventListener("mousedown", () => { state.lastClickedTrack = "v1"; });
+    $("nle-a1-track").addEventListener("mousedown", () => { state.lastClickedTrack = "a1"; });
+    $("nle-fx-track").addEventListener("mousedown", () => { state.lastClickedTrack = "fx"; });
+
     document.addEventListener("mousemove", (e) => {
       const d = state.dragState;
       if (!d) return;
@@ -1391,10 +1771,38 @@
         return;
       }
       const dx = e.clientX - d.startX;
+      if (Math.abs(dx) < 2) return;
+      if (!d.historyPushed) {
+        pushHistory();
+        d.historyPushed = true;
+      }
       const dt = dx / d.pxPerSec;
 
       if (d.kind === "clip-slide") {
         d.clip.timeline_start = round2(Math.max(0, d.origStart + dt));
+        renderTimeline();
+        renderInspector();
+        return;
+      }
+
+      if (d.kind === "clip-trim") {
+        const c = d.clip;
+        const speed = Math.max(0.25, c.speed || 1);
+        const mult = d.trackType === "v1" ? Math.max(1, c.repeat || 1) * (c.pingpong ? 2 : 1) : 1;
+        const dSrc = (dt * speed) / mult;
+        const maxDur = Math.max(MIN_CLIP_LEN, c.maxDur || c.out_sec);
+        if (d.side === "left") {
+          let newIn = round2(clamp(d.origIn + dSrc, 0, d.origOut - MIN_CLIP_LEN));
+          if (d.trackType === "v2" || d.trackType === "a1") {
+            const minInForStart = d.origIn - d.origStart * speed;
+            newIn = round2(clamp(newIn, Math.max(0, minInForStart), d.origOut - MIN_CLIP_LEN));
+            const actualDt = (newIn - d.origIn) / speed;
+            c.timeline_start = round2(Math.max(0, d.origStart + actualDt));
+          }
+          c.in_sec = newIn;
+        } else {
+          c.out_sec = round2(clamp(d.origOut + dSrc, d.origIn + MIN_CLIP_LEN, maxDur));
+        }
         renderTimeline();
         renderInspector();
         return;
@@ -1585,66 +1993,77 @@
     $("v1-in-input").addEventListener("change", () => {
       const c = getV1();
       if (!c) return;
+      pushHistory();
       c.in_sec = round2(clamp(Number($("v1-in-input").value) || 0, 0, c.out_sec - MIN_CLIP_LEN));
       renderAll();
     });
     $("v1-out-input").addEventListener("change", () => {
       const c = getV1();
       if (!c) return;
+      pushHistory();
       c.out_sec = round2(clamp(Number($("v1-out-input").value) || c.maxDur, c.in_sec + MIN_CLIP_LEN, c.maxDur));
       renderAll();
     });
     $("v1-speed-input").addEventListener("change", () => {
       const c = getV1();
       if (!c) return;
+      pushHistory();
       c.speed = round2(clamp(Number($("v1-speed-input").value) || 1, 0.25, 4.0));
       renderAll();
     });
     $("v1-repeat-input").addEventListener("change", () => {
       const c = getV1();
       if (!c) return;
+      pushHistory();
       c.repeat = clamp(Math.round(Number($("v1-repeat-input").value) || 1), 1, 12);
       renderAll();
     });
     $("v1-volume-input").addEventListener("change", () => {
       const c = getV1();
       if (!c) return;
+      pushHistory();
       c.volume = round2(clamp(Number($("v1-volume-input").value) || 0, 0, 4.0));
       renderAll();
     });
     $("v1-reverse-input").addEventListener("change", () => {
       const c = getV1();
       if (!c) return;
+      pushHistory();
       c.reverse = $("v1-reverse-input").checked;
       renderAll();
     });
     $("v1-pingpong-input").addEventListener("change", () => {
       const c = getV1();
       if (!c) return;
+      pushHistory();
       c.pingpong = $("v1-pingpong-input").checked;
       renderAll();
     });
     $("v1-fliph-input").addEventListener("change", () => {
       const c = getV1();
       if (!c) return;
+      pushHistory();
       c.flip_h = $("v1-fliph-input").checked;
       renderAll();
     });
     $("v1-flipv-input").addEventListener("change", () => {
       const c = getV1();
       if (!c) return;
+      pushHistory();
       c.flip_v = $("v1-flipv-input").checked;
       renderAll();
     });
     $("v1-mute-input").addEventListener("change", () => {
       const c = getV1();
       if (!c) return;
+      pushHistory();
       c.mute = $("v1-mute-input").checked;
       renderAll();
     });
     $("v1-move-left-btn").addEventListener("click", () => {
       const idx = state.v1.findIndex((c) => c.id === state.selection.id);
       if (idx > 0) {
+        pushHistory();
         [state.v1[idx - 1], state.v1[idx]] = [state.v1[idx], state.v1[idx - 1]];
         renderAll();
       }
@@ -1652,6 +2071,7 @@
     $("v1-move-right-btn").addEventListener("click", () => {
       const idx = state.v1.findIndex((c) => c.id === state.selection.id);
       if (idx >= 0 && idx < state.v1.length - 1) {
+        pushHistory();
         [state.v1[idx], state.v1[idx + 1]] = [state.v1[idx + 1], state.v1[idx]];
         renderAll();
       }
@@ -1660,148 +2080,272 @@
     $("v1-ytp-btn").addEventListener("click", () => autoYtpChop(state.selection.id));
     $("v1-delete-btn").addEventListener("click", deleteSelected);
 
+    // V1 Quick-Actions
+    $("v1-qa-rev").addEventListener("click", toggleReverseSelected);
+    $("v1-qa-half").addEventListener("click", () => {
+      const c = getV1();
+      if (!c) return;
+      pushHistory();
+      c.speed = 0.5;
+      renderAll();
+    });
+    $("v1-qa-double").addEventListener("click", () => {
+      const c = getV1();
+      if (!c) return;
+      pushHistory();
+      c.speed = 2.0;
+      renderAll();
+    });
+    $("v1-qa-stutter").addEventListener("click", () => {
+      const c = getV1();
+      if (!c) return;
+      pushHistory();
+      c.repeat = 3;
+      renderAll();
+    });
+    $("v1-qa-earrape").addEventListener("click", () => {
+      const c = getV1();
+      if (!c) return;
+      pushHistory();
+      c.volume = 3.0;
+      c.mute = false;
+      renderAll();
+    });
+    $("v1-qa-fliph").addEventListener("click", () => {
+      const c = getV1();
+      if (!c) return;
+      pushHistory();
+      c.flip_h = !c.flip_h;
+      renderAll();
+    });
+    $("v1-qa-chop").addEventListener("click", () => autoYtpChop(state.selection.id));
+
     // V2
     const getV2 = () => (state.selection.type === "v2" ? state.v2.find((c) => c.id === state.selection.id) : null);
     $("v2-start-input").addEventListener("change", () => {
       const c = getV2();
       if (!c) return;
+      pushHistory();
       c.timeline_start = round2(Math.max(0, Number($("v2-start-input").value) || 0));
       renderAll();
     });
     $("v2-in-input").addEventListener("change", () => {
       const c = getV2();
       if (!c) return;
+      pushHistory();
       c.in_sec = round2(clamp(Number($("v2-in-input").value) || 0, 0, c.out_sec - MIN_CLIP_LEN));
       renderAll();
     });
     $("v2-out-input").addEventListener("change", () => {
       const c = getV2();
       if (!c) return;
+      pushHistory();
       c.out_sec = round2(clamp(Number($("v2-out-input").value) || c.maxDur, c.in_sec + MIN_CLIP_LEN, c.maxDur));
       renderAll();
     });
     $("v2-blend-select").addEventListener("change", () => {
       const c = getV2();
       if (!c) return;
+      pushHistory();
       c.blend = $("v2-blend-select").value;
       renderAll();
     });
     $("v2-opacity-input").addEventListener("change", () => {
       const c = getV2();
       if (!c) return;
+      pushHistory();
       c.opacity = round2(clamp(Number($("v2-opacity-input").value) || 0, 0, 1));
       renderAll();
     });
     $("v2-scale-input").addEventListener("change", () => {
       const c = getV2();
       if (!c) return;
+      pushHistory();
       c.scale = round2(clamp(Number($("v2-scale-input").value) || 1, 0.1, 2));
       renderAll();
     });
     $("v2-x-input").addEventListener("change", () => {
       const c = getV2();
       if (!c) return;
+      pushHistory();
       c.x = round2(clamp(Number($("v2-x-input").value) ?? 0.5, 0, 1));
       renderAll();
     });
     $("v2-y-input").addEventListener("change", () => {
       const c = getV2();
       if (!c) return;
+      pushHistory();
       c.y = round2(clamp(Number($("v2-y-input").value) ?? 0.5, 0, 1));
       renderAll();
     });
     $("v2-speed-input").addEventListener("change", () => {
       const c = getV2();
       if (!c) return;
+      pushHistory();
       c.speed = round2(clamp(Number($("v2-speed-input").value) || 1, 0.25, 4.0));
       renderAll();
     });
     $("v2-volume-input").addEventListener("change", () => {
       const c = getV2();
       if (!c) return;
+      pushHistory();
       c.volume = round2(clamp(Number($("v2-volume-input").value) || 0, 0, 4.0));
       renderAll();
     });
     $("v2-reverse-input").addEventListener("change", () => {
       const c = getV2();
       if (!c) return;
+      pushHistory();
       c.reverse = $("v2-reverse-input").checked;
       renderAll();
     });
     $("v2-fliph-input").addEventListener("change", () => {
       const c = getV2();
       if (!c) return;
+      pushHistory();
       c.flip_h = $("v2-fliph-input").checked;
       renderAll();
     });
     $("v2-flipv-input").addEventListener("change", () => {
       const c = getV2();
       if (!c) return;
+      pushHistory();
       c.flip_v = $("v2-flipv-input").checked;
       renderAll();
     });
     $("v2-mute-input").addEventListener("change", () => {
       const c = getV2();
       if (!c) return;
+      pushHistory();
       c.mute = $("v2-mute-input").checked;
       renderAll();
     });
     $("v2-dup-btn").addEventListener("click", duplicateSelected);
     $("v2-delete-btn").addEventListener("click", deleteSelected);
 
+    // V2 Quick-Actions
+    $("v2-qa-rev").addEventListener("click", toggleReverseSelected);
+    $("v2-qa-half").addEventListener("click", () => {
+      const c = getV2();
+      if (!c) return;
+      pushHistory();
+      c.speed = 0.5;
+      renderAll();
+    });
+    $("v2-qa-double").addEventListener("click", () => {
+      const c = getV2();
+      if (!c) return;
+      pushHistory();
+      c.speed = 2.0;
+      renderAll();
+    });
+    $("v2-qa-earrape").addEventListener("click", () => {
+      const c = getV2();
+      if (!c) return;
+      pushHistory();
+      c.volume = 3.0;
+      c.mute = false;
+      renderAll();
+    });
+    $("v2-qa-fliph").addEventListener("click", () => {
+      const c = getV2();
+      if (!c) return;
+      pushHistory();
+      c.flip_h = !c.flip_h;
+      renderAll();
+    });
+
     // A1
     const getA1 = () => (state.selection.type === "a1" ? state.a1.find((c) => c.id === state.selection.id) : null);
     $("a1-start-input").addEventListener("change", () => {
       const c = getA1();
       if (!c) return;
+      pushHistory();
       c.timeline_start = round2(Math.max(0, Number($("a1-start-input").value) || 0));
       renderAll();
     });
     $("a1-in-input").addEventListener("change", () => {
       const c = getA1();
       if (!c) return;
+      pushHistory();
       c.in_sec = round2(clamp(Number($("a1-in-input").value) || 0, 0, c.out_sec - MIN_CLIP_LEN));
       renderAll();
     });
     $("a1-out-input").addEventListener("change", () => {
       const c = getA1();
       if (!c) return;
+      pushHistory();
       c.out_sec = round2(clamp(Number($("a1-out-input").value) || c.maxDur, c.in_sec + MIN_CLIP_LEN, c.maxDur));
       renderAll();
     });
     $("a1-speed-input").addEventListener("change", () => {
       const c = getA1();
       if (!c) return;
+      pushHistory();
       c.speed = round2(clamp(Number($("a1-speed-input").value) || 1, 0.25, 4.0));
       renderAll();
     });
     $("a1-volume-input").addEventListener("change", () => {
       const c = getA1();
       if (!c) return;
+      pushHistory();
       c.volume = round2(clamp(Number($("a1-volume-input").value) || 0, 0, 4.0));
       renderAll();
     });
     $("a1-reverse-input").addEventListener("change", () => {
       const c = getA1();
       if (!c) return;
+      pushHistory();
       c.reverse = $("a1-reverse-input").checked;
       renderAll();
     });
     $("a1-dup-btn").addEventListener("click", duplicateSelected);
     $("a1-delete-btn").addEventListener("click", deleteSelected);
 
+    // A1 Quick-Actions
+    $("a1-qa-rev").addEventListener("click", toggleReverseSelected);
+    $("a1-qa-half").addEventListener("click", () => {
+      const c = getA1();
+      if (!c) return;
+      pushHistory();
+      c.speed = 0.5;
+      renderAll();
+    });
+    $("a1-qa-double").addEventListener("click", () => {
+      const c = getA1();
+      if (!c) return;
+      pushHistory();
+      c.speed = 2.0;
+      renderAll();
+    });
+    $("a1-qa-earrape").addEventListener("click", () => {
+      const c = getA1();
+      if (!c) return;
+      pushHistory();
+      c.volume = 3.0;
+      renderAll();
+    });
+
     // Seam
     $("seam-mosh-toggle").addEventListener("change", () => {
       if (state.selection.type !== "seam") return;
       const c = state.v1.find((x) => x.id === state.selection.id);
       if (!c) return;
+      pushHistory();
       c.mosh_after = $("seam-mosh-toggle").checked;
       renderTimeline();
+    });
+    $("seam-bloom-slider").addEventListener("pointerdown", () => {
+      sliderDragPushed = false;
     });
     $("seam-bloom-slider").addEventListener("input", () => {
       if (state.selection.type !== "seam") return;
       const c = state.v1.find((x) => x.id === state.selection.id);
       if (!c) return;
+      if (!sliderDragPushed) {
+        pushHistory();
+        sliderDragPushed = true;
+      }
       c.bloom = Number($("seam-bloom-slider").value);
       $("seam-bloom-val").textContent = c.bloom.toFixed(2);
       updateRangePct($("seam-bloom-slider"));
@@ -1811,18 +2355,21 @@
     $("fx-seg-start").addEventListener("change", () => {
       const s = getSelectedFxSegment();
       if (!s) return;
+      pushHistory();
       s.start = round2(clamp(Number($("fx-seg-start").value) || 0, 0, s.end - MIN_SEG_LEN));
       renderAll();
     });
     $("fx-seg-end").addEventListener("change", () => {
       const s = getSelectedFxSegment();
       if (!s) return;
+      pushHistory();
       s.end = round2(clamp(Number($("fx-seg-end").value) || getTimelineDuration(), s.start + MIN_SEG_LEN, getTimelineDuration()));
       renderAll();
     });
     $("fx-seg-clean").addEventListener("change", () => {
       const s = getSelectedFxSegment();
       if (!s) return;
+      pushHistory();
       s.mode = $("fx-seg-clean").checked ? "none" : "custom";
       renderAll();
     });
@@ -2166,23 +2713,55 @@
       const tag = (e.target && e.target.tagName) || "";
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
 
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+
+      if (mod && key === "z" && !e.shiftKey) {
+        e.preventDefault();
+        undo();
+        return;
+      }
+      if ((mod && key === "z" && e.shiftKey) || (mod && key === "y")) {
+        e.preventDefault();
+        redo();
+        return;
+      }
+      if (mod && key === "d") {
+        e.preventDefault();
+        duplicateSelected();
+        return;
+      }
+      if (mod || e.altKey) return;
+
       if (e.code === "Space") {
         e.preventDefault();
         const srcVid = $("source-video");
         if (srcVid.paused) srcVid.play().catch(() => {});
         else srcVid.pause();
-      } else if (e.key === "s" || e.key === "S") {
+      } else if (key === "s") {
         e.preventDefault();
-        splitFxAtPlayhead();
+        splitAtPlayhead();
+      } else if (key === "m") {
+        e.preventDefault();
+        toggleMoshSeam();
+      } else if (key === "r") {
+        e.preventDefault();
+        toggleReverseSelected();
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
-        seekSequenceTo(state.playheadSec - 1 / 30);
+        const frames = e.shiftKey ? 10 : 1;
+        seekSequenceTo(state.playheadSec - frames / 30);
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        seekSequenceTo(state.playheadSec + 1 / 30);
+        const frames = e.shiftKey ? 10 : 1;
+        seekSequenceTo(state.playheadSec + frames / 30);
       } else if (e.key === "Delete" || e.key === "Backspace") {
         e.preventDefault();
         deleteSelected();
+      } else if (e.key === "?") {
+        e.preventDefault();
+        const helpActive = $("tab-help").classList.contains("active");
+        switchTab(helpActive ? "transcode" : "help");
       }
     });
   }
@@ -2209,6 +2788,8 @@
     $("run-transcode-btn").addEventListener("click", runTranscode);
 
     // Timeline toolbar buttons
+    $("nle-undo-btn").addEventListener("click", undo);
+    $("nle-redo-btn").addEventListener("click", redo);
     $("nle-add-v1-btn").addEventListener("click", () => {
       if (state.selectedMediaPath) addV1Clip(state.selectedMediaPath);
     });
@@ -2218,14 +2799,17 @@
     $("nle-add-a1-btn").addEventListener("click", () => {
       if (state.selectedMediaPath) addA1Clip(state.selectedMediaPath, state.playheadSec);
     });
+    $("nle-split-btn").addEventListener("click", splitAtPlayhead);
+    $("nle-mosh-seam-btn").addEventListener("click", toggleMoshSeam);
     $("nle-ytp-chop-btn").addEventListener("click", () => {
       autoYtpChop(state.selection.type === "v1" ? state.selection.id : null);
     });
     $("nle-global-btn").addEventListener("click", () => selectItem(null, null));
     $("hooks-done-btn").addEventListener("click", () => selectItem(null, null));
     $("nle-add-fx-btn").addEventListener("click", addFxSegment);
-    $("nle-split-fx-btn").addEventListener("click", splitFxAtPlayhead);
     $("nle-clear-fx-btn").addEventListener("click", () => {
+      if (state.segments.length === 0) return;
+      pushHistory();
       state.segments = [];
       if (state.selection.type === "fx") state.selection = { type: null, id: null };
       loadHooksIntoUI(state.globalHooks);
@@ -2236,17 +2820,26 @@
     $("preset-select").addEventListener("change", () => applyPreset($("preset-select").value));
     const elfInt = $("elf-intensity-input");
     updateRangePct(elfInt);
+    elfInt.addEventListener("pointerdown", () => {
+      sliderDragPushed = false;
+    });
     elfInt.addEventListener("input", () => {
+      if (!sliderDragPushed) {
+        pushHistory();
+        sliderDragPushed = true;
+      }
       $("elf-intensity-val").textContent = Number(elfInt.value).toFixed(2);
       updateRangePct(elfInt);
     });
 
     $("zero-hooks-btn").addEventListener("click", zeroAllHooks);
     $("randomize-btn").addEventListener("click", () => {
+      pushHistory();
       loadHooksIntoUI(buildRandomHooks());
       markSelectedSegmentCustom();
     });
     $("chaos-btn").addEventListener("click", () => {
+      pushHistory();
       loadHooksIntoUI(buildChaosHooks());
       markSelectedSegmentCustom();
     });
@@ -2266,6 +2859,7 @@
     });
 
     await loadState();
+    updateHistoryButtons();
     renderAll();
   }
 
