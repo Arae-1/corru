@@ -1897,17 +1897,32 @@ input[type="range"]::-moz-range-thumb {
     height: 100%;
   }
 
-  .deck-left,
+  .deck-left {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+    height: 100%;
+    overflow-y: auto;
+  }
+
+  .deck-left > .group {
+    flex: 0 0 auto;
+    height: auto;
+    min-height: auto;
+    overflow: visible;
+  }
+
   .deck-right {
+    display: flex;
+    flex-direction: column;
     min-height: 0;
     height: 100%;
   }
 
-  .inspector-group,
   .hooks-group {
     flex: 1;
     min-height: 0;
-    height: 100%;
     overflow-y: auto;
   }
 }
