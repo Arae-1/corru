@@ -214,6 +214,7 @@ def execute_corru_run(
     hook_overrides: dict[str, float | None] | None = None,
     segments: str | None = None,
     mosh_cut: float | None = None,
+    mosh_cuts: str | None = None,
 ) -> int:
     """Resolve configuration, prepare binaries/libs, and run ffmpeg."""
     presets = load_presets()
@@ -244,6 +245,8 @@ def execute_corru_run(
         bool(hook_overrides and any(v is not None for v in hook_overrides.values()))
         or (intensity is not None)
         or bool(segments and segments.strip())
+        or bool(mosh_cuts and mosh_cuts.strip())
+        or (mosh_cut is not None and mosh_cut >= 0.0)
     )
     preset_use_hooks = bool(preset.get("use_hooks", True)) if preset else True
     use_hooks = (not no_hooks) and (preset_use_hooks or has_explicit_hook)
@@ -258,6 +261,9 @@ def execute_corru_run(
 
     if mosh_cut is not None and mosh_cut >= 0.0:
         hooks_env["CORRU_MOSH_CUT"] = str(mosh_cut)
+
+    if mosh_cuts and mosh_cuts.strip():
+        hooks_env["CORRU_MOSH_CUTS"] = mosh_cuts.strip()
 
     if hook_overrides:
         for field_name, val in hook_overrides.items():
@@ -351,6 +357,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         hook_overrides=hook_overrides,
         segments=args.segments,
         mosh_cut=args.mosh_cut,
+        mosh_cuts=args.mosh_cuts,
     )
 
 
@@ -592,6 +599,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--no-hooks", action="store_true", help="Disable LD_PRELOAD runtime hooks")
     p_run.add_argument("--segments", help="Time-segment schedule (CORRU_SEGMENTS), supports preset=<name>")
     p_run.add_argument("--mosh-cut", type=float, help="A->B datamosh cut timestamp in seconds (CORRU_MOSH_CUT)")
+    p_run.add_argument("--mosh-cuts", help="Multi-cut datamosh schedule 't1:bloom1,t2:bloom2,...' (CORRU_MOSH_CUTS)")
     p_run.add_argument("--verbose", action="store_true", help="Enable verbose logging")
     for field in HOOK_FIELDS:
         flag = f"--hook-{field.replace('_', '-')}"

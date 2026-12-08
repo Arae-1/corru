@@ -123,7 +123,7 @@ Write each segment as `<start>-<end>:<spec>`.
 Set `<spec>` to `none`, `preset=<name>`, or comma-separated `key=val` pairs.
 The `corru` command expands `preset=<name>` into `key=val` pairs before it runs FFmpeg.
 
-#### A-to-B Datamoshing
+#### 2-Track NLE and Datamosh Cuts
 
 Use `--mosh-cut` with `--hook-datamosh` to bloom Clip A motion vectors into Clip B at a scene cut.
 First, concatenate Clip A and Clip B into one input file with `ffmpeg`.
@@ -133,9 +133,14 @@ Then pass the duration of Clip A in seconds to `--mosh-cut`:
 ./corru run --mosh-cut 3.0 --hook-datamosh 0.85 -- -i concat_ab.mp4 -c:v libx264 -c:a aac output.mp4
 ```
 
-In the Web UI, select Clip B in the `Datamosh A -> B` panel.
-The Web UI concatenates Clip A and Clip B automatically.
-The Web UI sets `--mosh-cut` to the duration of Clip A.
+In the Web UI, use the 2-track NLE timeline:
+- Use the `Clips` track to build a sequence of clips.
+- Click `+ Add Clip` or drop a video file onto the `Clips` track to append a clip.
+- Click a clip to trim `In (s)` and `Out (s)`, reorder the clip, duplicate the clip, or remove the clip.
+- Click a cut seam between two adjacent clips to toggle between a clean cut (`✂`) and a datamosh cut (`⚡`).
+- Set the `Bloom` slider between `0.00` and `1.00` for each datamosh cut seam.
+- Use the `FX` track to place non-overlapping hook segments across the sequence.
+- Leave `FX` track space empty for clean pass-through.
 
 ### `demo`
 

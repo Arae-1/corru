@@ -65,13 +65,16 @@
     hookFilter: "all",
     hookSearch: "",
     globalHooks: createDefaultHooks(1.0),
+    clips: [],
+    selectedClipId: null,
+    selectedSeamClipId: null,
+    nextClipId: 1,
     segments: [],
     selectedSegmentId: null,
     nextSegmentId: 1,
-    duration: 0,
-    durA: 0,
-    durB: 0,
-    moshB: "",
+    playheadSec: 0,
+    pendingSeekOffset: null,
+    pendingAutoPlay: false,
     syncAB: false,
     loop: false,
   };
@@ -147,16 +150,6 @@
     }
   }
 
-  function syncMoshQuickFromTarget() {
-    const quick = $("mosh-quick-slider");
-    const out = $("mosh-quick-val");
-    if (!quick || !out) return;
-    const val = Number(getActiveTargetHooks().datamosh ?? 0);
-    quick.value = String(val);
-    out.textContent = val.toFixed(2);
-    updateRangePct(quick);
-  }
-
   function setHookSliderValue(key, val) {
     const num = Number(val) || 0;
     const input = $(`hook-${key}`);
@@ -197,7 +190,6 @@
     for (const cfg of HOOK_CONFIG) {
       setHookSliderValue(cfg.key, hooks[cfg.key] ?? 0);
     }
-    syncMoshQuickFromTarget();
     const disabled = !$("use-hooks-input").checked || forceDisable;
     $("hook-sliders").classList.toggle("disabled", disabled);
     updateHookCounts();
@@ -218,7 +210,6 @@
       target[cfg.key] = 0;
       setHookSliderValue(cfg.key, 0);
     }
-    syncMoshQuickFromTarget();
     updateHookCounts();
     applyHookFilter();
     if (markSelectedSegmentCustom()) {
@@ -284,9 +275,6 @@
         updateRangePct(input);
         row.classList.toggle("is-active", num > 0);
         getActiveTargetHooks()[cfg.key] = num;
-        if (cfg.key === "datamosh") {
-          syncMoshQuickFromTarget();
-        }
         updateHookCounts();
         applyHookFilter();
         if (markSelectedSegmentCustom()) {
@@ -414,22 +402,33 @@
     loadHooksIntoUI(state.globalHooks, false);
   }
 
-  function getInputDurationByPath(path) {
-    if (!path) return 0;
-    const item = state.inputs.find((x) => x.path === path);
-    return item && Number.isFinite(Number(item.duration)) ? Number(item.duration) : 0;
+  function getInputMetaByPath(path) {
+    if (!path) return null;
+    return state.inputs.find((x) => x.path === path) || null;
   }
 
-  function renderInputs(selectedPath, selectedMoshB) {
+  function createClipFromInput(path, durationOverride = 0) {
+    const meta = getInputMetaByPath(path);
+    const probedDur = Number(durationOverride) || (meta && Number(meta.duration)) || 0;
+    const fullDuration = probedDur > 0 ? round2(probedDur) : 3.0;
+    return {
+      id: state.nextClipId++,
+      path,
+      name: meta ? meta.name : path.split("/").pop() || "clip",
+      url: meta ? meta.url : `/${path.replace(/^\/+/, "")}`,
+      size: meta ? Number(meta.size) || 0 : 0,
+      fullDuration,
+      in_sec: 0,
+      out_sec: fullDuration,
+      mosh_after: false,
+      bloom: 0.75,
+    };
+  }
+
+  function renderInputs(selectedPath) {
     const sel = $("input-select");
     const prev = selectedPath || sel.value;
     sel.innerHTML = "";
-
-    const moshSel = $("mosh-b-select");
-    const prevMosh = selectedMoshB !== undefined ? selectedMoshB : (moshSel ? moshSel.value : "");
-    if (moshSel) {
-      moshSel.innerHTML = '<option value="">None (Single Clip)</option>';
-    }
 
     for (const item of state.inputs) {
       const opt = document.createElement("option");
@@ -439,83 +438,36 @@
       opt.dataset.size = String(item.size);
       opt.dataset.duration = item.duration != null ? String(item.duration) : "";
       sel.appendChild(opt);
-
-      if (moshSel) {
-        const bOpt = document.createElement("option");
-        bOpt.value = item.path;
-        bOpt.textContent = `${item.name} (${formatBytes(item.size)})`;
-        bOpt.dataset.duration = item.duration != null ? String(item.duration) : "";
-        moshSel.appendChild(bOpt);
-      }
     }
     if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
       sel.value = prev;
     }
-    if (moshSel && prevMosh && Array.from(moshSel.options).some((o) => o.value === prevMosh)) {
-      moshSel.value = prevMosh;
+
+    if (state.clips.length === 0 && sel.value) {
+      state.clips.push(createClipFromInput(sel.value));
     }
-    updateSourcePlayer();
+    renderSequence();
+    syncSourcePreviewToPlayhead(false);
   }
 
-  function updateSourcePlayer() {
+  function onInputSelectChanged() {
     const sel = $("input-select");
-    const opt = sel.selectedOptions[0];
-    const video = $("source-video");
-    const meta = $("source-meta");
-    if (!opt) {
-      video.removeAttribute("src");
-      meta.textContent = "";
-      state.durA = 0;
-      updateMoshState();
-      return;
-    }
-    video.src = opt.dataset.url;
-    meta.textContent = formatBytes(Number(opt.dataset.size));
-    state.durA = Number(opt.dataset.duration) || 0;
-    updateMoshState();
-  }
-
-  function updateMoshState() {
-    const moshSel = $("mosh-b-select");
-    const moshPath = moshSel ? moshSel.value : "";
-    const video = $("source-video");
-    const durA = state.durA > 0
-      ? state.durA
-      : (Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0);
-    const durB = moshPath ? getInputDurationByPath(moshPath) : 0;
-
-    state.moshB = moshPath;
-    state.durB = durB;
-    if (durA > 0) {
-      state.duration = durA + (moshPath ? durB : 0);
-    }
-
-    const readout = $("mosh-cut-readout");
-    const cutBtn = $("mosh-cut-only-btn");
-    const marker = $("nle-cut-marker");
-    if (moshPath && durA > 0) {
-      if (readout) {
-        readout.textContent = `Cut @ ${durA.toFixed(2)}s`;
-        readout.classList.add("is-active");
+    const path = sel.value;
+    if (!path) return;
+    if (state.clips.length === 0) {
+      state.clips.push(createClipFromInput(path));
+    } else if (state.clips.length === 1) {
+      const only = state.clips[0];
+      const untrimmed = only.in_sec <= 0.01 && Math.abs(only.out_sec - only.fullDuration) <= 0.02;
+      if (untrimmed) {
+        const nextClip = createClipFromInput(path);
+        nextClip.id = only.id;
+        state.clips[0] = nextClip;
+        state.playheadSec = 0;
       }
-      if (cutBtn) cutBtn.disabled = false;
-      if (marker) {
-        const total = getTimelineDuration();
-        const pct = total > 0 ? clamp((durA / total) * 100, 0, 100) : 0;
-        marker.style.left = `${pct}%`;
-        marker.classList.remove("hidden");
-      }
-    } else {
-      if (readout) {
-        readout.textContent = "Single Clip";
-        readout.classList.remove("is-active");
-      }
-      if (cutBtn) cutBtn.disabled = true;
-      if (marker) marker.classList.add("hidden");
     }
-
-    renderRuler();
-    renderTimeline();
+    renderSequence();
+    syncSourcePreviewToPlayhead(false);
   }
 
   function switchTab(tabName) {
@@ -527,7 +479,7 @@
     }
   }
 
-  async function loadState(selectedInput, selectedMoshB) {
+  async function loadState(selectedInput) {
     const res = await fetch("/api/state");
     const data = await res.json();
     state.presets = data.presets || {};
@@ -563,7 +515,7 @@
       loadHooksIntoUI(state.globalHooks, false);
     }
 
-    renderInputs(selectedInput, selectedMoshB);
+    renderInputs(selectedInput);
   }
 
   function clamp(v, lo, hi) {
@@ -574,8 +526,99 @@
     return Math.round(v * 100) / 100;
   }
 
+  function totalDuration() {
+    const sum = state.clips.reduce((acc, c) => acc + Math.max(0.05, c.out_sec - c.in_sec), 0);
+    return sum > 0 ? sum : 3.0;
+  }
+
   function getTimelineDuration() {
-    return state.duration > 0 ? state.duration : 3.0;
+    return totalDuration();
+  }
+
+  function getSelectedClip() {
+    if (state.selectedClipId === null) return null;
+    return state.clips.find((c) => c.id === state.selectedClipId) || null;
+  }
+
+  function getSelectedSeamClip() {
+    if (state.selectedSeamClipId === null) return null;
+    const idx = state.clips.findIndex((c) => c.id === state.selectedSeamClipId);
+    if (idx < 0 || idx >= state.clips.length - 1) return null;
+    return state.clips[idx];
+  }
+
+  function getClipWindow(clipId) {
+    let cursor = 0;
+    for (let i = 0; i < state.clips.length; i += 1) {
+      const clip = state.clips[i];
+      const dur = Math.max(0.05, clip.out_sec - clip.in_sec);
+      const start = cursor;
+      const end = cursor + dur;
+      if (clip.id === clipId) {
+        return { clip, index: i, start, end, dur };
+      }
+      cursor = end;
+    }
+    return null;
+  }
+
+  function getClipAtTime(t) {
+    if (state.clips.length === 0) return null;
+    const total = totalDuration();
+    const clamped = clamp(t, 0, total);
+    let cursor = 0;
+    for (let i = 0; i < state.clips.length; i += 1) {
+      const clip = state.clips[i];
+      const dur = Math.max(0.05, clip.out_sec - clip.in_sec);
+      const start = cursor;
+      const end = cursor + dur;
+      if (clamped <= end + 1e-6 || i === state.clips.length - 1) {
+        const localOffset = clamp(clamped - start + clip.in_sec, clip.in_sec, clip.out_sec);
+        return { clip, index: i, start, end, localOffset };
+      }
+      cursor = end;
+    }
+    return null;
+  }
+
+  function syncSourcePreviewToPlayhead(autoPlay = false) {
+    const video = $("source-video");
+    const meta = $("source-meta");
+    const hit = getClipAtTime(state.playheadSec);
+    if (!hit) {
+      video.removeAttribute("src");
+      delete video.dataset.clipPath;
+      meta.textContent = "";
+      updatePlayheadUI();
+      return;
+    }
+
+    const { clip, localOffset } = hit;
+    meta.textContent = `${clip.name} (${formatBytes(clip.size)})`;
+
+    if (video.dataset.clipPath !== clip.path) {
+      state.pendingSeekOffset = localOffset;
+      state.pendingAutoPlay = autoPlay;
+      video.dataset.clipPath = clip.path;
+      video.src = clip.url;
+    } else if (video.readyState >= 1) {
+      if (Math.abs((video.currentTime || 0) - localOffset) > 0.02) {
+        video.currentTime = localOffset;
+      }
+      if (autoPlay && video.paused) {
+        video.play().catch(() => {});
+      }
+    } else {
+      state.pendingSeekOffset = localOffset;
+      state.pendingAutoPlay = autoPlay;
+    }
+    updatePlayheadUI();
+  }
+
+  function seekSequenceTo(t, autoPlay = false) {
+    const dur = totalDuration();
+    state.playheadSec = clamp(t, 0, dur);
+    syncSourcePreviewToPlayhead(autoPlay);
   }
 
   function getSegmentLabel(seg) {
@@ -616,21 +659,21 @@
   }
 
   function updatePlayheadUI() {
-    const video = $("source-video");
-    const dur = getTimelineDuration();
-    const t = clamp(Number.isFinite(video.currentTime) ? video.currentTime : 0, 0, dur);
+    const dur = totalDuration();
+    const t = clamp(state.playheadSec, 0, dur);
     const pct = dur > 0 ? (t / dur) * 100 : 0;
+    const tcStr = `${formatTimecode(t)} / ${formatTimecode(dur)}`;
     $("nle-playhead").style.left = `${pct}%`;
-    $("nle-playhead-readout").textContent = `${t.toFixed(2)}s / ${dur.toFixed(2)}s`;
+    $("nle-playhead-readout").textContent = tcStr;
     const tc = $("transport-timecode");
     if (tc) {
-      tc.textContent = `${formatTimecode(t)} / ${formatTimecode(dur)}`;
+      tc.textContent = tcStr;
     }
   }
 
   function renderRuler() {
     const ruler = $("nle-ruler");
-    const dur = getTimelineDuration();
+    const dur = totalDuration();
     ruler.innerHTML = "";
 
     const targetTicks = 6;
@@ -665,6 +708,102 @@
     }
   }
 
+  function renderClipsTrack() {
+    const track = $("nle-clips-track");
+    if (!track) return;
+    const dur = totalDuration();
+    track.innerHTML = "";
+
+    let cursor = 0;
+    state.clips.forEach((clip, idx) => {
+      const clipDur = Math.max(0.05, clip.out_sec - clip.in_sec);
+      const leftPct = clamp((cursor / dur) * 100, 0, 100);
+      const widthPct = clamp((clipDur / dur) * 100, 0, 100 - leftPct);
+
+      const el = document.createElement("div");
+      el.className = "nle-clip";
+      if (clip.id === state.selectedClipId) {
+        el.classList.add("selected");
+      }
+      el.dataset.id = String(clip.id);
+      el.style.left = `${leftPct}%`;
+      el.style.width = `${widthPct}%`;
+      el.title = `${clip.name} (${clip.in_sec.toFixed(2)}s - ${clip.out_sec.toFixed(2)}s)`;
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "nle-clip-name";
+      nameEl.textContent = clip.name;
+
+      const durEl = document.createElement("span");
+      durEl.className = "nle-clip-dur";
+      durEl.textContent = `${clipDur.toFixed(2)}s`;
+
+      el.append(nameEl, durEl);
+      track.appendChild(el);
+
+      cursor += clipDur;
+
+      if (idx < state.clips.length - 1) {
+        const seamPct = clamp((cursor / dur) * 100, 0, 100);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `nle-seam-btn ${clip.mosh_after ? "mosh" : ""}`.trim();
+        if (clip.id === state.selectedSeamClipId) {
+          btn.classList.add("selected");
+        }
+        btn.dataset.clipId = String(clip.id);
+        btn.style.left = `${seamPct}%`;
+        btn.textContent = clip.mosh_after ? "\u26A1" : "\u2702";
+        btn.title = clip.mosh_after
+          ? `Datamosh Cut (Bloom ${clip.bloom.toFixed(2)})`
+          : "Clean Cut";
+        track.appendChild(btn);
+      }
+    });
+  }
+
+  function renderClipInspector() {
+    const insp = $("clip-inspector");
+    if (!insp) return;
+    const clip = getSelectedClip();
+    if (!clip) {
+      insp.classList.add("hidden");
+      return;
+    }
+    const idx = state.clips.indexOf(clip);
+    insp.classList.remove("hidden");
+    $("clip-inspector-label").textContent = `Clip #${idx + 1}: ${clip.name}`;
+    const inEl = $("clip-in-input");
+    const outEl = $("clip-out-input");
+    inEl.min = "0";
+    inEl.max = Math.max(0, clip.out_sec - 0.05).toFixed(2);
+    inEl.value = clip.in_sec.toFixed(2);
+    outEl.min = Math.min(clip.fullDuration, clip.in_sec + 0.05).toFixed(2);
+    outEl.max = clip.fullDuration.toFixed(2);
+    outEl.value = clip.out_sec.toFixed(2);
+    $("clip-move-left-btn").disabled = idx <= 0;
+    $("clip-move-right-btn").disabled = idx >= state.clips.length - 1;
+    $("clip-delete-btn").disabled = state.clips.length <= 1;
+  }
+
+  function renderSeamInspector() {
+    const insp = $("seam-inspector");
+    if (!insp) return;
+    const clip = getSelectedSeamClip();
+    if (!clip) {
+      insp.classList.add("hidden");
+      return;
+    }
+    const idx = state.clips.indexOf(clip);
+    insp.classList.remove("hidden");
+    $("seam-inspector-label").textContent = `Cut #${idx + 1} \u2192 #${idx + 2}`;
+    $("seam-mosh-toggle").checked = Boolean(clip.mosh_after);
+    const slider = $("seam-bloom-slider");
+    slider.value = String(clip.bloom);
+    $("seam-bloom-val").textContent = Number(clip.bloom).toFixed(2);
+    updateRangePct(slider);
+  }
+
   function renderInspector() {
     const insp = $("nle-inspector");
     const seg = getSelectedSegment();
@@ -673,7 +812,7 @@
       return;
     }
     const idx = state.segments.indexOf(seg) + 1;
-    const dur = getTimelineDuration();
+    const dur = totalDuration();
     const { prevEnd, nextStart } = getNeighborBounds(seg, dur);
     insp.classList.remove("hidden");
     $("nle-inspector-label").textContent = `Seg #${idx}`;
@@ -690,7 +829,7 @@
 
   function renderTimeline() {
     const track = $("nle-track");
-    const dur = getTimelineDuration();
+    const dur = totalDuration();
     track.innerHTML = "";
 
     for (const seg of state.segments) {
@@ -725,17 +864,62 @@
     updatePlayheadUI();
   }
 
+  function renderSequence() {
+    const dur = totalDuration();
+    state.playheadSec = clamp(state.playheadSec, 0, dur);
+    renderRuler();
+    renderClipsTrack();
+    renderTimeline();
+    renderClipInspector();
+    renderSeamInspector();
+    renderInspector();
+    updateHooksTargetUI();
+  }
+
+  function selectClip(id) {
+    const found = id === null ? null : state.clips.find((c) => c.id === id) || null;
+    state.selectedClipId = found ? found.id : null;
+    state.selectedSeamClipId = null;
+    state.selectedSegmentId = null;
+    loadHooksIntoUI(state.globalHooks, false);
+    if (found) {
+      const win = getClipWindow(found.id);
+      if (win) {
+        state.playheadSec = win.start;
+        syncSourcePreviewToPlayhead(false);
+      }
+    }
+    renderSequence();
+  }
+
+  function selectSeam(clipId) {
+    const idx = state.clips.findIndex((c) => c.id === clipId);
+    const found = idx >= 0 && idx < state.clips.length - 1 ? state.clips[idx] : null;
+    state.selectedSeamClipId = found ? found.id : null;
+    state.selectedClipId = null;
+    state.selectedSegmentId = null;
+    loadHooksIntoUI(state.globalHooks, false);
+    renderSequence();
+  }
+
   function selectSegment(id) {
     const found = id === null ? null : state.segments.find((s) => s.id === id) || null;
     state.selectedSegmentId = found ? found.id : null;
+    state.selectedClipId = null;
+    state.selectedSeamClipId = null;
     if (found) {
       loadHooksIntoUI(found.hooks, found.mode === "none");
     } else {
       loadHooksIntoUI(state.globalHooks, false);
     }
-    updateHooksTargetUI();
-    renderTimeline();
-    renderInspector();
+    renderSequence();
+  }
+
+  function addClipToSequence(path, durationOverride = 0) {
+    if (!path) return;
+    const clip = createClipFromInput(path, durationOverride);
+    state.clips.push(clip);
+    selectClip(clip.id);
   }
 
   function sortSegments() {
@@ -767,9 +951,8 @@
   }
 
   function addSegment() {
-    const dur = getTimelineDuration();
-    const video = $("source-video");
-    const t = clamp(Number.isFinite(video.currentTime) ? video.currentTime : 0, 0, dur);
+    const dur = totalDuration();
+    const t = clamp(state.playheadSec, 0, dur);
     const gaps = findFreeGaps(dur);
 
     if (gaps.length === 0) {
@@ -823,9 +1006,8 @@
   }
 
   function splitAtPlayhead() {
-    const dur = getTimelineDuration();
-    const video = $("source-video");
-    const t = round2(clamp(Number.isFinite(video.currentTime) ? video.currentTime : 0, 0, dur));
+    const dur = totalDuration();
+    const t = round2(clamp(state.playheadSec, 0, dur));
 
     const target = state.segments.find((s) => t >= s.start + MIN_SEG_LEN && t <= s.end - MIN_SEG_LEN);
     if (target) {
@@ -893,34 +1075,71 @@
   function setupTimelineInteractions() {
     const video = $("source-video");
     const ruler = $("nle-ruler");
+    const clipsTrack = $("nle-clips-track");
     const track = $("nle-track");
 
-    const syncDuration = () => {
-      if (Number.isFinite(video.duration) && video.duration > 0) {
-        if (state.durA <= 0) state.durA = video.duration;
-        updateMoshState();
-      } else {
-        updatePlayheadUI();
+    const onMetadataReady = () => {
+      const loadedPath = video.dataset.clipPath;
+      if (loadedPath && Number.isFinite(video.duration) && video.duration > 0) {
+        const probed = round2(video.duration);
+        let changed = false;
+        for (const c of state.clips) {
+          if (c.path === loadedPath && c.fullDuration !== probed) {
+            const wasUntrimmed = Math.abs(c.out_sec - c.fullDuration) <= 0.05;
+            c.fullDuration = probed;
+            if (wasUntrimmed || c.out_sec > probed) {
+              c.out_sec = probed;
+            }
+            if (c.in_sec >= c.out_sec) {
+              c.in_sec = Math.max(0, round2(c.out_sec - 0.1));
+            }
+            changed = true;
+          }
+        }
+        if (changed) {
+          renderSequence();
+        }
       }
+
+      if (state.pendingSeekOffset !== null) {
+        const maxT = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : state.pendingSeekOffset;
+        video.currentTime = clamp(state.pendingSeekOffset, 0, maxT);
+        state.pendingSeekOffset = null;
+      }
+      if (state.pendingAutoPlay) {
+        state.pendingAutoPlay = false;
+        video.play().catch(() => {});
+      }
+      updatePlayheadUI();
     };
 
-    video.addEventListener("loadedmetadata", syncDuration);
-    video.addEventListener("durationchange", syncDuration);
-    video.addEventListener("timeupdate", updatePlayheadUI);
-    video.addEventListener("seeking", updatePlayheadUI);
-    video.addEventListener("seeked", updatePlayheadUI);
+    video.addEventListener("loadedmetadata", onMetadataReady);
+    video.addEventListener("durationchange", updatePlayheadUI);
+    video.addEventListener("timeupdate", () => {
+      const hit = getClipAtTime(state.playheadSec);
+      if (hit && video.dataset.clipPath === hit.clip.path && Number.isFinite(video.currentTime)) {
+        const localClamped = clamp(video.currentTime, hit.clip.in_sec, hit.clip.out_sec);
+        state.playheadSec = hit.start + (localClamped - hit.clip.in_sec);
+        if (!video.paused && video.currentTime >= hit.clip.out_sec - 0.04) {
+          if (hit.index < state.clips.length - 1) {
+            seekSequenceTo(hit.end + 0.001, true);
+            return;
+          }
+          if (state.loop) {
+            seekSequenceTo(0, true);
+            return;
+          }
+          video.pause();
+        }
+      }
+      updatePlayheadUI();
+    });
 
     const seekFromClientX = (clientX) => {
       const rect = ruler.getBoundingClientRect();
       if (rect.width <= 0) return;
       const frac = clamp((clientX - rect.left) / rect.width, 0, 1);
-      const dur = getTimelineDuration();
-      const targetTime = frac * dur;
-      if (Number.isFinite(video.duration) && video.duration > 0) {
-        video.currentTime = targetTime;
-      }
-      $("nle-playhead").style.left = `${frac * 100}%`;
-      $("nle-playhead-readout").textContent = `${targetTime.toFixed(2)}s / ${dur.toFixed(2)}s`;
+      seekSequenceTo(frac * totalDuration(), false);
     };
 
     ruler.addEventListener("pointerdown", (e) => {
@@ -933,6 +1152,28 @@
       };
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
+    });
+
+    clipsTrack.addEventListener("click", (e) => {
+      const seamBtn = e.target.closest(".nle-seam-btn");
+      if (seamBtn) {
+        e.stopPropagation();
+        const clipId = Number(seamBtn.dataset.clipId);
+        const clip = state.clips.find((c) => c.id === clipId);
+        if (clip) {
+          clip.mosh_after = !clip.mosh_after;
+          selectSeam(clipId);
+        }
+        return;
+      }
+
+      const clipEl = e.target.closest(".nle-clip");
+      if (clipEl) {
+        selectClip(Number(clipEl.dataset.id));
+        return;
+      }
+
+      seekFromClientX(e.clientX);
     });
 
     track.addEventListener("pointerdown", (e) => {
@@ -953,13 +1194,13 @@
       const startX = e.clientX;
       const origStart = seg.start;
       const origEnd = seg.end;
-      const dur = getTimelineDuration();
+      const dur = totalDuration();
       const trackWidth = track.getBoundingClientRect().width || 1;
       const { prevEnd, nextStart } = getNeighborBounds(seg, dur);
 
       const onMove = (ev) => {
         const dt = ((ev.clientX - startX) / trackWidth) * dur;
-        const playheadTime = clamp(Number.isFinite(video.currentTime) ? video.currentTime : 0, 0, dur);
+        const playheadTime = clamp(state.playheadSec, 0, dur);
         const snapThreshold = dur * 0.015;
         if (mode === "resize-l") {
           let nextStart = round2(clamp(origStart + dt, prevEnd, origEnd - MIN_SEG_LEN));
@@ -1008,16 +1249,95 @@
       window.addEventListener("pointerup", onUp);
     });
 
+    $("nle-add-clip-btn").addEventListener("click", () => {
+      addClipToSequence($("input-select").value);
+    });
     $("nle-global-btn").addEventListener("click", () => selectSegment(null));
     $("hooks-done-btn").addEventListener("click", () => selectSegment(null));
     $("nle-add-btn").addEventListener("click", addSegment);
     $("nle-split-btn").addEventListener("click", splitAtPlayhead);
     $("nle-clear-btn").addEventListener("click", clearSegments);
 
+    $("clip-in-input").addEventListener("change", (e) => {
+      const clip = getSelectedClip();
+      if (!clip) return;
+      clip.in_sec = round2(clamp(Number(e.target.value) || 0, 0, clip.out_sec - 0.05));
+      renderSequence();
+      syncSourcePreviewToPlayhead(false);
+    });
+
+    $("clip-out-input").addEventListener("change", (e) => {
+      const clip = getSelectedClip();
+      if (!clip) return;
+      clip.out_sec = round2(clamp(Number(e.target.value) || clip.fullDuration, clip.in_sec + 0.05, clip.fullDuration));
+      renderSequence();
+      syncSourcePreviewToPlayhead(false);
+    });
+
+    $("clip-move-left-btn").addEventListener("click", () => {
+      const clip = getSelectedClip();
+      if (!clip) return;
+      const idx = state.clips.indexOf(clip);
+      if (idx <= 0) return;
+      [state.clips[idx - 1], state.clips[idx]] = [state.clips[idx], state.clips[idx - 1]];
+      renderSequence();
+    });
+
+    $("clip-move-right-btn").addEventListener("click", () => {
+      const clip = getSelectedClip();
+      if (!clip) return;
+      const idx = state.clips.indexOf(clip);
+      if (idx < 0 || idx >= state.clips.length - 1) return;
+      [state.clips[idx], state.clips[idx + 1]] = [state.clips[idx + 1], state.clips[idx]];
+      renderSequence();
+    });
+
+    $("clip-dup-btn").addEventListener("click", () => {
+      const clip = getSelectedClip();
+      if (!clip) return;
+      const idx = state.clips.indexOf(clip);
+      const copy = {
+        ...clip,
+        id: state.nextClipId++,
+        mosh_after: false,
+      };
+      state.clips.splice(idx + 1, 0, copy);
+      selectClip(copy.id);
+    });
+
+    $("clip-delete-btn").addEventListener("click", () => {
+      const clip = getSelectedClip();
+      if (!clip || state.clips.length <= 1) return;
+      state.clips = state.clips.filter((c) => c.id !== clip.id);
+      state.selectedClipId = null;
+      renderSequence();
+      syncSourcePreviewToPlayhead(false);
+    });
+
+    $("seam-mosh-toggle").addEventListener("change", (e) => {
+      const clip = getSelectedSeamClip();
+      if (!clip) return;
+      clip.mosh_after = Boolean(e.target.checked);
+      renderSequence();
+    });
+
+    const bloomSlider = $("seam-bloom-slider");
+    updateRangePct(bloomSlider);
+    bloomSlider.addEventListener("input", () => {
+      const clip = getSelectedSeamClip();
+      const val = clamp(Number(bloomSlider.value) || 0, 0, 1);
+      $("seam-bloom-val").textContent = val.toFixed(2);
+      updateRangePct(bloomSlider);
+      if (clip) {
+        clip.bloom = val;
+        renderClipsTrack();
+      }
+    });
+
     $("nle-seg-start").addEventListener("change", (e) => {
       const seg = getSelectedSegment();
       if (!seg) return;
-      const dur = getTimelineDuration();
+      const dur = totalDuration();
       const { prevEnd } = getNeighborBounds(seg, dur);
       seg.start = round2(clamp(Number(e.target.value) || 0, prevEnd, seg.end - MIN_SEG_LEN));
       sortSegments();
@@ -1029,7 +1349,7 @@
     $("nle-seg-end").addEventListener("change", (e) => {
       const seg = getSelectedSegment();
       if (!seg) return;
-      const dur = getTimelineDuration();
+      const dur = totalDuration();
       const { nextStart } = getNeighborBounds(seg, dur);
       seg.end = round2(clamp(Number(e.target.value) || 0, seg.start + MIN_SEG_LEN, nextStart));
       sortSegments();
@@ -1054,12 +1374,10 @@
 
     $("nle-seg-delete").addEventListener("click", deleteSelectedSegment);
 
-    renderRuler();
-    renderTimeline();
-    updateHooksTargetUI();
+    renderSequence();
   }
 
-  async function handleUpload(file, target = "a") {
+  async function handleUpload(file, mode = "replace") {
     if (!file) return;
     setBusy(true, "uploading");
     try {
@@ -1077,10 +1395,12 @@
         setStatus("error", "err");
         return;
       }
-      if (target === "b") {
-        await loadState(undefined, data.path);
+      await loadState(data.path);
+      const probedDur = Number(data.probe && data.probe.format && data.probe.format.duration) || 0;
+      if (mode === "append") {
+        addClipToSequence(data.path, probedDur);
       } else {
-        await loadState(data.path);
+        onInputSelectChanged();
       }
       $("log-output").textContent = `Uploaded ${data.filename} (${formatBytes(data.size)})`;
       setStatus("ok", "ok");
@@ -1096,13 +1416,20 @@
   }
 
   async function runTranscode() {
-    const input = $("input-select").value;
-    if (!input) return;
+    if (state.clips.length === 0) return;
 
     const hooks = cloneHooks(state.globalHooks);
 
     const selectedLibs = getCheckedLibs("elf-libs-list");
     const elfLibs = selectedLibs.length === state.libs.length ? [] : selectedLibs;
+
+    const clips = state.clips.map((c) => ({
+      path: c.path,
+      in_sec: c.in_sec,
+      out_sec: c.out_sec,
+      mosh_after: Boolean(c.mosh_after),
+      bloom: Number(c.bloom),
+    }));
 
     const segments = state.segments
       .slice()
@@ -1115,8 +1442,7 @@
       }));
 
     const payload = {
-      input,
-      mosh_b: $("mosh-b-select").value || "",
+      clips,
       preset: $("preset-select").value || null,
       codec: $("codec-select").value,
       seed: Number($("seed-input").value || 42),
@@ -1290,18 +1616,17 @@
   function setupDragAndDrop() {
     window.addEventListener("dragover", (e) => e.preventDefault());
     window.addEventListener("drop", (e) => e.preventDefault());
-    setupDropZone($("source-player-card"), (file) => handleUpload(file, "a"));
-    setupDropZone($("mosh-b-drop"), (file) => handleUpload(file, "b"));
+    setupDropZone($("source-player-card"), (file) => handleUpload(file, "replace"));
+    setupDropZone($("nle-clips-track"), (file) => handleUpload(file, "append"));
   }
 
   function syncOutputVideo(forceSeek = false) {
     if (!state.syncAB) return;
-    const src = $("source-video");
     const out = $("output-video");
     if (!out || !out.src || out.readyState < 1) return;
-    if (forceSeek || Math.abs(out.currentTime - src.currentTime) > 0.08) {
-      const maxT = Number.isFinite(out.duration) && out.duration > 0 ? out.duration : src.currentTime;
-      out.currentTime = clamp(src.currentTime, 0, maxT);
+    const targetT = clamp(state.playheadSec, 0, Number.isFinite(out.duration) && out.duration > 0 ? out.duration : state.playheadSec);
+    if (forceSeek || Math.abs(out.currentTime - targetT) > 0.08) {
+      out.currentTime = targetT;
     }
   }
 
@@ -1319,10 +1644,8 @@
     const src = $("source-video");
     if (!src || !src.src) return;
     src.pause();
-    const maxT = Number.isFinite(src.duration) && src.duration > 0 ? src.duration : getTimelineDuration();
-    src.currentTime = clamp((src.currentTime || 0) + delta / 30, 0, maxT);
+    seekSequenceTo(state.playheadSec + delta / 30, false);
     syncOutputVideo(true);
-    updatePlayheadUI();
   }
 
   function setupTransportBar() {
@@ -1370,54 +1693,6 @@
       loopBtn.classList.toggle("active", state.loop);
       src.loop = state.loop;
       out.loop = state.loop;
-    });
-  }
-
-  function setupMoshDeck() {
-    const moshSel = $("mosh-b-select");
-    const quick = $("mosh-quick-slider");
-    const cutOnlyBtn = $("mosh-cut-only-btn");
-
-    moshSel.addEventListener("change", updateMoshState);
-    updateRangePct(quick);
-
-    const applyQuickDatamosh = (val) => {
-      const num = clamp(Number(val) || 0, 0, 1);
-      quick.value = String(num);
-      $("mosh-quick-val").textContent = num.toFixed(2);
-      updateRangePct(quick);
-      getActiveTargetHooks().datamosh = num;
-      setHookSliderValue("datamosh", num);
-      updateHookCounts();
-      applyHookFilter();
-      if (markSelectedSegmentCustom()) {
-        renderTimeline();
-      }
-    };
-
-    quick.addEventListener("input", () => applyQuickDatamosh(quick.value));
-    quick.addEventListener("dblclick", () => applyQuickDatamosh(0));
-
-    cutOnlyBtn.addEventListener("click", () => {
-      if (!state.moshB || state.durA <= 0) return;
-      const dur = getTimelineDuration();
-      const start = round2(Math.max(0, state.durA - 0.15));
-      const end = round2(Math.min(dur, state.durA + 1.5));
-      if (end <= start) return;
-
-      $("use-hooks-input").checked = true;
-      const hooks = createDefaultHooks(1.0);
-      hooks.datamosh = 0.85;
-      const seg = {
-        id: state.nextSegmentId++,
-        start,
-        end,
-        mode: "custom",
-        label: "Mosh Cut",
-        hooks,
-      };
-      state.segments = [seg];
-      selectSegment(seg.id);
     });
   }
 
@@ -1496,14 +1771,13 @@
     renderHelpHooks();
     setupTimelineInteractions();
     setupTransportBar();
-    setupMoshDeck();
     setupKeyboardShortcuts();
 
     for (const tab of document.querySelectorAll(".tab")) {
       tab.addEventListener("click", () => switchTab(tab.dataset.tab));
     }
 
-    $("input-select").addEventListener("change", updateSourcePlayer);
+    $("input-select").addEventListener("change", onInputSelectChanged);
     $("preset-select").addEventListener("change", (e) => {
       if (e.target.value) applyPreset(e.target.value);
     });

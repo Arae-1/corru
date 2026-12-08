@@ -397,6 +397,77 @@ def _concat_mosh_inputs(clip_a: Path, clip_b: Path, out_path: Path) -> tuple[flo
     return dur_a, None
 
 
+def _concat_sequence_clips(
+    parsed_clips: list[dict[str, Any]], out_path: Path
+) -> tuple[str | None, str | None]:
+    w0 = parsed_clips[0]["width"]
+    h0 = parsed_clips[0]["height"]
+
+    cmd: list[str] = [str(SYSTEM_FFMPEG), "-hide_banner", "-y"]
+    filter_parts: list[str] = []
+    concat_inputs: list[str] = []
+
+    for i, c in enumerate(parsed_clips):
+        cmd.extend(["-i", str(c["path"])])
+        in_s = c["in_sec"]
+        out_s = c["out_sec"]
+        clip_dur = c["clip_dur"]
+        filter_parts.append(
+            f"[{i}:v]trim=start={in_s:.6f}:end={out_s:.6f},setpts=PTS-STARTPTS,"
+            f"scale={w0}:{h0}:force_original_aspect_ratio=decrease,"
+            f"pad={w0}:{h0}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v{i}]"
+        )
+        if c["has_audio"]:
+            filter_parts.append(
+                f"[{i}:a]atrim=start={in_s:.6f}:end={out_s:.6f},asetpts=PTS-STARTPTS,"
+                f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,aresample=async=1[a{i}]"
+            )
+        else:
+            filter_parts.append(f"anullsrc=r=48000:cl=stereo:d={clip_dur:.6f}[a{i}]")
+        concat_inputs.append(f"[v{i}][a{i}]")
+
+    n = len(parsed_clips)
+    filter_parts.append(f"{''.join(concat_inputs)}concat=n={n}:v=1:a=1[vout][aout]")
+    filter_complex = ";".join(filter_parts)
+
+    cmd.extend(
+        [
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[vout]",
+            "-map",
+            "[aout]",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-crf",
+            "10",
+            "-g",
+            "9999",
+            "-keyint_min",
+            "9999",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            str(out_path),
+        ]
+    )
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    if res.returncode != 0 or not out_path.is_file():
+        return None, res.stderr or res.stdout or f"Sequence pre-concat ffmpeg exited with code {res.returncode}"
+
+    cum_t = 0.0
+    cut_specs: list[str] = []
+    for idx, c in enumerate(parsed_clips):
+        cum_t += c["clip_dur"]
+        if c["mosh_after"] and idx < n - 1:
+            cut_specs.append(f"{cum_t:.3f}:{c['bloom']:.2f}")
+    return (",".join(cut_specs) if cut_specs else None), None
+
+
 def _list_inputs() -> list[dict[str, Any]]:
     _ensure_sample_source()
     items: list[dict[str, Any]] = []
@@ -640,25 +711,84 @@ class CorruHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid JSON: {exc}"})
             return
 
-        input_rel = str(body.get("input", "samples/source.mp4")).lstrip("/")
-        if input_rel.startswith("samples/"):
-            input_path = _resolve_under(SAMPLES_DIR, input_rel.removeprefix("samples/"))
-        else:
-            input_path = _resolve_under(SAMPLES_DIR, input_rel)
-        if input_path is None or not input_path.is_file():
-            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Input file not found: {input_rel}"})
+        clips_raw = body.get("clips")
+        if clips_raw is not None and not isinstance(clips_raw, list):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'clips' must be an array"})
             return
 
-        mosh_b_rel = str(body.get("mosh_b") or "").strip().lstrip("/")
-        mosh_b_path: Path | None = None
-        if mosh_b_rel:
-            if mosh_b_rel.startswith("samples/"):
-                mosh_b_path = _resolve_under(SAMPLES_DIR, mosh_b_rel.removeprefix("samples/"))
+        parsed_clips: list[dict[str, Any]] = []
+        if isinstance(clips_raw, list) and len(clips_raw) >= 1:
+            for idx, item in enumerate(clips_raw):
+                if not isinstance(item, dict):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Clip {idx} must be an object"})
+                    return
+                clip_rel = str(item.get("path") or "").strip().lstrip("/")
+                if not clip_rel:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Clip {idx} missing path"})
+                    return
+                if clip_rel.startswith("samples/"):
+                    clip_path = _resolve_under(SAMPLES_DIR, clip_rel.removeprefix("samples/"))
+                else:
+                    clip_path = _resolve_under(SAMPLES_DIR, clip_rel)
+                if clip_path is None or not clip_path.is_file():
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Clip {idx} not found: {clip_rel}"})
+                    return
+                try:
+                    w, h, dur, has_audio = _extract_media_info(clip_path)
+                except (subprocess.SubprocessError, ValueError, OSError, json.JSONDecodeError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Failed to probe clip {idx}: {exc}"})
+                    return
+                if dur <= 0.0:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Clip {idx} has invalid duration"})
+                    return
+                try:
+                    in_sec = max(0.0, float(item.get("in_sec") if item.get("in_sec") is not None else 0.0))
+                    out_val = item.get("out_sec")
+                    out_sec = dur if out_val is None else min(dur, float(out_val))
+                    bloom = float(item.get("bloom") if item.get("bloom") is not None else 0.75)
+                except (TypeError, ValueError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid clip {idx} timing/bloom: {exc}"})
+                    return
+                if out_sec <= in_sec + 0.01:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": f"Clip {idx} out_sec ({out_sec:.3f}) must exceed in_sec ({in_sec:.3f})"},
+                    )
+                    return
+                parsed_clips.append(
+                    {
+                        "path": clip_path,
+                        "width": w,
+                        "height": h,
+                        "dur": dur,
+                        "has_audio": has_audio,
+                        "in_sec": in_sec,
+                        "out_sec": out_sec,
+                        "clip_dur": out_sec - in_sec,
+                        "mosh_after": bool(item.get("mosh_after", False)),
+                        "bloom": max(0.0, min(1.0, bloom)),
+                    }
+                )
+        else:
+            input_rel = str(body.get("input", "samples/source.mp4")).lstrip("/")
+            if input_rel.startswith("samples/"):
+                input_path = _resolve_under(SAMPLES_DIR, input_rel.removeprefix("samples/"))
             else:
-                mosh_b_path = _resolve_under(SAMPLES_DIR, mosh_b_rel)
-            if mosh_b_path is None or not mosh_b_path.is_file():
-                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Clip B file not found: {mosh_b_rel}"})
+                input_path = _resolve_under(SAMPLES_DIR, input_rel)
+            if input_path is None or not input_path.is_file():
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Input file not found: {input_rel}"})
                 return
+
+            mosh_b_rel = str(body.get("mosh_b") or "").strip().lstrip("/")
+            mosh_b_path: Path | None = None
+            if mosh_b_rel:
+                if mosh_b_rel.startswith("samples/"):
+                    mosh_b_path = _resolve_under(SAMPLES_DIR, mosh_b_rel.removeprefix("samples/"))
+                else:
+                    mosh_b_path = _resolve_under(SAMPLES_DIR, mosh_b_rel)
+                if mosh_b_path is None or not mosh_b_path.is_file():
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Clip B file not found: {mosh_b_rel}"})
+                    return
 
         codec = str(body.get("codec", "libx264"))
         if codec not in ("libx264", "mpeg4", "libvpx"):
@@ -683,61 +813,82 @@ class CorruHandler(BaseHTTPRequestHandler):
         out_path = UI_OUTPUTS_DIR / out_name
 
         concat_path: Path | None = None
-        transcode_input = input_path
+        transcode_input: Path
         mosh_cut: float | None = None
-        if mosh_b_path is not None:
-            concat_path = UI_OUTPUTS_DIR / f"_mosh_concat_{ts_ms}_{seed}.mp4"
-            try:
-                dur_a, concat_err = _concat_mosh_inputs(input_path, mosh_b_path, concat_path)
-            except (subprocess.SubprocessError, ValueError, OSError, json.JSONDecodeError) as exc:
-                concat_path.unlink(missing_ok=True)
-                self._send_json(HTTPStatus.OK, {"ok": False, "error": f"A->B pre-concat failed: {exc}"})
-                return
-            if concat_err is not None:
-                concat_path.unlink(missing_ok=True)
-                self._send_json(HTTPStatus.OK, {"ok": False, "error": "A->B pre-concat failed", "stderr": concat_err})
-                return
-            transcode_input = concat_path
-            mosh_cut = dur_a
-
-        cmd = [sys.executable, str(CORRU_CLI), "run", "--seed", str(seed), "--verbose"]
-
-        if isinstance(elf_mode, list):
-            mode_str = ",".join(str(m) for m in elf_mode if str(m) != "none")
-        else:
-            mode_str = str(elf_mode or "").strip()
-        if not mode_str or mode_str == "none" or elf_intensity <= 0.0:
-            cmd.append("--no-elf")
-        else:
-            cmd.extend(["--elf-mode", mode_str, "--elf-intensity", str(elf_intensity)])
-            if isinstance(elf_libs, list) and elf_libs:
-                cmd.extend(["--elf-libs", ",".join(str(lib) for lib in elf_libs)])
-
-        if not use_hooks:
-            cmd.append("--no-hooks")
-        else:
-            global_int = hooks.get("intensity", hooks.get("CORRU_INTENSITY"))
-            if global_int is not None:
-                cmd.extend(["--intensity", str(float(global_int))])
-            for field in HOOK_FIELDS:
-                val = hooks.get(field, hooks.get(f"CORRU_{field.upper()}"))
-                if val is not None:
-                    cmd.extend([f"--hook-{field.replace('_', '-')}", str(float(val))])
-            if segments_str:
-                cmd.extend(["--segments", segments_str])
-            if mosh_cut is not None:
-                cmd.extend(["--mosh-cut", f"{mosh_cut:.6f}"])
-
-        if codec == "libx264":
-            ff_codec = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-b:v", "1200k", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"]
-        elif codec == "mpeg4":
-            ff_codec = ["-c:v", "mpeg4", "-q:v", "5", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"]
-        else:
-            ff_codec = ["-c:v", "libvpx", "-b:v", "1200k", "-c:a", "libvorbis", "-b:a", "128k"]
-
-        cmd.extend(["--", "-hide_banner", "-y", "-i", str(transcode_input), *ff_codec, str(out_path)])
-
+        mosh_cuts_str: str | None = None
         try:
+            if parsed_clips:
+                if (
+                    len(parsed_clips) == 1
+                    and parsed_clips[0]["in_sec"] <= 0.01
+                    and parsed_clips[0]["out_sec"] >= parsed_clips[0]["dur"] - 0.01
+                ):
+                    transcode_input = parsed_clips[0]["path"]
+                else:
+                    concat_path = UI_OUTPUTS_DIR / f"_seq_{ts_ms}.mp4"
+                    try:
+                        mosh_cuts_str, seq_err = _concat_sequence_clips(parsed_clips, concat_path)
+                    except (subprocess.SubprocessError, ValueError, OSError) as exc:
+                        self._send_json(HTTPStatus.OK, {"ok": False, "error": f"Sequence pre-concat failed: {exc}"})
+                        return
+                    if seq_err is not None:
+                        self._send_json(HTTPStatus.OK, {"ok": False, "error": "Sequence pre-concat failed", "stderr": seq_err})
+                        return
+                    transcode_input = concat_path
+            else:
+                transcode_input = input_path
+                if mosh_b_path is not None:
+                    concat_path = UI_OUTPUTS_DIR / f"_mosh_concat_{ts_ms}_{seed}.mp4"
+                    try:
+                        dur_a, concat_err = _concat_mosh_inputs(input_path, mosh_b_path, concat_path)
+                    except (subprocess.SubprocessError, ValueError, OSError, json.JSONDecodeError) as exc:
+                        self._send_json(HTTPStatus.OK, {"ok": False, "error": f"A->B pre-concat failed: {exc}"})
+                        return
+                    if concat_err is not None:
+                        self._send_json(HTTPStatus.OK, {"ok": False, "error": "A->B pre-concat failed", "stderr": concat_err})
+                        return
+                    transcode_input = concat_path
+                    mosh_cut = dur_a
+
+            cmd = [sys.executable, str(CORRU_CLI), "run", "--seed", str(seed), "--verbose"]
+
+            if isinstance(elf_mode, list):
+                mode_str = ",".join(str(m) for m in elf_mode if str(m) != "none")
+            else:
+                mode_str = str(elf_mode or "").strip()
+            if not mode_str or mode_str == "none" or elf_intensity <= 0.0:
+                cmd.append("--no-elf")
+            else:
+                cmd.extend(["--elf-mode", mode_str, "--elf-intensity", str(elf_intensity)])
+                if isinstance(elf_libs, list) and elf_libs:
+                    cmd.extend(["--elf-libs", ",".join(str(lib) for lib in elf_libs)])
+
+            if not use_hooks:
+                cmd.append("--no-hooks")
+            else:
+                global_int = hooks.get("intensity", hooks.get("CORRU_INTENSITY"))
+                if global_int is not None:
+                    cmd.extend(["--intensity", str(float(global_int))])
+                for field in HOOK_FIELDS:
+                    val = hooks.get(field, hooks.get(f"CORRU_{field.upper()}"))
+                    if val is not None:
+                        cmd.extend([f"--hook-{field.replace('_', '-')}", str(float(val))])
+                if segments_str:
+                    cmd.extend(["--segments", segments_str])
+                if mosh_cut is not None:
+                    cmd.extend(["--mosh-cut", f"{mosh_cut:.6f}"])
+                if mosh_cuts_str:
+                    cmd.extend(["--mosh-cuts", mosh_cuts_str])
+
+            if codec == "libx264":
+                ff_codec = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-b:v", "1200k", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"]
+            elif codec == "mpeg4":
+                ff_codec = ["-c:v", "mpeg4", "-q:v", "5", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"]
+            else:
+                ff_codec = ["-c:v", "libvpx", "-b:v", "1200k", "-c:a", "libvorbis", "-b:a", "128k"]
+
+            cmd.extend(["--", "-hide_banner", "-y", "-i", str(transcode_input), *ff_codec, str(out_path)])
+
             with CORRU_LOCK:
                 try:
                     proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, timeout=60)

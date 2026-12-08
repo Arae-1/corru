@@ -76,10 +76,57 @@
       <section class="nle-card" id="nle-card">
         <div class="nle-toolbar">
           <div class="nle-toolbar-actions">
-            <button type="button" id="nle-global-btn" class="btn btn-sm active">Global</button>
-            <button type="button" id="nle-add-btn" class="btn btn-sm">+ Add</button>
-            <button type="button" id="nle-split-btn" class="btn btn-sm">Split</button>
-            <button type="button" id="nle-clear-btn" class="btn btn-sm">Clear</button>
+            <button type="button" id="nle-add-clip-btn" class="btn btn-sm">+ Add Clip</button>
+            <button type="button" id="nle-global-btn" class="btn btn-sm active">Global FX</button>
+            <button type="button" id="nle-add-btn" class="btn btn-sm">+ Add FX</button>
+            <button type="button" id="nle-split-btn" class="btn btn-sm">Split FX</button>
+            <button type="button" id="nle-clear-btn" class="btn btn-sm">Clear FX</button>
+          </div>
+
+          <span id="nle-playhead-readout" class="nle-readout">00:00.00 / 00:03.00</span>
+        </div>
+
+        <div class="nle-timeline" id="nle-timeline">
+          <div class="nle-track-labels">
+            <div class="nle-label-spacer"></div>
+            <div class="nle-track-label">Clips</div>
+            <div class="nle-track-label">FX</div>
+          </div>
+          <div class="nle-tracks-area" id="nle-tracks-area">
+            <div class="nle-ruler" id="nle-ruler"></div>
+            <div class="nle-track nle-clips-track" id="nle-clips-track"></div>
+            <div class="nle-track nle-fx-track" id="nle-track"></div>
+            <div class="nle-playhead" id="nle-playhead" style="left: 0%;"></div>
+          </div>
+        </div>
+
+        <div class="nle-inspectors">
+          <div class="nle-inspector hidden" id="clip-inspector">
+            <span id="clip-inspector-label" class="nle-inspector-id">Clip #1</span>
+            <label class="nle-insp-field">
+              <span>In (s)</span>
+              <input type="number" id="clip-in-input" min="0" step="0.05" />
+            </label>
+            <label class="nle-insp-field">
+              <span>Out (s)</span>
+              <input type="number" id="clip-out-input" min="0.05" step="0.05" />
+            </label>
+            <button type="button" id="clip-move-left-btn" class="btn btn-sm" title="Move clip left">&larr;</button>
+            <button type="button" id="clip-move-right-btn" class="btn btn-sm" title="Move clip right">&rarr;</button>
+            <button type="button" id="clip-dup-btn" class="btn btn-sm" title="Duplicate clip">Dup</button>
+            <button type="button" id="clip-delete-btn" class="btn btn-sm nle-seg-delete" aria-label="Delete clip">&times;</button>
+          </div>
+
+          <div class="nle-inspector hidden" id="seam-inspector">
+            <span id="seam-inspector-label" class="nle-inspector-id nle-seam-id">Cut #1 &rarr; #2</span>
+            <label class="checkbox-inline nle-clean-toggle">
+              <input type="checkbox" id="seam-mosh-toggle" />
+              <span>Mosh Cut</span>
+            </label>
+            <label class="nle-insp-field nle-bloom-field">
+              <span>Bloom <output id="seam-bloom-val">0.75</output></span>
+              <input type="range" id="seam-bloom-slider" min="0" max="1" step="0.01" value="0.75" />
+            </label>
           </div>
 
           <div class="nle-inspector hidden" id="nle-inspector">
@@ -98,40 +145,11 @@
             </label>
             <button type="button" id="nle-seg-delete" class="btn btn-sm nle-seg-delete" aria-label="Delete segment">Delete</button>
           </div>
-
-          <span id="nle-playhead-readout" class="nle-readout">0.00s / 3.00s</span>
-        </div>
-
-        <div class="nle-timeline" id="nle-timeline">
-          <div class="nle-ruler" id="nle-ruler"></div>
-          <div class="nle-track" id="nle-track"></div>
-          <div class="nle-cut-marker hidden" id="nle-cut-marker" style="left: 0%;"><span class="nle-cut-tag">A &#9986; B</span></div>
-          <div class="nle-playhead" id="nle-playhead" style="left: 0%;"></div>
         </div>
       </section>
 
       <section class="bottom-deck">
         <div class="panel deck-left">
-          <fieldset class="group mosh-group" id="mosh-b-drop">
-            <legend class="mosh-legend">
-              <span>Datamosh A &#8594; B</span>
-              <span id="mosh-cut-readout" class="mosh-cut-readout">Single Clip</span>
-            </legend>
-            <label class="field">
-              <span>Clip B</span>
-              <select id="mosh-b-select">
-                <option value="">None (Single Clip)</option>
-              </select>
-            </label>
-            <div class="mosh-quick-row">
-              <label class="field mosh-slider-field">
-                <span>Datamosh <output id="mosh-quick-val">0.00</output></span>
-                <input type="range" id="mosh-quick-slider" min="0" max="1" step="0.01" value="0" />
-              </label>
-              <button type="button" id="mosh-cut-only-btn" class="btn btn-sm btn-amber" disabled>Mosh Cut Only</button>
-            </div>
-          </fieldset>
-
           <fieldset class="group">
             <legend>Codec &amp; ELF</legend>
             <div class="form-grid">
@@ -225,13 +243,13 @@
         </section>
 
         <section class="panel help-card">
-          <h3 class="help-heading">NLE Timeline &amp; A &rarr; B Datamosh</h3>
+          <h3 class="help-heading">2-Track NLE Timeline</h3>
           <ul class="help-list">
-            <li>Empty track space renders as clean pass-through (no hook overrides).</li>
-            <li>Click any segment to bind all hook sliders and intensity to that segment.</li>
-            <li>Drag segment edges to trim; edges snap to the playhead when close.</li>
-            <li>Pick <strong>Clip B</strong> in the Mosh deck to expand the timeline to <code>A + B</code> with an <code>A &#x2702; B</code> cut marker.</li>
-            <li>Use <strong>Mosh Cut</strong> to place a dedicated datamosh segment across the cut boundary.</li>
+            <li><strong>Clips</strong> track: click <strong>+ Add Clip</strong> or drop a video onto the Clips track to append it.</li>
+            <li>Click any clip to trim <strong>In</strong> / <strong>Out</strong>, reorder (<strong>&larr;</strong> / <strong>&rarr;</strong>), duplicate (<strong>Dup</strong>), or remove (<strong>&times;</strong>).</li>
+            <li>Click a cut seam between clips to toggle <strong>&#x2702;</strong> Clean Cut or <strong>&#x26A1;</strong> Datamosh Cut and adjust <strong>Bloom</strong>.</li>
+            <li><strong>FX</strong> track: empty space is clean pass-through; click a segment to bind all 35 hook sliders.</li>
+            <li>Drag FX segment edges to trim; edges snap to the playhead when close.</li>
           </ul>
         </section>
 

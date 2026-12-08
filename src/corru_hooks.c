@@ -25,6 +25,7 @@
 
 #define CTX_TABLE_CAP 64
 #define CORRU_MAX_SEGMENTS 32
+#define CORRU_MAX_MOSH_CUTS 16
 #define ECHO_MAX_BYTES (16u * 1024u * 1024u)
 #define AUDIO_RING_CAP 4096u
 #define AUDIO_STUTTER_CAP 8192u
@@ -142,8 +143,17 @@ static CorruConfig g_cfg = {
     .verbose = 0,
 };
 
+typedef struct {
+    double t_sec;
+    double bloom;
+    int bloom_done;
+} MoshCut;
+
 static CorruSegment g_segments[CORRU_MAX_SEGMENTS];
 static int g_num_segments = 0;
+
+static MoshCut g_mosh_cuts[CORRU_MAX_MOSH_CUTS];
+static int g_num_mosh_cuts = 0;
 
 static _Atomic double g_cur_video_sec = 0.0;
 static _Atomic double g_cur_audio_sec = 0.0;
@@ -532,6 +542,45 @@ static void corru_parse_segments(const char *env_str) {
     free(copy);
 }
 
+static void corru_parse_mosh_cuts(const char *env_str) {
+    g_num_mosh_cuts = 0;
+    if (!env_str || !*env_str) return;
+    char *copy = strdup(env_str);
+    if (!copy) return;
+
+    char *save_tok = NULL;
+    for (char *tok = strtok_r(copy, ",", &save_tok);
+         tok != NULL && g_num_mosh_cuts < CORRU_MAX_MOSH_CUTS;
+         tok = strtok_r(NULL, ",", &save_tok)) {
+        while (*tok == ' ' || *tok == '\t') tok++;
+        if (!*tok) continue;
+        char *colon = strchr(tok, ':');
+        double t_sec = -1.0;
+        double bloom = 0.75;
+        if (colon) {
+            *colon = '\0';
+            char *end_t = NULL;
+            t_sec = strtod(tok, &end_t);
+            if (end_t == tok) continue;
+            char *end_b = NULL;
+            double b = strtod(colon + 1, &end_b);
+            if (end_b != colon + 1) {
+                bloom = clamp_d(b, 0.0, 1.0);
+            }
+        } else {
+            char *end_t = NULL;
+            t_sec = strtod(tok, &end_t);
+            if (end_t == tok) continue;
+        }
+        if (t_sec < 0.0 || t_sec > 86400.0) continue;
+        MoshCut *cut = &g_mosh_cuts[g_num_mosh_cuts++];
+        cut->t_sec = t_sec;
+        cut->bloom = bloom;
+        cut->bloom_done = 0;
+    }
+    free(copy);
+}
+
 static CorruConfig corru_active_cfg(double t_sec) {
     for (int i = 0; i < g_num_segments; i++) {
         if (t_sec >= g_segments[i].start_sec && t_sec < g_segments[i].end_sec) {
@@ -608,6 +657,7 @@ static void corru_init_impl(void) {
     g_cfg.mosh_cut = env_double("CORRU_MOSH_CUT", -1.0, -1.0, 86400.0);
     g_cfg.verbose = (int)env_u64("CORRU_VERBOSE", 0);
     corru_parse_segments(getenv("CORRU_SEGMENTS"));
+    corru_parse_mosh_cuts(getenv("CORRU_MOSH_CUTS"));
     g_audio_rng = g_cfg.seed ^ 0x9e3779b97f4a7c15ULL;
     if (g_audio_rng == 0) g_audio_rng = 0x434f525255ULL;
     g_chaos_rng = g_cfg.seed ^ 0x517cc1b727220a95ULL;
@@ -2286,26 +2336,54 @@ static void corru_apply_datamosh(const CorruConfig *cfg, AVPacket *pkt,
                                  uint64_t pid, int is_encoder, double t_sec) {
     if (!cfg || !pkt || !pkt->data || pkt->size <= 16) return;
     double eff = corru_eff(cfg->datamosh, cfg->intensity);
-    if (eff <= 0.0) return;
+    if (eff <= 0.0 && g_num_mosh_cuts == 0) return;
 
     DatamoshState *st = is_encoder ? &g_dm_out : &g_dm_in;
     int is_key = (pkt->flags & AV_PKT_FLAG_KEY) != 0;
-    int near_cut = (cfg->mosh_cut >= 0.0 &&
-                    t_sec >= cfg->mosh_cut - 0.5 &&
-                    t_sec <= cfg->mosh_cut + 1.5);
 
     pthread_mutex_lock(&st->mutex);
+    int in_cut_window = 0;
+    for (int i = 0; i < g_num_mosh_cuts; i++) {
+        if (t_sec >= g_mosh_cuts[i].t_sec - 0.5 &&
+            t_sec <= g_mosh_cuts[i].t_sec + 1.2) {
+            in_cut_window = 1;
+            break;
+        }
+    }
+    if (!in_cut_window && g_num_mosh_cuts == 0 && cfg->mosh_cut >= 0.0 &&
+        t_sec >= cfg->mosh_cut - 0.5 && t_sec <= cfg->mosh_cut + 1.5) {
+        in_cut_window = 1;
+    }
+
+    int triggered_cut_idx = -1;
+    if (is_encoder && st->pframe_buf && st->pframe_size > 16) {
+        for (int i = 0; i < g_num_mosh_cuts; i++) {
+            if (!g_mosh_cuts[i].bloom_done && t_sec >= g_mosh_cuts[i].t_sec) {
+                triggered_cut_idx = i;
+                break;
+            }
+        }
+    }
+
     if (is_key) {
         if (!st->seen_key) {
             /* Keep the very first keyframe so the decoder has an initial reference. */
             st->seen_key = 1;
         } else {
-            uint64_t rng = cfg->seed ^ (pid * 0x517cc1b727220a95ULL) ^
-                           (is_encoder ? 0x444d4f5554ULL : 0x444d494eULL);
-            double strip_prob = (near_cut || !is_encoder)
-                                    ? 1.0
-                                    : clamp_d(0.25 + eff * 1.5, 0.0, 1.0);
-            if ((double)(xorshift64(&rng) % 10000u) / 10000.0 < strip_prob) {
+            int do_strip = 0;
+            if (in_cut_window) {
+                do_strip = 1;
+            } else if (eff > 0.0) {
+                uint64_t rng = cfg->seed ^ (pid * 0x517cc1b727220a95ULL) ^
+                               (is_encoder ? 0x444d4f5554ULL : 0x444d494eULL);
+                double strip_prob = (!is_encoder)
+                                        ? 1.0
+                                        : clamp_d(0.25 + eff * 1.5, 0.0, 1.0);
+                if ((double)(xorshift64(&rng) % 10000u) / 10000.0 < strip_prob) {
+                    do_strip = 1;
+                }
+            }
+            if (do_strip) {
                 pkt->flags &= ~AV_PKT_FLAG_KEY;
                 if (st->pframe_buf && st->pframe_size > 16) {
                     if (corru_dm_replace_payload(pkt, st->pframe_buf, st->pframe_size) == 0 &&
@@ -2314,11 +2392,22 @@ static void corru_apply_datamosh(const CorruConfig *cfg, AVPacket *pkt,
                                 "[corru] datamosh %s keyframe stripped pid=%llu t=%.3f eff=%.4f%s\n",
                                 is_encoder ? "enc" : "demux",
                                 (unsigned long long)pid, t_sec, eff,
-                                near_cut ? " [cut]" : "");
+                                in_cut_window ? " [cut]" : "");
                     }
                 }
-                if (is_encoder && cfg->mosh_cut >= 0.0 && !st->cut_bloom_done &&
-                    t_sec >= cfg->mosh_cut && st->pframe_buf && st->pframe_size > 16) {
+                if (triggered_cut_idx >= 0) {
+                    double b = clamp_d(g_mosh_cuts[triggered_cut_idx].bloom, 0.0, 1.0);
+                    int burst = 2 + (int)(b * 16.0);
+                    st->bloom_rem = burst - 1;
+                    g_mosh_cuts[triggered_cut_idx].bloom_done = 1;
+                    if (cfg->verbose) {
+                        fprintf(stderr,
+                                "[corru] datamosh enc cut-bloom[%d] pid=%llu t=%.3f burst=%d bloom=%.2f\n",
+                                triggered_cut_idx, (unsigned long long)pid, t_sec, burst, b);
+                    }
+                } else if (is_encoder && g_num_mosh_cuts == 0 && cfg->mosh_cut >= 0.0 &&
+                           !st->cut_bloom_done && t_sec >= cfg->mosh_cut &&
+                           st->pframe_buf && st->pframe_size > 16) {
                     int burst = 2 + (int)(eff * 14.0);
                     st->bloom_rem = burst - 1;
                     st->cut_bloom_done = 1;
@@ -2333,7 +2422,19 @@ static void corru_apply_datamosh(const CorruConfig *cfg, AVPacket *pkt,
     } else if (is_encoder && st->bloom_rem > 0 && st->pframe_buf && st->pframe_size > 16) {
         corru_dm_replace_payload(pkt, st->pframe_buf, st->pframe_size);
         st->bloom_rem--;
-    } else if (is_encoder && cfg->mosh_cut >= 0.0 && !st->cut_bloom_done &&
+    } else if (triggered_cut_idx >= 0) {
+        double b = clamp_d(g_mosh_cuts[triggered_cut_idx].bloom, 0.0, 1.0);
+        int burst = 2 + (int)(b * 16.0);
+        if (corru_dm_replace_payload(pkt, st->pframe_buf, st->pframe_size) == 0) {
+            st->bloom_rem = burst - 1;
+            g_mosh_cuts[triggered_cut_idx].bloom_done = 1;
+            if (cfg->verbose) {
+                fprintf(stderr,
+                        "[corru] datamosh enc cut-bloom[%d] pid=%llu t=%.3f burst=%d bloom=%.2f\n",
+                        triggered_cut_idx, (unsigned long long)pid, t_sec, burst, b);
+            }
+        }
+    } else if (is_encoder && g_num_mosh_cuts == 0 && cfg->mosh_cut >= 0.0 && !st->cut_bloom_done &&
                t_sec >= cfg->mosh_cut && st->pframe_buf && st->pframe_size > 16) {
         int burst = 2 + (int)(eff * 14.0);
         if (corru_dm_replace_payload(pkt, st->pframe_buf, st->pframe_size) == 0) {
