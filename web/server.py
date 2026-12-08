@@ -978,7 +978,7 @@ def _assemble_nle_timeline(
         a_v1 = v1_a_labels[0]
     else:
         filter_parts.append(
-            f"color=c=black:s={canvas_w}x{canvas_h}:r=30:d={total_dur:.6f},format=yuv420p[v_base]"
+            f"color=c=black:s={canvas_w}x{canvas_h}:r=30:d={total_dur:.6f},format=yuv420p,setsar=1[v_base]"
         )
         filter_parts.append(f"anullsrc=r=48000:cl=stereo:d={total_dur:.6f}[a_v1]")
         v_cur = "[v_base]"

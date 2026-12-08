@@ -189,9 +189,11 @@
     lastClickedTrack: null,
     nextId: 1,
     playheadSec: 0,
+    isPlaying: false,
+    lastTickTs: null,
     pendingSeekOffset: null,
-    pendingAutoPlay: false,
     pendingV2SeekOffset: null,
+    pendingA1SeekOffset: null,
     previewRafId: null,
     canvasSnapGuide: null,
     syncAB: false,
@@ -689,8 +691,11 @@
       const readyDot = $("output-ready-dot");
       if (readyDot) readyDot.classList.add("hidden");
     }
-    const activeVid = tabName === "output" ? $("output-video") : $("source-video");
-    const playLabel = activeVid && !activeVid.paused && !activeVid.ended ? "Pause" : "Play";
+    let playLabel = state.isPlaying ? "Pause" : "Play";
+    if (tabName === "output") {
+      const outVid = $("output-video");
+      playLabel = outVid && !outVid.paused && !outVid.ended ? "Pause" : "Play";
+    }
     const playBtn = $("transport-play-btn");
     if (playBtn) playBtn.textContent = playLabel;
     const outPlayBtn = $("output-play-btn");
@@ -717,14 +722,20 @@
   }
 
   function togglePlayPause() {
-    const isOutput = state.activeTab === "output";
-    const vid = isOutput ? $("output-video") : $("source-video");
-    if (!vid) return;
-    if (isOutput && !vid.src) return;
-    if (vid.paused || vid.ended) {
-      vid.play().catch(() => {});
+    if (state.activeTab === "output") {
+      const vid = $("output-video");
+      if (!vid || !vid.src) return;
+      if (vid.paused || vid.ended) {
+        vid.play().catch(() => {});
+      } else {
+        vid.pause();
+      }
+      return;
+    }
+    if (state.isPlaying) {
+      pauseSequence();
     } else {
-      vid.pause();
+      startSequencePlay();
     }
   }
 
@@ -1509,7 +1520,14 @@
     const v1Under = getV1ClipAtTime(t);
     if (v1Under && splitClipAtTime("v1", v1Under.clip, t)) return;
 
-    // 4. Fallback: split FX segment under playhead if present
+    // 4. Fallback: split V2 or A1 clip under the playhead
+    const v2Under = getV2ClipAtTime(t);
+    if (v2Under && splitClipAtTime("v2", v2Under, t)) return;
+
+    const a1Under = getA1ClipAtTime(t);
+    if (a1Under && splitClipAtTime("a1", a1Under, t)) return;
+
+    // 5. Fallback: split FX segment under playhead if present
     const existingFx = state.segments.find((s) => t > s.start + MIN_SEG_LEN && t < s.end - MIN_SEG_LEN);
     if (existingFx) {
       pushHistory();
@@ -1846,6 +1864,22 @@
     return null;
   }
 
+  function getA1ClipAtTime(t) {
+    const isCovering = (c) => {
+      const start = Math.max(0, Number(c.timeline_start) || 0);
+      const end = start + a1EffDur(c);
+      return t >= start && t <= end;
+    };
+    if (state.selection.type === "a1") {
+      const sel = state.a1.find((c) => c.id === state.selection.id);
+      if (sel && isCovering(sel)) return sel;
+    }
+    for (let i = state.a1.length - 1; i >= 0; i--) {
+      if (isCovering(state.a1[i])) return state.a1[i];
+    }
+    return null;
+  }
+
   function snapCoord(v) {
     const c = clamp(v, 0, 1);
     for (const target of [0.0, 0.5, 1.0]) {
@@ -1912,13 +1946,105 @@
       if (Math.abs(v2Vid.currentTime - clampedTarget) > threshold) {
         v2Vid.currentTime = clampedTarget;
       }
+      v2Vid.playbackRate = v2.reverse ? 1.0 : spd;
+      v2Vid.volume = clamp(Number(v2.volume ?? 1), 0, 1);
+      v2Vid.muted = Boolean(v2.mute);
       if (isPlaying) {
-        v2Vid.playbackRate = v2.reverse ? 1.0 : spd;
         if (v2Vid.paused) v2Vid.play().catch(() => {});
       } else if (!v2Vid.paused) {
         v2Vid.pause();
       }
     }
+  }
+
+  function syncV1PreviewVideo(hit, isPlaying) {
+    const srcVid = $("source-video");
+    if (!srcVid) return;
+    if (!hit) {
+      if (!srcVid.paused) srcVid.pause();
+      srcVid.style.opacity = "0";
+      return;
+    }
+    srcVid.style.opacity = "";
+    const c = hit.clip;
+    const spd = clamp(Number(c.speed) || 1, 0.25, 4.0);
+    const rawTarget = c.reverse
+      ? (Number(c.out_sec) || 0) - hit.localOffset * spd
+      : (Number(c.in_sec) || 0) + hit.localOffset * spd;
+    const maxD = Number(c.maxDur) || rawTarget;
+    const targetSec = clamp(rawTarget, 0, maxD);
+    const meta = getInputMetaByPath(c.path);
+    const targetUrl = meta ? meta.url : `/${c.path}`;
+
+    if (srcVid.dataset.clipSrc !== targetUrl) {
+      srcVid.dataset.clipSrc = targetUrl;
+      state.pendingSeekOffset = targetSec;
+      srcVid.src = targetUrl;
+      return;
+    }
+
+    if (srcVid.readyState >= 1) {
+      const threshold = isPlaying ? 0.15 : 0.03;
+      const clampedTarget = clamp(targetSec, 0, srcVid.duration || targetSec);
+      if (Math.abs(srcVid.currentTime - clampedTarget) > threshold) {
+        srcVid.currentTime = clampedTarget;
+      }
+      srcVid.playbackRate = c.reverse ? 1.0 : spd;
+      srcVid.volume = clamp(Number(c.volume ?? 1), 0, 1);
+      srcVid.muted = Boolean(c.mute);
+      if (isPlaying) {
+        if (srcVid.paused) srcVid.play().catch(() => {});
+      } else if (!srcVid.paused) {
+        srcVid.pause();
+      }
+    }
+  }
+
+  function syncA1PreviewAudio(a1, isPlaying) {
+    const a1Aud = $("a1-preview-audio");
+    if (!a1Aud) return;
+    if (!a1) {
+      if (!a1Aud.paused) a1Aud.pause();
+      return;
+    }
+    const localOffset = Math.max(0, state.playheadSec - (Number(a1.timeline_start) || 0));
+    const spd = clamp(Number(a1.speed) || 1, 0.25, 4.0);
+    const rawTarget = a1.reverse
+      ? (Number(a1.out_sec) || 0) - localOffset * spd
+      : (Number(a1.in_sec) || 0) + localOffset * spd;
+    const maxD = Number(a1.maxDur) || rawTarget;
+    const targetSec = clamp(rawTarget, 0, maxD);
+    const meta = getInputMetaByPath(a1.path);
+    const targetUrl = meta ? meta.url : `/${a1.path}`;
+
+    if (a1Aud.dataset.clipSrc !== targetUrl) {
+      a1Aud.dataset.clipSrc = targetUrl;
+      state.pendingA1SeekOffset = targetSec;
+      a1Aud.src = targetUrl;
+      return;
+    }
+
+    if (a1Aud.readyState >= 1) {
+      const threshold = isPlaying ? 0.15 : 0.03;
+      const clampedTarget = clamp(targetSec, 0, a1Aud.duration || targetSec);
+      if (Math.abs(a1Aud.currentTime - clampedTarget) > threshold) {
+        a1Aud.currentTime = clampedTarget;
+      }
+      a1Aud.playbackRate = a1.reverse ? 1.0 : spd;
+      a1Aud.volume = clamp(Number(a1.volume ?? 1), 0, 1);
+      a1Aud.muted = Boolean(a1.mute);
+      if (isPlaying) {
+        if (a1Aud.paused) a1Aud.play().catch(() => {});
+      } else if (!a1Aud.paused) {
+        a1Aud.pause();
+      }
+    }
+  }
+
+  function syncAllTracksToPlayhead(isPlaying) {
+    syncV1PreviewVideo(getV1ClipAtTime(state.playheadSec), isPlaying);
+    syncV2PreviewVideo(getV2ClipAtTime(state.playheadSec), isPlaying);
+    syncA1PreviewAudio(getA1ClipAtTime(state.playheadSec), isPlaying);
   }
 
   function renderPreviewFrame() {
@@ -1934,7 +2060,7 @@
 
     const srcVid = $("source-video");
     const v2Vid = $("v2-preview-video");
-    const isPlaying = Boolean(srcVid && !srcVid.paused && !srcVid.ended);
+    const isPlaying = state.isPlaying;
 
     const v1Hit = getV1ClipAtTime(state.playheadSec);
     if (v1Hit && srcVid && srcVid.readyState >= 2) {
@@ -1997,10 +2123,35 @@
 
   function startPreviewLoop() {
     if (state.previewRafId !== null) return;
-    const tick = () => {
+    const tick = (now) => {
+      if (!state.isPlaying) {
+        state.previewRafId = null;
+        return;
+      }
+      const prevTs = state.lastTickTs ?? now;
+      state.lastTickTs = now;
+      const dt = clamp((now - prevTs) / 1000.0, 0, 0.25);
+      const dur = totalDuration();
+      if (dur <= 0) {
+        pauseSequence();
+        return;
+      }
+      let nextT = state.playheadSec + dt;
+      if (nextT >= dur) {
+        if (state.loop) {
+          nextT = nextT % dur;
+        } else {
+          state.playheadSec = dur;
+          updatePlayheadUI();
+          pauseSequence();
+          return;
+        }
+      }
+      state.playheadSec = nextT;
+      updatePlayheadUI();
+      syncAllTracksToPlayhead(true);
       renderPreviewFrame();
-      const srcVid = $("source-video");
-      if (srcVid && !srcVid.paused && !srcVid.ended) {
+      if (state.isPlaying) {
         state.previewRafId = requestAnimationFrame(tick);
       } else {
         state.previewRafId = null;
@@ -2014,6 +2165,49 @@
       cancelAnimationFrame(state.previewRafId);
       state.previewRafId = null;
     }
+  }
+
+  function startSequencePlay() {
+    const dur = totalDuration();
+    if (dur <= 0) return;
+    if (state.playheadSec >= dur - 0.005) {
+      state.playheadSec = 0;
+    }
+    state.isPlaying = true;
+    state.lastTickTs = performance.now();
+    if (state.activeTab !== "output" && $("transport-play-btn")) {
+      $("transport-play-btn").textContent = "Pause";
+    }
+    if (state.syncAB) {
+      const outVid = $("output-video");
+      if (outVid && outVid.src && outVid.paused) {
+        outVid.currentTime = clamp(state.playheadSec, 0, outVid.duration || state.playheadSec);
+        outVid.play().catch(() => {});
+      }
+    }
+    syncAllTracksToPlayhead(true);
+    renderPreviewFrame();
+    startPreviewLoop();
+  }
+
+  function pauseSequence() {
+    state.isPlaying = false;
+    state.lastTickTs = null;
+    stopPreviewLoop();
+    const srcVid = $("source-video");
+    const v2Vid = $("v2-preview-video");
+    const a1Aud = $("a1-preview-audio");
+    if (srcVid && !srcVid.paused) srcVid.pause();
+    if (v2Vid && !v2Vid.paused) v2Vid.pause();
+    if (a1Aud && !a1Aud.paused) a1Aud.pause();
+    if (state.syncAB) {
+      const outVid = $("output-video");
+      if (outVid && !outVid.paused) outVid.pause();
+    }
+    if (state.activeTab !== "output" && $("transport-play-btn")) {
+      $("transport-play-btn").textContent = "Play";
+    }
+    renderPreviewFrame();
   }
 
   function updatePlayheadUI() {
@@ -2030,26 +2224,7 @@
   function seekSequenceTo(t, autoPlay = false) {
     state.playheadSec = clamp(t, 0, getTimelineDuration());
     updatePlayheadUI();
-
-    const hit = getV1ClipAtTime(state.playheadSec);
-    const srcVid = $("source-video");
-    if (hit && srcVid) {
-      srcVid.style.opacity = "";
-      const meta = getInputMetaByPath(hit.clip.path);
-      const targetUrl = meta ? meta.url : `/${hit.clip.path}`;
-      const targetSec = clamp(hit.clip.in_sec + hit.localOffset * (hit.clip.speed || 1), 0, hit.clip.maxDur);
-      if (!srcVid.src.endsWith(targetUrl)) {
-        state.pendingSeekOffset = targetSec;
-        state.pendingAutoPlay = autoPlay;
-        srcVid.src = targetUrl;
-      } else {
-        srcVid.currentTime = targetSec;
-        if (autoPlay && srcVid.paused) srcVid.play().catch(() => {});
-      }
-    } else if (srcVid) {
-      if (!srcVid.paused) srcVid.pause();
-      srcVid.style.opacity = "0";
-    }
+    syncAllTracksToPlayhead(state.isPlaying || autoPlay);
 
     if (state.syncAB) {
       const outVid = $("output-video");
@@ -2058,6 +2233,9 @@
       }
     }
     renderPreviewFrame();
+    if (autoPlay && !state.isPlaying) {
+      startSequencePlay();
+    }
   }
 
   function syncSourcePreviewToPlayhead(autoPlay = false) {
@@ -2072,7 +2250,6 @@
   function toggleLoop() {
     state.loop = !state.loop;
     $("transport-loop-btn").classList.toggle("active", state.loop);
-    $("source-video").loop = state.loop;
     $("output-video").loop = state.loop;
   }
 
@@ -3747,10 +3924,6 @@
     if (!isRestoring) scheduleAutosave();
   }
 
-  function syncSourcePreviewToPlayhead(autoPlay = false) {
-    seekSequenceTo(state.playheadSec, autoPlay);
-  }
-
   // --- Backend API ---
 
   async function loadState(selectedInput) {
@@ -4111,14 +4284,20 @@
   function setupTransportAndVideos() {
     const srcVid = $("source-video");
     const v2Vid = $("v2-preview-video");
+    const a1Aud = $("a1-preview-audio");
     const outVid = $("output-video");
 
     srcVid.addEventListener("loadedmetadata", () => {
       if (state.pendingSeekOffset !== null) {
         srcVid.currentTime = clamp(state.pendingSeekOffset, 0, srcVid.duration || state.pendingSeekOffset);
         state.pendingSeekOffset = null;
-        if (state.pendingAutoPlay) {
-          state.pendingAutoPlay = false;
+      }
+      if (state.isPlaying) {
+        const hit = getV1ClipAtTime(state.playheadSec);
+        if (hit) {
+          srcVid.playbackRate = hit.clip.reverse ? 1.0 : clamp(Number(hit.clip.speed) || 1, 0.25, 4.0);
+          srcVid.volume = clamp(Number(hit.clip.volume ?? 1), 0, 1);
+          srcVid.muted = Boolean(hit.clip.mute);
           srcVid.play().catch(() => {});
         }
       }
@@ -4132,32 +4311,37 @@
           v2Vid.currentTime = clamp(state.pendingV2SeekOffset, 0, v2Vid.duration || state.pendingV2SeekOffset);
           state.pendingV2SeekOffset = null;
         }
-        if (!srcVid.paused && !srcVid.ended) {
-          v2Vid.play().catch(() => {});
+        if (state.isPlaying) {
+          const v2 = getV2ClipAtTime(state.playheadSec);
+          if (v2) {
+            v2Vid.playbackRate = v2.reverse ? 1.0 : clamp(Number(v2.speed) || 1, 0.25, 4.0);
+            v2Vid.volume = clamp(Number(v2.volume ?? 1), 0, 1);
+            v2Vid.muted = Boolean(v2.mute);
+            v2Vid.play().catch(() => {});
+          }
         }
       });
       v2Vid.addEventListener("loadeddata", renderPreviewFrame);
       v2Vid.addEventListener("seeked", renderPreviewFrame);
     }
 
-    srcVid.addEventListener("play", () => {
-      if (state.activeTab !== "output") $("transport-play-btn").textContent = "Pause";
-      if (state.syncAB && outVid.src && outVid.paused) outVid.play().catch(() => {});
-      startPreviewLoop();
-    });
-    srcVid.addEventListener("pause", () => {
-      if (state.activeTab !== "output") $("transport-play-btn").textContent = "Play";
-      if (state.syncAB && !outVid.paused) outVid.pause();
-      if (v2Vid && !v2Vid.paused) v2Vid.pause();
-      stopPreviewLoop();
-      renderPreviewFrame();
-    });
-    srcVid.addEventListener("ended", () => {
-      if (state.activeTab !== "output") $("transport-play-btn").textContent = "Play";
-      if (v2Vid && !v2Vid.paused) v2Vid.pause();
-      stopPreviewLoop();
-      renderPreviewFrame();
-    });
+    if (a1Aud) {
+      a1Aud.addEventListener("loadedmetadata", () => {
+        if (state.pendingA1SeekOffset !== null) {
+          a1Aud.currentTime = clamp(state.pendingA1SeekOffset, 0, a1Aud.duration || state.pendingA1SeekOffset);
+          state.pendingA1SeekOffset = null;
+        }
+        if (state.isPlaying) {
+          const a1 = getA1ClipAtTime(state.playheadSec);
+          if (a1) {
+            a1Aud.playbackRate = a1.reverse ? 1.0 : clamp(Number(a1.speed) || 1, 0.25, 4.0);
+            a1Aud.volume = clamp(Number(a1.volume ?? 1), 0, 1);
+            a1Aud.muted = Boolean(a1.mute);
+            a1Aud.play().catch(() => {});
+          }
+        }
+      });
+    }
 
     outVid.addEventListener("play", () => {
       if (state.activeTab === "output") $("transport-play-btn").textContent = "Pause";
@@ -4170,30 +4354,6 @@
     outVid.addEventListener("ended", () => {
       if (state.activeTab === "output") $("transport-play-btn").textContent = "Play";
       if ($("output-play-btn")) $("output-play-btn").textContent = "Play";
-    });
-    srcVid.addEventListener("timeupdate", () => {
-      const hit = getV1ClipAtTime(state.playheadSec);
-      if (!srcVid.paused && hit) {
-        const win = getV1ClipWindow(hit.clip.id);
-        if (win) {
-          const local = (srcVid.currentTime - hit.clip.in_sec) / (hit.clip.speed || 1);
-          const nextT = clamp(win.start + local, 0, getTimelineDuration());
-          state.playheadSec = nextT;
-          updatePlayheadUI();
-          if (nextT >= win.end - 0.02) {
-            const probeT = win.end + 0.03;
-            const nextHit = getV1ClipAtTime(probeT);
-            if (!nextHit) {
-              srcVid.pause();
-              state.playheadSec = Math.min(getTimelineDuration(), probeT);
-              updatePlayheadUI();
-              srcVid.style.opacity = "0";
-            } else if (nextHit.clip.id !== hit.clip.id) {
-              seekSequenceTo(probeT, true);
-            }
-          }
-        }
-      }
     });
 
     $("transport-play-btn").addEventListener("click", togglePlayPause);
