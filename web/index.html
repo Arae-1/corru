@@ -523,6 +523,7 @@
             <button type="button" id="nle-clear-fx-btn" class="btn btn-sm" title="Remove all FX segments">Clear FX</button>
           </div>
           <div class="nle-toolbar-right">
+            <button type="button" id="nle-snap-btn" class="btn btn-sm active" aria-pressed="true" title="Toggle Timeline Snapping (hold Alt while dragging to bypass)">Snap</button>
             <div class="nle-zoom-controls">
               <button type="button" id="nle-zoom-out-btn" class="btn btn-sm" title="Zoom Out">&minus;</button>
               <span id="nle-zoom-val" class="nle-zoom-val">1.0&times;</span>
@@ -543,12 +544,15 @@
           </div>
           <div class="nle-tracks-scroll" id="nle-tracks-scroll">
             <div class="nle-tracks-inner" id="nle-tracks-inner">
-              <div class="nle-ruler" id="nle-ruler"></div>
+              <div class="nle-ruler" id="nle-ruler">
+                <div id="nle-hover-time" class="nle-hover-time hidden">00:00.00</div>
+              </div>
               <div class="nle-track nle-v2-track" id="nle-v2-track"></div>
               <div class="nle-track nle-v1-track" id="nle-v1-track"></div>
               <div class="nle-track nle-a1-track" id="nle-a1-track"></div>
               <div class="nle-track nle-fx-track" id="nle-fx-track"></div>
               <div class="nle-playhead" id="nle-playhead" style="left: 0%;"></div>
+              <div id="nle-snap-line" class="nle-snap-line hidden"></div>
             </div>
           </div>
         </div>

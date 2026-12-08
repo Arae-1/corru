@@ -72,6 +72,7 @@
 
   const FRIENDLY_NAMES_STORAGE_KEY = "corru_friendly_names";
   const ACCENT_STORAGE_KEY = "corru_accent";
+  const SNAP_STORAGE_KEY = "corru_snap";
   const ACCENT_PRESETS = new Set(["cyan", "amber", "crimson", "emerald", "violet", "grey"]);
   const MIN_SEG_LEN = 0.05;
   const MIN_CLIP_LEN = 0.05;
@@ -127,6 +128,31 @@
     }
   }
 
+  function loadSnapPref() {
+    try {
+      const val = localStorage.getItem(SNAP_STORAGE_KEY);
+      return val === null ? true : val === "true";
+    } catch {
+      return true;
+    }
+  }
+
+  function applySnapState(enabled, persist = true) {
+    state.snap = Boolean(enabled);
+    const btn = $("nle-snap-btn");
+    if (btn) {
+      btn.classList.toggle("active", state.snap);
+      btn.setAttribute("aria-pressed", String(state.snap));
+    }
+    if (persist) {
+      try {
+        localStorage.setItem(SNAP_STORAGE_KEY, String(state.snap));
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }
+
   function createDefaultHooks(intensity = 1.0) {
     const hooks = { intensity };
     for (const cfg of HOOK_CONFIG) {
@@ -171,6 +197,7 @@
     syncAB: false,
     loop: false,
     zoom: 1.0,
+    snap: loadSnapPref(),
     dragState: null,
     outputFilename: "",
     activeTab: "transcode",
@@ -2053,7 +2080,7 @@
 
   function renderRuler() {
     const ruler = $("nle-ruler");
-    ruler.innerHTML = "";
+    ruler.querySelectorAll(".nle-tick").forEach((el) => el.remove());
     const dur = getTimelineDuration();
     const effDur = dur / Math.max(1, state.zoom);
     const step = effDur <= 0.8 ? 0.1 : effDur <= 1.5 ? 0.25 : effDur <= 3 ? 0.5 : effDur <= 10 ? 1 : effDur <= 30 ? 2 : 5;
@@ -2696,26 +2723,146 @@
     };
   }
 
+  function showSnapLine(sec) {
+    const line = $("nle-snap-line");
+    if (!line) return;
+    if (sec === null || sec === undefined || !Number.isFinite(sec)) {
+      line.classList.add("hidden");
+      return;
+    }
+    const pct = clamp((sec / getTimelineDuration()) * 100, 0, 100);
+    line.style.left = `${pct.toFixed(4)}%`;
+    line.classList.remove("hidden");
+  }
+
+  function hideSnapLine() {
+    const line = $("nle-snap-line");
+    if (line) line.classList.add("hidden");
+  }
+
+  function getSnapPoints(exclude = {}) {
+    const pts = [0, totalDuration()];
+    if (!exclude.playhead) {
+      pts.push(state.playheadSec);
+    }
+    for (const c of state.v1) {
+      if (exclude.trackType === "v1" && exclude.id === c.id) continue;
+      pts.push(v1ClipStart(c), v1ClipEnd(c));
+    }
+    for (const c of state.v2) {
+      if (exclude.trackType === "v2" && exclude.id === c.id) continue;
+      const s = Math.max(0, Number(c.timeline_start) || 0);
+      pts.push(s, s + v2EffDur(c));
+    }
+    for (const c of state.a1) {
+      if (exclude.trackType === "a1" && exclude.id === c.id) continue;
+      const s = Math.max(0, Number(c.timeline_start) || 0);
+      pts.push(s, s + a1EffDur(c));
+    }
+    for (const seg of state.segments) {
+      if (exclude.trackType === "fx" && exclude.id === seg.id) continue;
+      pts.push(Number(seg.start) || 0, Number(seg.end) || 0);
+    }
+    return pts.filter((p) => Number.isFinite(p) && p >= 0);
+  }
+
+  function snapTime(t, points, pxTolerance = 10) {
+    const inner = $("nle-tracks-inner");
+    const width = inner ? inner.getBoundingClientRect().width : 1;
+    const dur = getTimelineDuration();
+    const tol = (pxTolerance / Math.max(1, width)) * dur;
+    let best = null;
+    let bestDist = tol;
+    for (const p of points) {
+      const dist = Math.abs(t - p);
+      if (dist <= bestDist) {
+        bestDist = dist;
+        best = p;
+      }
+    }
+    return { time: best !== null ? best : t, snappedTo: best };
+  }
+
+  function snapRange(start, len, points, pxTolerance = 10) {
+    const sSnap = snapTime(start, points, pxTolerance);
+    const eSnap = snapTime(start + len, points, pxTolerance);
+    if (sSnap.snappedTo === null && eSnap.snappedTo === null) {
+      return { start, snappedTo: null };
+    }
+    if (sSnap.snappedTo !== null && eSnap.snappedTo !== null) {
+      const sDist = Math.abs(start - sSnap.snappedTo);
+      const eDist = Math.abs(start + len - eSnap.snappedTo);
+      if (eDist < sDist) {
+        return { start: eSnap.time - len, snappedTo: eSnap.snappedTo };
+      }
+      return { start: sSnap.time, snappedTo: sSnap.snappedTo };
+    }
+    if (sSnap.snappedTo !== null) {
+      return { start: sSnap.time, snappedTo: sSnap.snappedTo };
+    }
+    return { start: eSnap.time - len, snappedTo: eSnap.snappedTo };
+  }
+
   function setupTimelineInteractions() {
     const scrollEl = $("nle-tracks-scroll");
     if (scrollEl) {
       scrollEl.addEventListener(
         "wheel",
         (e) => {
-          if (!e.ctrlKey && !e.altKey) return;
-          e.preventDefault();
-          const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-          setTimelineZoom(state.zoom * factor, e.clientX);
+          if (e.ctrlKey || e.altKey) {
+            e.preventDefault();
+            const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+            setTimelineZoom(state.zoom * factor, e.clientX);
+            return;
+          }
+          if (e.shiftKey && !e.target.closest("#nle-ruler") && scrollEl.scrollWidth > scrollEl.clientWidth) {
+            e.preventDefault();
+            const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+            scrollEl.scrollLeft += delta;
+          }
         },
         { passive: false }
       );
     }
 
     const ruler = $("nle-ruler");
+    const hoverTimeEl = $("nle-hover-time");
+    ruler.addEventListener("mousemove", (e) => {
+      if (!hoverTimeEl) return;
+      const t = timeFromClientX(e.clientX);
+      const pct = clamp((t / getTimelineDuration()) * 100, 0, 100);
+      hoverTimeEl.textContent = formatTimecode(t);
+      hoverTimeEl.style.left = `${pct.toFixed(3)}%`;
+      hoverTimeEl.classList.remove("hidden");
+    });
+    ruler.addEventListener("mouseleave", () => {
+      if (hoverTimeEl) hoverTimeEl.classList.add("hidden");
+    });
+    ruler.addEventListener(
+      "wheel",
+      (e) => {
+        if (e.ctrlKey || e.altKey) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const dir = e.deltaY > 0 ? 1 : -1;
+        const frames = e.shiftKey ? 3 : 1;
+        seekSequenceTo(state.playheadSec + dir * (frames / 30));
+      },
+      { passive: false }
+    );
     ruler.addEventListener("mousedown", (e) => {
       if (e.button !== 0) return;
       state.dragState = { kind: "scrub" };
-      seekSequenceTo(timeFromClientX(e.clientX));
+      const rawT = timeFromClientX(e.clientX);
+      if (state.snap && !e.altKey) {
+        const { time, snappedTo } = snapTime(rawT, getSnapPoints({ playhead: true }));
+        seekSequenceTo(time);
+        if (snappedTo !== null) showSnapLine(snappedTo);
+        else hideSnapLine();
+      } else {
+        seekSequenceTo(rawT);
+        hideSnapLine();
+      }
     });
 
     const tracksInner = $("nle-tracks-inner");
@@ -2746,7 +2893,16 @@
       const d = state.dragState;
       if (!d) return;
       if (d.kind === "scrub") {
-        seekSequenceTo(timeFromClientX(e.clientX));
+        const rawT = timeFromClientX(e.clientX);
+        if (state.snap && !e.altKey) {
+          const { time, snappedTo } = snapTime(rawT, getSnapPoints({ playhead: true }));
+          seekSequenceTo(time);
+          if (snappedTo !== null) showSnapLine(snappedTo);
+          else hideSnapLine();
+        } else {
+          seekSequenceTo(rawT);
+          hideSnapLine();
+        }
         return;
       }
       const dx = e.clientX - d.startX;
@@ -2756,8 +2912,10 @@
         d.historyPushed = true;
       }
       const dt = dx / d.pxPerSec;
+      const canSnap = state.snap && !e.altKey;
 
       if (d.kind === "clip-slide") {
+        const pts = canSnap ? getSnapPoints({ trackType: d.trackType, id: d.clip.id }) : null;
         if (d.trackType === "v1") {
           const idx = state.v1.findIndex((x) => x.id === d.clip.id);
           const prevEnd = idx > 0 ? v1ClipEnd(state.v1[idx - 1]) : 0;
@@ -2766,14 +2924,33 @@
             ? Math.max(prevEnd, v1ClipStart(state.v1[idx + 1]) - eff)
             : Infinity;
           let newStart = clamp(d.origStart + dt, prevEnd, maxStart);
-          if (Math.abs(newStart - prevEnd) <= 0.1) {
-            newStart = prevEnd;
-          } else if (Number.isFinite(maxStart) && Math.abs(newStart - maxStart) <= 0.1) {
-            newStart = maxStart;
+          if (canSnap) {
+            const res = snapRange(newStart, eff, pts);
+            newStart = clamp(res.start, prevEnd, maxStart);
+            if (res.snappedTo !== null && (Math.abs(newStart - res.snappedTo) < 0.005 || Math.abs(newStart + eff - res.snappedTo) < 0.005)) {
+              showSnapLine(res.snappedTo);
+            } else {
+              hideSnapLine();
+            }
+          } else {
+            hideSnapLine();
           }
           d.clip.timeline_start = round2(newStart);
         } else {
-          d.clip.timeline_start = round2(Math.max(0, d.origStart + dt));
+          const eff = d.trackType === "v2" ? v2EffDur(d.clip) : a1EffDur(d.clip);
+          let newStart = Math.max(0, d.origStart + dt);
+          if (canSnap) {
+            const res = snapRange(newStart, eff, pts);
+            newStart = Math.max(0, res.start);
+            if (res.snappedTo !== null && (Math.abs(newStart - res.snappedTo) < 0.005 || Math.abs(newStart + eff - res.snappedTo) < 0.005)) {
+              showSnapLine(res.snappedTo);
+            } else {
+              hideSnapLine();
+            }
+          } else {
+            hideSnapLine();
+          }
+          d.clip.timeline_start = round2(newStart);
         }
         renderTimeline();
         renderInspector();
@@ -2784,9 +2961,19 @@
         const c = d.clip;
         const speed = Math.max(0.25, c.speed || 1);
         const mult = d.trackType === "v1" ? Math.max(1, c.repeat || 1) * (c.pingpong ? 2 : 1) : 1;
-        const dSrc = (dt * speed) / mult;
         const maxDur = Math.max(MIN_CLIP_LEN, c.maxDur || c.out_sec);
+        const pts = canSnap ? getSnapPoints({ trackType: d.trackType, id: c.id }) : null;
         if (d.side === "left") {
+          let effectiveDt = dt;
+          let snappedTo = null;
+          if (canSnap) {
+            const res = snapTime(d.origStart + dt, pts);
+            if (res.snappedTo !== null) {
+              effectiveDt = res.time - d.origStart;
+              snappedTo = res.snappedTo;
+            }
+          }
+          const dSrc = (effectiveDt * speed) / mult;
           let newIn = round2(clamp(d.origIn + dSrc, 0, d.origOut - MIN_CLIP_LEN));
           if (d.trackType === "v1") {
             const idx = state.v1.findIndex((x) => x.id === c.id);
@@ -2803,7 +2990,24 @@
             c.timeline_start = round2(Math.max(0, d.origStart + actualDt));
           }
           c.in_sec = newIn;
+          if (snappedTo !== null && Math.abs((c.timeline_start || 0) - snappedTo) < 0.02) {
+            showSnapLine(snappedTo);
+          } else {
+            hideSnapLine();
+          }
         } else {
+          const clipStart = d.trackType === "v1" ? v1ClipStart(c) : (c.timeline_start || 0);
+          const origEff = ((d.origOut - d.origIn) * mult) / speed;
+          let effectiveDt = dt;
+          let snappedTo = null;
+          if (canSnap) {
+            const res = snapTime(clipStart + origEff + dt, pts);
+            if (res.snappedTo !== null) {
+              effectiveDt = res.time - (clipStart + origEff);
+              snappedTo = res.snappedTo;
+            }
+          }
+          const dSrc = (effectiveDt * speed) / mult;
           if (d.trackType === "v1") {
             const idx = state.v1.findIndex((x) => x.id === c.id);
             const nextStart = idx >= 0 && idx < state.v1.length - 1 ? v1ClipStart(state.v1[idx + 1]) : Infinity;
@@ -2817,6 +3021,12 @@
           } else {
             c.out_sec = round2(clamp(d.origOut + dSrc, d.origIn + MIN_CLIP_LEN, maxDur));
           }
+          const newEnd = clipStart + (((c.out_sec - c.in_sec) * mult) / speed);
+          if (snappedTo !== null && Math.abs(newEnd - snappedTo) < 0.02) {
+            showSnapLine(snappedTo);
+          } else {
+            hideSnapLine();
+          }
         }
         renderTimeline();
         renderInspector();
@@ -2825,37 +3035,62 @@
 
       if (d.kind === "fx") {
         const dur = getTimelineDuration();
-        const snapDist = Math.max(0.06, dur * 0.012);
         const others = state.segments.filter((s) => s.id !== d.seg.id).sort((a, b) => a.start - b.start);
         const prev = others.filter((s) => s.end <= d.origStart + 0.001).pop();
         const next = others.find((s) => s.start >= d.origEnd - 0.001);
         const minBound = prev ? prev.end : 0;
         const maxBound = next ? next.start : dur;
+        const pts = canSnap ? getSnapPoints({ trackType: "fx", id: d.seg.id }) : null;
+        let snappedTo = null;
 
         if (d.mode === "move") {
           const len = d.origEnd - d.origStart;
           let ns = clamp(d.origStart + dt, minBound, maxBound - len);
-          if (Math.abs(ns - state.playheadSec) < snapDist) ns = clamp(state.playheadSec, minBound, maxBound - len);
+          if (canSnap) {
+            const res = snapRange(ns, len, pts);
+            ns = clamp(res.start, minBound, maxBound - len);
+            if (res.snappedTo !== null && (Math.abs(ns - res.snappedTo) < 0.005 || Math.abs(ns + len - res.snappedTo) < 0.005)) {
+              snappedTo = res.snappedTo;
+            }
+          }
           d.seg.start = round2(ns);
           d.seg.end = round2(ns + len);
         } else if (d.mode === "resize-l") {
           let ns = clamp(d.origStart + dt, minBound, d.seg.end - MIN_SEG_LEN);
-          if (Math.abs(ns - state.playheadSec) < snapDist) ns = clamp(state.playheadSec, minBound, d.seg.end - MIN_SEG_LEN);
+          if (canSnap) {
+            const res = snapTime(ns, pts);
+            ns = clamp(res.time, minBound, d.seg.end - MIN_SEG_LEN);
+            if (res.snappedTo !== null && Math.abs(ns - res.snappedTo) < 0.005) {
+              snappedTo = res.snappedTo;
+            }
+          }
           d.seg.start = round2(ns);
         } else if (d.mode === "resize-r") {
           let ne = clamp(d.origEnd + dt, d.seg.start + MIN_SEG_LEN, maxBound);
-          if (Math.abs(ne - state.playheadSec) < snapDist) ne = clamp(state.playheadSec, d.seg.start + MIN_SEG_LEN, maxBound);
+          if (canSnap) {
+            const res = snapTime(ne, pts);
+            ne = clamp(res.time, d.seg.start + MIN_SEG_LEN, maxBound);
+            if (res.snappedTo !== null && Math.abs(ne - res.snappedTo) < 0.005) {
+              snappedTo = res.snappedTo;
+            }
+          }
           d.seg.end = round2(ne);
         }
+        if (snappedTo !== null) showSnapLine(snappedTo);
+        else hideSnapLine();
         renderFxTrack();
         renderFxInspector();
         updatePlayheadUI();
       }
     });
 
-    document.addEventListener("mouseup", () => {
+    const clearDrag = () => {
       state.dragState = null;
-    });
+      hideSnapLine();
+    };
+    document.addEventListener("mouseup", clearDrag);
+    document.addEventListener("pointerup", clearDrag);
+    window.addEventListener("blur", clearDrag);
 
     bindTrackDrop($("nle-v1-track"), "v1");
     bindTrackDrop($("nle-v2-track"), "v2");
@@ -4809,7 +5044,9 @@
       renderAll();
     });
 
-    // Timeline zoom controls
+    // Timeline snap & zoom controls
+    applySnapState(state.snap, false);
+    $("nle-snap-btn").addEventListener("click", () => applySnapState(!state.snap));
     $("nle-zoom-out-btn").addEventListener("click", () => setTimelineZoom(state.zoom / 1.25));
     $("nle-zoom-in-btn").addEventListener("click", () => setTimelineZoom(state.zoom * 1.25));
     $("nle-zoom-fit-btn").addEventListener("click", () => setTimelineZoom(1.0));
