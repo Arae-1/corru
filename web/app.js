@@ -169,6 +169,7 @@
     zoom: 1.0,
     dragState: null,
     outputFilename: "",
+    activeMonitor: "preview",
   };
 
   const $ = (id) => document.getElementById(id);
@@ -597,6 +598,39 @@
     document.querySelectorAll(".dock-panel").forEach((panel) => {
       panel.classList.toggle("active", panel.id === `dock-${dockName}`);
     });
+  }
+
+  function switchMonitorTab(name) {
+    const monitor = name === "output" ? "output" : "preview";
+    state.activeMonitor = monitor;
+    document.querySelectorAll("#monitor-tabs .monitor-tab").forEach((btn) => {
+      const active = btn.dataset.monitor === monitor;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    const srcCard = $("source-player-card");
+    const outCard = $("output-player-card");
+    if (srcCard) srcCard.classList.toggle("active", monitor === "preview");
+    if (outCard) outCard.classList.toggle("active", monitor === "output");
+    const activeVid = monitor === "output" ? $("output-video") : $("source-video");
+    const playBtn = $("transport-play-btn");
+    if (playBtn && activeVid) {
+      playBtn.textContent = !activeVid.paused && !activeVid.ended ? "Pause" : "Play";
+    }
+    if (monitor === "preview") {
+      renderPreviewFrame();
+    }
+  }
+
+  function togglePlayPause() {
+    const vid = state.activeMonitor === "output" ? $("output-video") : $("source-video");
+    if (!vid) return;
+    if (state.activeMonitor === "output" && !vid.src) return;
+    if (vid.paused || vid.ended) {
+      vid.play().catch(() => {});
+    } else {
+      vid.pause();
+    }
   }
 
   // --- Hooks Rack (34 Hooks) ---
@@ -3144,6 +3178,9 @@
       }
 
       $("output-video").src = data.output_url;
+      const readyDot = $("output-ready-dot");
+      if (readyDot) readyDot.classList.remove("hidden");
+      switchMonitorTab("output");
       const dl = $("download-link");
       dl.href = data.output_url;
       dl.download = data.filename;
@@ -3313,21 +3350,32 @@
     }
 
     srcVid.addEventListener("play", () => {
-      $("transport-play-btn").textContent = "Pause";
+      if (state.activeMonitor === "preview") $("transport-play-btn").textContent = "Pause";
       if (state.syncAB && outVid.src && outVid.paused) outVid.play().catch(() => {});
       startPreviewLoop();
     });
     srcVid.addEventListener("pause", () => {
-      $("transport-play-btn").textContent = "Play";
+      if (state.activeMonitor === "preview") $("transport-play-btn").textContent = "Play";
       if (state.syncAB && !outVid.paused) outVid.pause();
       if (v2Vid && !v2Vid.paused) v2Vid.pause();
       stopPreviewLoop();
       renderPreviewFrame();
     });
     srcVid.addEventListener("ended", () => {
+      if (state.activeMonitor === "preview") $("transport-play-btn").textContent = "Play";
       if (v2Vid && !v2Vid.paused) v2Vid.pause();
       stopPreviewLoop();
       renderPreviewFrame();
+    });
+
+    outVid.addEventListener("play", () => {
+      if (state.activeMonitor === "output") $("transport-play-btn").textContent = "Pause";
+    });
+    outVid.addEventListener("pause", () => {
+      if (state.activeMonitor === "output") $("transport-play-btn").textContent = "Play";
+    });
+    outVid.addEventListener("ended", () => {
+      if (state.activeMonitor === "output") $("transport-play-btn").textContent = "Play";
     });
     srcVid.addEventListener("timeupdate", () => {
       const hit = getV1ClipAtTime(state.playheadSec);
@@ -3354,10 +3402,7 @@
       }
     });
 
-    $("transport-play-btn").addEventListener("click", () => {
-      if (srcVid.paused) srcVid.play().catch(() => {});
-      else srcVid.pause();
-    });
+    $("transport-play-btn").addEventListener("click", togglePlayPause);
     $("transport-step-back-btn").addEventListener("click", () => {
       seekSequenceTo(state.playheadSec - 1 / 30);
     });
@@ -3412,9 +3457,7 @@
 
       if (e.code === "Space") {
         e.preventDefault();
-        const srcVid = $("source-video");
-        if (srcVid.paused) srcVid.play().catch(() => {});
-        else srcVid.pause();
+        togglePlayPause();
       } else if (key === "s") {
         e.preventDefault();
         splitAtPlayhead();
@@ -3732,6 +3775,10 @@
 
     document.querySelectorAll("#dock-tabs .dock-tab").forEach((btn) => {
       btn.addEventListener("click", () => switchDockTab(btn.dataset.dock));
+    });
+
+    document.querySelectorAll("#monitor-tabs .monitor-tab").forEach((btn) => {
+      btn.addEventListener("click", () => switchMonitorTab(btn.dataset.monitor));
     });
 
     $("log-toggle-btn").addEventListener("click", toggleLogDrawer);

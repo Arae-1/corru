@@ -134,8 +134,15 @@
         </aside>
 
         <div class="panel monitor-stage">
-          <div class="players-grid">
-            <div class="player-card" id="source-player-card">
+          <div class="monitor-tabs" id="monitor-tabs" role="tablist">
+            <button type="button" class="monitor-tab active" data-monitor="preview" role="tab" aria-selected="true">Preview</button>
+            <button type="button" class="monitor-tab" data-monitor="output" role="tab" aria-selected="false">
+              Output
+              <span id="output-ready-dot" class="output-ready-dot hidden" aria-hidden="true"></span>
+            </button>
+          </div>
+          <div class="monitor-viewport">
+            <div class="player-card active" id="source-player-card" role="tabpanel">
               <div class="player-header">
                 <span>Source / Sequence</span>
                 <span id="source-meta" class="meta-text"></span>
@@ -146,7 +153,7 @@
                 <video id="v2-preview-video" muted preload="auto"></video>
               </div>
             </div>
-            <div class="player-card">
+            <div class="player-card" id="output-player-card" role="tabpanel">
               <div class="player-header">
                 <span>Output</span>
               </div>
