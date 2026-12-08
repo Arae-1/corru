@@ -707,12 +707,21 @@
           <span class="modal-label">Duration (s)</span>
           <input type="number" id="fx-dur-input" class="modal-input" min="0.05" step="0.05" value="2.00" />
         </label>
-        <div class="fx-dur-chips" role="group" aria-label="Quick durations">
+        <div class="fx-dur-preview">
+          <span class="modal-label">Range</span>
+          <span id="fx-dur-range" class="modal-hint">0.00s – 2.00s</span>
+        </div>
+        <div class="fx-dur-chips fx-chips-row" role="group" aria-label="Quick durations">
           <button type="button" class="btn btn-sm fx-dur-chip" data-dur="0.5">0.5s</button>
           <button type="button" class="btn btn-sm fx-dur-chip" data-dur="1">1s</button>
           <button type="button" class="btn btn-sm fx-dur-chip" data-dur="2">2s</button>
           <button type="button" class="btn btn-sm fx-dur-chip" data-dur="5">5s</button>
-          <button type="button" class="btn btn-sm fx-dur-chip" data-dur="fill">Fill Gap</button>
+        </div>
+        <div class="fx-fill-row" role="group" aria-label="Fill FX gap">
+          <button type="button" id="fx-fill-clip-btn" class="btn btn-sm fx-fill-chip">Match Clip</button>
+          <button type="button" id="fx-fill-left-btn" class="btn btn-sm fx-fill-chip">Start → Playhead</button>
+          <button type="button" id="fx-fill-right-btn" class="btn btn-sm fx-fill-chip">Playhead → End</button>
+          <button type="button" id="fx-fill-gap-btn" class="btn btn-sm fx-fill-chip">Entire Gap</button>
         </div>
       </div>
       <div class="modal-footer">

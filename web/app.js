@@ -1558,22 +1558,29 @@
     renderAll();
   }
 
-  function createFxSegmentInTarget(target, requestedDur) {
+  function computeFxRangeInTarget(target, requestedDur) {
+    if (!target) return null;
     const segDur = round2(clamp(requestedDur, MIN_SEG_LEN, target.maxGap));
-    state.lastFxDuration = segDur;
     let segStart = target.anchor;
     if (segStart + segDur > target.gapEnd) {
       segStart = target.gapEnd - segDur;
     }
     segStart = round2(Math.max(target.gapStart, segStart));
     const segEnd = round2(Math.min(target.gapEnd, segStart + segDur));
-    if (segEnd - segStart < MIN_SEG_LEN) return;
+    if (segEnd - segStart < MIN_SEG_LEN) return null;
+    return { start: segStart, end: segEnd, dur: segDur };
+  }
+
+  function createFxSegmentRange(segStart, segEnd) {
+    const start = round2(segStart);
+    const end = round2(segEnd);
+    if (end - start < MIN_SEG_LEN) return;
 
     pushHistory();
     const seg = {
       id: state.nextId++,
-      start: segStart,
-      end: segEnd,
+      start,
+      end,
       mode: "custom",
       hooks: cloneHooks(state.globalHooks),
     };
@@ -1581,6 +1588,127 @@
     sortSegments();
     selectItem("fx", seg.id);
     renderAll();
+  }
+
+  function createFxSegmentInTarget(target, requestedDur) {
+    const range = computeFxRangeInTarget(target, requestedDur);
+    if (!range) return;
+    state.lastFxDuration = range.dur;
+    createFxSegmentRange(range.start, range.end);
+  }
+
+  function getClipBoundsForMatch() {
+    const { type, id } = state.selection || {};
+    if (type === "v1") {
+      const c = state.v1.find((x) => x.id === id);
+      if (c) return [v1ClipStart(c), v1ClipEnd(c)];
+    } else if (type === "v2") {
+      const c = state.v2.find((x) => x.id === id);
+      if (c) {
+        const s = Math.max(0, Number(c.timeline_start) || 0);
+        return [s, s + v2EffDur(c)];
+      }
+    } else if (isAudioTrack(type)) {
+      const c = getAudioTrackArray(type).find((x) => x.id === id);
+      if (c) {
+        const s = Math.max(0, Number(c.timeline_start) || 0);
+        return [s, s + a1EffDur(c)];
+      }
+    }
+
+    const t = state.playheadSec;
+    const eps = 1e-6;
+    const tracks = [
+      state.v1.map((c) => [v1ClipStart(c), v1ClipEnd(c)]),
+      state.v2.map((c) => {
+        const s = Math.max(0, Number(c.timeline_start) || 0);
+        return [s, s + v2EffDur(c)];
+      }),
+      ...AUDIO_TRACKS.map((track) =>
+        getAudioTrackArray(track).map((c) => {
+          const s = Math.max(0, Number(c.timeline_start) || 0);
+          return [s, s + a1EffDur(c)];
+        })
+      ),
+    ];
+    for (const windows of tracks) {
+      for (const [s, e] of windows) {
+        if (t >= s - eps && t <= e + eps) return [s, e];
+      }
+    }
+    return null;
+  }
+
+  function getFxFillRanges(target) {
+    if (!target) return { clip: null, left: null, right: null, gap: null };
+    let clipRange = null;
+    const clipBounds = getClipBoundsForMatch();
+    if (clipBounds) {
+      const start = round2(Math.max(target.gapStart, clipBounds[0]));
+      const end = round2(Math.min(target.gapEnd, clipBounds[1]));
+      if (end - start >= MIN_SEG_LEN) {
+        clipRange = { start, end };
+      }
+    }
+
+    const playhead = round2(state.playheadSec);
+    const left = (playhead <= target.gapEnd + 1e-6 && playhead - target.gapStart >= MIN_SEG_LEN)
+      ? { start: round2(target.gapStart), end: round2(Math.min(target.gapEnd, playhead)) }
+      : null;
+    const right = (playhead >= target.gapStart - 1e-6 && target.gapEnd - playhead >= MIN_SEG_LEN)
+      ? { start: round2(Math.max(target.gapStart, playhead)), end: round2(target.gapEnd) }
+      : null;
+    const gap = (target.gapEnd - target.gapStart >= MIN_SEG_LEN)
+      ? { start: round2(target.gapStart), end: round2(target.gapEnd) }
+      : null;
+
+    return { clip: clipRange, left, right, gap };
+  }
+
+  function updateFxDurationRangePreview() {
+    const rangeEl = $("fx-dur-range");
+    if (!rangeEl || !pendingFxTarget) return;
+    const input = $("fx-dur-input");
+    const raw = input ? Number(input.value) : NaN;
+    const reqDur = Number.isFinite(raw) && raw > 0 ? raw : (state.lastFxDuration || 2.0);
+    const range = computeFxRangeInTarget(pendingFxTarget, reqDur);
+    rangeEl.textContent = range
+      ? `${range.start.toFixed(2)}s – ${range.end.toFixed(2)}s`
+      : "—";
+  }
+
+  function updateFxFillButtons(target) {
+    const ranges = getFxFillRanges(target);
+    const clipBtn = $("fx-fill-clip-btn");
+    const leftBtn = $("fx-fill-left-btn");
+    const rightBtn = $("fx-fill-right-btn");
+    const gapBtn = $("fx-fill-gap-btn");
+
+    if (clipBtn) {
+      clipBtn.disabled = !ranges.clip;
+      clipBtn.title = ranges.clip
+        ? `Match clip (${ranges.clip.start.toFixed(2)}s – ${ranges.clip.end.toFixed(2)}s)`
+        : "No V1/V2/A1 clip selected or under playhead in this gap";
+    }
+    if (leftBtn) {
+      leftBtn.disabled = !ranges.left;
+      leftBtn.title = ranges.left
+        ? `Fill gap start to playhead (${ranges.left.start.toFixed(2)}s – ${ranges.left.end.toFixed(2)}s)`
+        : `Playhead must be at least ${MIN_SEG_LEN.toFixed(2)}s after gap start`;
+    }
+    if (rightBtn) {
+      rightBtn.disabled = !ranges.right;
+      rightBtn.title = ranges.right
+        ? `Fill playhead to gap end (${ranges.right.start.toFixed(2)}s – ${ranges.right.end.toFixed(2)}s)`
+        : `Playhead must be at least ${MIN_SEG_LEN.toFixed(2)}s before gap end`;
+    }
+    if (gapBtn) {
+      gapBtn.disabled = !ranges.gap;
+      gapBtn.textContent = `Entire Gap (${target.maxGap.toFixed(2)}s)`;
+      gapBtn.title = ranges.gap
+        ? `Fill entire gap (${ranges.gap.start.toFixed(2)}s – ${ranges.gap.end.toFixed(2)}s)`
+        : "No free gap available";
+    }
   }
 
   function openFxDurationModal(target) {
@@ -1596,6 +1724,8 @@
     input.max = String(target.maxGap);
     const initial = round2(clamp(state.lastFxDuration || 2.0, MIN_SEG_LEN, target.maxGap));
     input.value = initial.toFixed(2);
+    updateFxDurationRangePreview();
+    updateFxFillButtons(target);
     modal.classList.remove("hidden");
     input.focus();
     input.select();
@@ -6173,6 +6303,7 @@
       });
     }
     if ($("fx-dur-input")) {
+      $("fx-dur-input").addEventListener("input", updateFxDurationRangePreview);
       $("fx-dur-input").addEventListener("keydown", (e) => {
         if (e.key === "Enter") {
           e.preventDefault();
@@ -6183,13 +6314,28 @@
     document.querySelectorAll("#fx-duration-modal .fx-dur-chip").forEach((btn) => {
       btn.addEventListener("click", () => {
         if (!pendingFxTarget) return;
-        const val = btn.dataset.dur === "fill"
-          ? pendingFxTarget.maxGap
-          : Math.min(pendingFxTarget.maxGap, Number(btn.dataset.dur));
+        const val = Math.min(pendingFxTarget.maxGap, Number(btn.dataset.dur));
         if ($("fx-dur-input")) {
           $("fx-dur-input").value = round2(clamp(val, MIN_SEG_LEN, pendingFxTarget.maxGap)).toFixed(2);
+          updateFxDurationRangePreview();
         }
         confirmFxDurationModal();
+      });
+    });
+    [
+      ["fx-fill-clip-btn", "clip"],
+      ["fx-fill-left-btn", "left"],
+      ["fx-fill-right-btn", "right"],
+      ["fx-fill-gap-btn", "gap"],
+    ].forEach(([btnId, rangeKey]) => {
+      const btn = $(btnId);
+      if (!btn) return;
+      btn.addEventListener("click", () => {
+        if (!pendingFxTarget) return;
+        const range = getFxFillRanges(pendingFxTarget)[rangeKey];
+        if (!range) return;
+        closeFxDurationModal();
+        createFxSegmentRange(range.start, range.end);
       });
     });
     $("nle-clear-fx-btn").addEventListener("click", () => {
