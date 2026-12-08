@@ -637,7 +637,7 @@ def _build_audio_prep_chain(
     """Build an FFmpeg audio filter chain for trim, reverse, speed, volume, and delay."""
     chain = (
         f"[{inp_idx}:a]atrim=start={in_s:.6f}:end={out_s:.6f},asetpts=PTS-STARTPTS,"
-        f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,aresample=async=1"
+        f"aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
     )
     if reverse:
         chain += ",areverse,asetpts=PTS-STARTPTS"
@@ -899,7 +899,7 @@ def _assemble_nle_timeline(
         if c["reverse"]:
             v_chain += ",reverse,setpts=PTS-STARTPTS"
         if abs(speed - 1.0) > 1e-4:
-            v_chain += f",setpts=PTS/{speed:.6f}"
+            v_chain += f",setpts=PTS/{speed:.6f},fps=30"
         if c["flip_h"]:
             v_chain += ",hflip"
         if c["flip_v"]:
@@ -1007,19 +1007,24 @@ def _assemble_nle_timeline(
         y_pos = c["y"]
 
         if c.get("has_video", True):
-            v2_chain = f"[{inp_idx}:v]trim=start={in_s:.6f}:end={out_s:.6f},setpts=PTS-STARTPTS"
+            v2_chain = (
+                f"[{inp_idx}:v]trim=start={in_s:.6f}:end={out_s:.6f},setpts=PTS-STARTPTS,"
+                f"scale={scaled_w}:-2,setsar=1,fps=30"
+            )
         else:
             seg_dur = out_s - in_s
-            v2_chain = f"color=c=black:s={canvas_w}x{canvas_h}:r=30:d={seg_dur:.6f},format=yuv420p,setsar=1"
+            v2_chain = (
+                f"color=c=black:s={canvas_w}x{canvas_h}:r=30:d={seg_dur:.6f},"
+                f"format=yuv420p,setsar=1,scale={scaled_w}:-2,fps=30"
+            )
         if c["reverse"]:
             v2_chain += ",reverse,setpts=PTS-STARTPTS"
         if abs(speed - 1.0) > 1e-4:
-            v2_chain += f",setpts=PTS/{speed:.6f}"
+            v2_chain += f",setpts=PTS/{speed:.6f},fps=30"
         if c["flip_h"]:
             v2_chain += ",hflip"
         if c["flip_v"]:
             v2_chain += ",vflip"
-        v2_chain += f",scale={scaled_w}:-2,fps=30"
 
         v2_lbl = f"[v2_{j}]"
         v_next = f"[v_after_v2_{j}]"

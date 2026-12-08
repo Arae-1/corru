@@ -1352,20 +1352,23 @@
     const count = 5 + Math.floor(Math.random() * 3); // 5-7 chunks
     const chunks = [];
     const speeds = [0.6, 0.75, 1.0, 1.25, 1.5, 1.8, 2.2];
+    const maxMosh = 1 + Math.floor(Math.random() * 2); // at most 1-2 mosh cuts
+    let moshCount = 0;
 
     for (let i = 0; i < count; i++) {
-      const chunkLen = clamp(0.18 + Math.random() * 0.47, 0.18, Math.min(0.65, span));
-      const maxStart = Math.max(src.in_sec, src.out_sec - chunkLen);
+      const chunkLen = clamp(0.25 + Math.random() * 0.50, 0.25, Math.min(0.75, span));
+      const maxStart = Math.max(src.in_sec, round2(src.out_sec - chunkLen));
       const startOffset = src.in_sec + Math.random() * (maxStart - src.in_sec);
       const inSec = round2(startOffset);
       const outSec = round2(Math.min(src.out_sec, inSec + chunkLen));
-      if (outSec - inSec < MIN_CLIP_LEN) continue;
+      if (outSec - inSec < 0.20) continue;
 
       const speed = speeds[Math.floor(Math.random() * speeds.length)];
-      const repeat = Math.random() < 0.35 ? 1 + Math.floor(Math.random() * 3) : 1;
+      const repeat = Math.random() < 0.35 ? 2 : 1;
       const reverse = Math.random() < 0.35;
       const flipH = Math.random() < 0.25;
-      const moshAfter = i < count - 1 && Math.random() < 0.35;
+      const moshAfter = moshCount < maxMosh && i < count - 1 && Math.random() < 0.35;
+      if (moshAfter) moshCount++;
 
       chunks.push({
         id: state.nextId++,
@@ -1384,7 +1387,7 @@
         flip_v: false,
         mute: src.mute,
         mosh_after: moshAfter,
-        bloom: 0.75,
+        bloom: 0.45,
       });
     }
 
@@ -1392,7 +1395,7 @@
     let cursor = v1ClipStart(src);
     for (const chunk of chunks) {
       chunk.timeline_start = round2(cursor);
-      cursor += v1EffDur(chunk);
+      cursor = round2(chunk.timeline_start + v1EffDur(chunk));
     }
     if (targetIdx < state.v1.length - 1) {
       const nextStart = v1ClipStart(state.v1[targetIdx + 1]);
@@ -1407,6 +1410,7 @@
     state.v1.splice(targetIdx, 1, ...chunks);
     selectItem("v1", chunks[0].id);
     renderAll();
+    syncSourcePreviewToPlayhead(false);
   }
 
   // --- Selection, Duplicate, Delete ---
@@ -1800,6 +1804,10 @@
       }
     }
     renderPreviewFrame();
+  }
+
+  function syncSourcePreviewToPlayhead(autoPlay = false) {
+    seekSequenceTo(state.playheadSec, autoPlay);
   }
 
   function toggleSyncAB() {
@@ -2960,6 +2968,10 @@
     renderPreviewFrame();
   }
 
+  function syncSourcePreviewToPlayhead(autoPlay = false) {
+    seekSequenceTo(state.playheadSec, autoPlay);
+  }
+
   // --- Backend API ---
 
   async function loadState(selectedInput) {
@@ -3811,9 +3823,6 @@
     });
     $("nle-split-btn").addEventListener("click", splitAtPlayhead);
     $("nle-mosh-seam-btn").addEventListener("click", toggleMoshSeam);
-    $("nle-ytp-chop-btn").addEventListener("click", () => {
-      autoYtpChop(state.selection.type === "v1" ? state.selection.id : null);
-    });
     $("nle-global-btn").addEventListener("click", () => {
       selectItem(null, null);
       switchDockTab("hooks");
