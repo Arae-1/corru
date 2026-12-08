@@ -174,6 +174,7 @@
     dragState: null,
     outputFilename: "",
     activeTab: "transcode",
+    lastFxDuration: 2.0,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -1212,34 +1213,90 @@
     state.segments.sort((a, b) => a.start - b.start);
   }
 
-  function addFxSegment() {
-    const dur = getTimelineDuration();
-    sortSegments();
-    let start = clamp(state.playheadSec, 0, Math.max(0, dur - MIN_SEG_LEN));
-    let end = Math.min(dur, start + Math.max(0.5, dur * 0.25));
+  let pendingFxTarget = null;
 
+  function findFreeFxGaps(dur) {
+    const gaps = [];
+    let cursor = 0;
     for (const seg of state.segments) {
-      if (start >= seg.start && start < seg.end) {
-        start = seg.end;
+      const s = clamp(seg.start, 0, dur);
+      const e = clamp(seg.end, 0, dur);
+      if (s - cursor >= MIN_SEG_LEN) {
+        gaps.push({ start: cursor, end: s });
+      }
+      cursor = Math.max(cursor, e);
+    }
+    if (dur - cursor >= MIN_SEG_LEN) {
+      gaps.push({ start: cursor, end: dur });
+    }
+    return gaps;
+  }
+
+  function resolveFxTarget(anchorSec) {
+    const dur = getTimelineDuration();
+    if (dur < MIN_SEG_LEN) return null;
+    sortSegments();
+    const t = clamp(anchorSec, 0, dur);
+    const gaps = findFreeFxGaps(dur);
+    if (gaps.length === 0) {
+      return { splitLongest: true, t };
+    }
+    const containing = gaps.find((g) => t >= g.start && t <= g.end);
+    const chosen = containing || gaps.find((g) => g.start >= t) || gaps[0];
+    const anchor = containing ? t : chosen.start;
+    return {
+      gapStart: chosen.start,
+      gapEnd: chosen.end,
+      anchor,
+      maxGap: round2(chosen.end - chosen.start),
+    };
+  }
+
+  function splitLongestFxSegment(t) {
+    let longest = null;
+    let longestLen = 0;
+    for (const seg of state.segments) {
+      const len = seg.end - seg.start;
+      if (len >= MIN_SEG_LEN * 2 && len > longestLen) {
+        longest = seg;
+        longestLen = len;
       }
     }
-    if (start >= dur - MIN_SEG_LEN) {
-      start = 0;
-      for (const seg of state.segments) {
-        if (seg.start - start >= MIN_SEG_LEN) break;
-        start = seg.end;
-      }
+    if (!longest) return;
+    const splitAt = (t > longest.start + MIN_SEG_LEN && t < longest.end - MIN_SEG_LEN)
+      ? round2(t)
+      : round2((longest.start + longest.end) / 2);
+    pushHistory();
+    const right = {
+      id: state.nextId++,
+      start: splitAt,
+      end: longest.end,
+      mode: longest.mode,
+      hooks: cloneHooks(longest.hooks),
+    };
+    longest.end = splitAt;
+    state.segments.push(right);
+    sortSegments();
+    selectItem("fx", right.id);
+    renderAll();
+  }
+
+  function createFxSegmentInTarget(target, requestedDur) {
+    const segDur = round2(clamp(requestedDur, MIN_SEG_LEN, target.maxGap));
+    state.lastFxDuration = segDur;
+    let segStart = target.anchor;
+    if (segStart + segDur > target.gapEnd) {
+      segStart = target.gapEnd - segDur;
     }
-    if (start >= dur - MIN_SEG_LEN) return;
-    const nextSeg = state.segments.find((s) => s.start > start);
-    end = Math.min(dur, nextSeg ? nextSeg.start : dur, start + Math.max(0.5, dur * 0.25));
-    if (end - start < MIN_SEG_LEN) return;
+    segStart = round2(Math.max(target.gapStart, segStart));
+    const segEnd = round2(Math.min(target.gapEnd, segStart + segDur));
+    if (segEnd - segStart < MIN_SEG_LEN) return;
 
     pushHistory();
     const seg = {
       id: state.nextId++,
-      start: round2(start),
-      end: round2(end),
+      start: segStart,
+      end: segEnd,
       mode: "custom",
       hooks: cloneHooks(state.globalHooks),
     };
@@ -1247,6 +1304,56 @@
     sortSegments();
     selectItem("fx", seg.id);
     renderAll();
+  }
+
+  function openFxDurationModal(target) {
+    pendingFxTarget = target;
+    const modal = $("fx-duration-modal");
+    const input = $("fx-dur-input");
+    const maxHint = $("fx-dur-max");
+    if (!modal || !input) {
+      createFxSegmentInTarget(target, state.lastFxDuration || 2.0);
+      return;
+    }
+    if (maxHint) maxHint.textContent = `Max: ${target.maxGap.toFixed(2)}s`;
+    input.max = String(target.maxGap);
+    const initial = round2(clamp(state.lastFxDuration || 2.0, MIN_SEG_LEN, target.maxGap));
+    input.value = initial.toFixed(2);
+    modal.classList.remove("hidden");
+    input.focus();
+    input.select();
+  }
+
+  function closeFxDurationModal() {
+    pendingFxTarget = null;
+    const modal = $("fx-duration-modal");
+    if (modal) modal.classList.add("hidden");
+  }
+
+  function confirmFxDurationModal() {
+    if (!pendingFxTarget) {
+      closeFxDurationModal();
+      return;
+    }
+    const target = pendingFxTarget;
+    const input = $("fx-dur-input");
+    const raw = input ? Number(input.value) : NaN;
+    const reqDur = Number.isFinite(raw) && raw > 0 ? raw : (state.lastFxDuration || 2.0);
+    closeFxDurationModal();
+    createFxSegmentInTarget(target, reqDur);
+  }
+
+  function addFxSegment(anchorSec) {
+    const t = typeof anchorSec === "number" && Number.isFinite(anchorSec)
+      ? anchorSec
+      : state.playheadSec;
+    const target = resolveFxTarget(t);
+    if (!target) return;
+    if (target.splitLongest) {
+      splitLongestFxSegment(target.t);
+      return;
+    }
+    openFxDurationModal(target);
   }
 
   function splitClipAtTime(trackType, clip, t) {
@@ -2495,7 +2602,7 @@
         label: "Add FX Here",
         onClick: () => {
           seekSequenceTo(clickSec);
-          addFxSegment();
+          addFxSegment(clickSec);
         },
       });
     }
@@ -4208,6 +4315,15 @@
         return;
       }
 
+      const fxModal = $("fx-duration-modal");
+      if (fxModal && !fxModal.classList.contains("hidden")) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeFxDurationModal();
+        }
+        return;
+      }
+
       if (e.key === "Escape") {
         closeAllMenus();
         return;
@@ -4652,7 +4768,38 @@
       switchDockTab("hooks");
     });
     $("hooks-done-btn").addEventListener("click", () => selectItem(null, null));
-    $("nle-add-fx-btn").addEventListener("click", addFxSegment);
+    $("nle-add-fx-btn").addEventListener("click", () => addFxSegment());
+    if ($("fx-dur-confirm-btn")) {
+      $("fx-dur-confirm-btn").addEventListener("click", confirmFxDurationModal);
+    }
+    if ($("fx-dur-cancel-btn")) {
+      $("fx-dur-cancel-btn").addEventListener("click", closeFxDurationModal);
+    }
+    if ($("fx-duration-modal")) {
+      $("fx-duration-modal").addEventListener("click", (e) => {
+        if (e.target === $("fx-duration-modal")) closeFxDurationModal();
+      });
+    }
+    if ($("fx-dur-input")) {
+      $("fx-dur-input").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          confirmFxDurationModal();
+        }
+      });
+    }
+    document.querySelectorAll("#fx-duration-modal .fx-dur-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (!pendingFxTarget) return;
+        const val = btn.dataset.dur === "fill"
+          ? pendingFxTarget.maxGap
+          : Math.min(pendingFxTarget.maxGap, Number(btn.dataset.dur));
+        if ($("fx-dur-input")) {
+          $("fx-dur-input").value = round2(clamp(val, MIN_SEG_LEN, pendingFxTarget.maxGap)).toFixed(2);
+        }
+        confirmFxDurationModal();
+      });
+    });
     $("nle-clear-fx-btn").addEventListener("click", () => {
       if (state.segments.length === 0) return;
       pushHistory();
