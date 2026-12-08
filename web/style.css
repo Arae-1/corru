@@ -747,6 +747,28 @@ input[type="checkbox"] {
   background: rgba(239, 68, 68, 0.12);
 }
 
+.media-preview-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  flex-shrink: 0;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+  cursor: pointer;
+  transition: border-color 0.12s, color 0.12s, background 0.12s;
+}
+
+.media-preview-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-dim);
+}
+
 /* --- Monitor Stage --- */
 
 .monitor-stage {
@@ -2492,4 +2514,56 @@ input[type="range"]::-moz-range-thumb {
   justify-content: flex-end;
   gap: 8px;
   padding-top: 2px;
+}
+
+.media-preview-card {
+  max-width: 680px;
+}
+
+.media-preview-card .modal-header {
+  align-items: center;
+}
+
+.media-preview-card .modal-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+.modal-close-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  padding: 2px 6px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.modal-close-btn:hover {
+  color: var(--text);
+  border-color: var(--border);
+  background: var(--panel-hover);
+}
+
+.media-preview-body {
+  align-items: center;
+  justify-content: center;
+}
+
+#media-preview-video {
+  width: 100%;
+  max-height: 62vh;
+  border-radius: 6px;
+  background: #000;
+  outline: none;
+}
+
+#media-preview-audio {
+  width: 100%;
+  outline: none;
 }

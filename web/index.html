@@ -722,6 +722,24 @@
     </div>
   </div>
 
+  <div id="media-preview-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="media-preview-title">
+    <div class="modal-card media-preview-card">
+      <div class="modal-header">
+        <h3 id="media-preview-title" class="modal-title">Clip Preview</h3>
+        <button type="button" id="media-preview-close-btn" class="modal-close-btn" title="Close preview" aria-label="Close preview">&times;</button>
+      </div>
+      <div class="modal-body media-preview-body">
+        <video id="media-preview-video" controls preload="metadata"></video>
+        <audio id="media-preview-audio" controls preload="metadata" class="hidden"></audio>
+      </div>
+      <div class="modal-footer media-preview-footer">
+        <button type="button" id="media-preview-add-v1" class="btn btn-sm">+ V1</button>
+        <button type="button" id="media-preview-add-v2" class="btn btn-sm">+ V2</button>
+        <button type="button" id="media-preview-add-a1" class="btn btn-sm">+ A1</button>
+      </div>
+    </div>
+  </div>
+
   <div id="nle-context-menu" class="context-menu hidden" role="menu"></div>
 
   <script src="/app.js"></script>

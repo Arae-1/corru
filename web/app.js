@@ -1220,6 +1220,71 @@
 
   // --- Media Bin ---
 
+  let previewMediaItem = null;
+
+  function openMediaPreviewModal(item) {
+    const modal = $("media-preview-modal");
+    if (!modal || !item) return;
+    previewMediaItem = item;
+    const titleEl = $("media-preview-title");
+    if (titleEl) {
+      const durStr = item.duration > 0 ? ` (${item.duration.toFixed(2)}s)` : "";
+      titleEl.textContent = `${item.name}${durStr}`;
+    }
+    const vid = $("media-preview-video");
+    const aud = $("media-preview-audio");
+    if (vid) {
+      vid.pause();
+      vid.removeAttribute("src");
+      vid.load();
+    }
+    if (aud) {
+      aud.pause();
+      aud.removeAttribute("src");
+      aud.load();
+    }
+    const isAudio = item.media_type === "audio";
+    if (isAudio) {
+      if (vid) vid.classList.add("hidden");
+      if (aud) {
+        aud.classList.remove("hidden");
+        if (item.url) {
+          aud.src = item.url;
+          aud.play().catch(() => {});
+        }
+      }
+    } else {
+      if (aud) aud.classList.add("hidden");
+      if (vid) {
+        vid.classList.remove("hidden");
+        if (item.url) {
+          vid.src = item.url;
+          vid.play().catch(() => {});
+        }
+      }
+    }
+    modal.classList.remove("hidden");
+  }
+
+  function closeMediaPreviewModal() {
+    const modal = $("media-preview-modal");
+    if (!modal) return;
+    const vid = $("media-preview-video");
+    const aud = $("media-preview-audio");
+    if (vid) {
+      vid.pause();
+      vid.removeAttribute("src");
+      vid.load();
+    }
+    if (aud) {
+      aud.pause();
+      aud.removeAttribute("src");
+      aud.load();
+    }
+    modal.classList.add("hidden");
+    previewMediaItem = null;
+  }
+
   function getInputMetaByPath(path) {
     return state.inputs.find((i) => i.path === path) || null;
   }
@@ -1261,6 +1326,18 @@
         top.append(typeBadge);
       }
 
+      const previewBtn = document.createElement("button");
+      previewBtn.type = "button";
+      previewBtn.className = "media-preview-btn";
+      previewBtn.title = "Preview clip";
+      previewBtn.setAttribute("aria-label", `Preview ${item.name}`);
+      previewBtn.innerHTML =
+        '<svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><polygon points="3,2 10,6 3,10"/></svg>';
+      previewBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openMediaPreviewModal(item);
+      });
+
       const nameEl = document.createElement("span");
       nameEl.className = "media-bin-name";
       nameEl.textContent = item.name;
@@ -1270,7 +1347,7 @@
       durEl.className = "media-bin-dur";
       durEl.textContent = item.duration > 0 ? `${item.duration.toFixed(2)}s` : "-";
 
-      top.append(nameEl, durEl);
+      top.append(previewBtn, nameEl, durEl);
 
       const actions = document.createElement("div");
       actions.className = "media-bin-actions";
@@ -5577,6 +5654,16 @@
         return;
       }
 
+      const previewModal = $("media-preview-modal");
+      if (previewModal && !previewModal.classList.contains("hidden")) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          closeMediaPreviewModal();
+        }
+        return;
+      }
+
       if (e.key === "Escape") {
         closeAllMenus();
         return;
@@ -6054,6 +6141,35 @@
     if ($("fx-duration-modal")) {
       $("fx-duration-modal").addEventListener("click", (e) => {
         if (e.target === $("fx-duration-modal")) closeFxDurationModal();
+      });
+    }
+    if ($("media-preview-close-btn")) {
+      $("media-preview-close-btn").addEventListener("click", closeMediaPreviewModal);
+    }
+    if ($("media-preview-modal")) {
+      $("media-preview-modal").addEventListener("click", (e) => {
+        if (e.target === $("media-preview-modal")) closeMediaPreviewModal();
+      });
+    }
+    if ($("media-preview-add-v1")) {
+      $("media-preview-add-v1").addEventListener("click", () => {
+        if (!previewMediaItem) return;
+        addV1Clip(previewMediaItem.path);
+        closeMediaPreviewModal();
+      });
+    }
+    if ($("media-preview-add-v2")) {
+      $("media-preview-add-v2").addEventListener("click", () => {
+        if (!previewMediaItem) return;
+        addV2Clip(previewMediaItem.path, state.playheadSec);
+        closeMediaPreviewModal();
+      });
+    }
+    if ($("media-preview-add-a1")) {
+      $("media-preview-add-a1").addEventListener("click", () => {
+        if (!previewMediaItem) return;
+        addAudioClip("a1", previewMediaItem.path, state.playheadSec);
+        closeMediaPreviewModal();
       });
     }
     if ($("fx-dur-input")) {
