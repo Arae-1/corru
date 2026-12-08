@@ -107,6 +107,12 @@
           </div>
         </div>
       </nav>
+      <span class="menubar-sep" aria-hidden="true"></span>
+      <div class="menubar-tabs" role="tablist" aria-label="Workspace View">
+        <button type="button" class="tab active" data-tab="transcode">NLE</button>
+        <button type="button" class="tab" data-tab="projects">Projects</button>
+        <button type="button" class="tab" data-tab="help">Help</button>
+      </div>
     </div>
 
     <div class="menubar-right">
@@ -117,16 +123,8 @@
   </header>
 
   <main class="workspace">
-    <div class="tabs-row">
-      <div class="tabs">
-        <button type="button" class="tab active" data-tab="transcode">NLE</button>
-        <button type="button" class="tab" data-tab="projects">Projects</button>
-        <button type="button" class="tab" data-tab="help">Reference</button>
-      </div>
-    </div>
-
     <div id="tab-transcode" class="tab-content active">
-      <section class="upper-stage">
+      <section class="nle-top-stage">
         <aside class="panel media-bin" id="media-bin">
           <div class="media-bin-header">
             <span class="panel-title">Media Bin</span>
@@ -151,21 +149,35 @@
             <div class="player-card">
               <div class="player-header">
                 <span>Output</span>
-                <a id="download-link" class="download-link hidden" download>Download</a>
               </div>
-              <video id="output-video" controls preload="metadata"></video>
+              <div class="player-wrap">
+                <video id="output-video" controls preload="metadata"></video>
+              </div>
             </div>
           </div>
 
           <div class="transport-bar" id="transport-bar">
-            <div class="transport-controls">
-              <button type="button" id="transport-play-btn" class="btn btn-sm transport-play">Play</button>
-              <button type="button" id="transport-step-back-btn" class="btn btn-sm" title="Step -1 frame">Step -</button>
-              <button type="button" id="transport-step-fwd-btn" class="btn btn-sm" title="Step +1 frame">Step +</button>
-              <button type="button" id="transport-sync-btn" class="btn btn-sm toggle-btn">Sync A/B</button>
-              <button type="button" id="transport-loop-btn" class="btn btn-sm toggle-btn">Loop</button>
+            <div class="transport-left">
+              <div class="transport-controls">
+                <button type="button" id="transport-play-btn" class="btn btn-sm transport-play">Play</button>
+                <button type="button" id="transport-step-back-btn" class="btn btn-sm" title="Step -1 frame">Step -</button>
+                <button type="button" id="transport-step-fwd-btn" class="btn btn-sm" title="Step +1 frame">Step +</button>
+                <button type="button" id="transport-sync-btn" class="btn btn-sm toggle-btn">Sync A/B</button>
+                <button type="button" id="transport-loop-btn" class="btn btn-sm toggle-btn">Loop</button>
+              </div>
+              <span id="transport-timecode" class="transport-timecode">00:00.00 / 00:00.00</span>
             </div>
-            <span id="transport-timecode" class="transport-timecode">00:00.00 / 00:00.00</span>
+            <div class="transport-right">
+              <div class="metrics-inline" aria-label="Render Metrics">
+                <span class="metric-pill"><span>PSNR</span><strong id="metric-psnr">-</strong></span>
+                <span class="metric-pill"><span>SSIM</span><strong id="metric-ssim">-</strong></span>
+                <span class="metric-pill"><span>RMS</span><strong id="metric-audrms">-</strong></span>
+                <span class="metric-pill"><span>Size</span><strong id="metric-size">-</strong></span>
+                <span class="metric-pill"><span>Dur</span><strong id="metric-duration">-</strong></span>
+              </div>
+              <a id="download-link" class="btn btn-sm download-link hidden" download>Download</a>
+              <button type="button" id="log-toggle-btn" class="btn btn-sm" title="Toggle FFmpeg Log">Log</button>
+            </div>
           </div>
 
           <div id="transcode-progress" class="transcode-progress hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
@@ -175,19 +187,342 @@
             <span id="transcode-progress-label" class="transcode-progress-label">Preparing 0%</span>
           </div>
 
-          <div class="metrics-bar">
-            <div class="metric"><span>PSNR</span><strong id="metric-psnr">-</strong></div>
-            <div class="metric"><span>SSIM</span><strong id="metric-ssim">-</strong></div>
-            <div class="metric"><span>AudRMS</span><strong id="metric-audrms">-</strong></div>
-            <div class="metric"><span>Size</span><strong id="metric-size">-</strong></div>
-            <div class="metric"><span>Duration</span><strong id="metric-duration">-</strong></div>
-          </div>
-
-          <details id="log-details" class="log-box">
+          <details id="log-details" class="log-drawer">
             <summary>FFmpeg Log</summary>
             <pre id="log-output" class="log-pre"></pre>
           </details>
         </div>
+
+        <aside class="panel right-dock" id="right-dock">
+          <div class="dock-tabs" id="dock-tabs" role="tablist">
+            <button type="button" class="dock-tab active" data-dock="inspector" role="tab" aria-selected="true">Inspector</button>
+            <button type="button" class="dock-tab" data-dock="hooks" role="tab" aria-selected="false">Hooks (34)</button>
+            <button type="button" class="dock-tab" data-dock="elf" role="tab" aria-selected="false">ELF &amp; Codec</button>
+          </div>
+
+          <div class="dock-body">
+            <div id="dock-inspector" class="dock-panel active" role="tabpanel">
+              <div id="inspector-empty" class="inspector-empty">No selection</div>
+
+              <div class="nle-inspector hidden" id="v1-inspector">
+                <div class="insp-header">
+                  <span id="v1-inspector-label" class="nle-inspector-id">V1 #1</span>
+                  <div class="insp-header-actions">
+                    <button type="button" id="v1-snap-left-btn" class="btn btn-sm" title="Snap clip left to close gap">Snap &larr;</button>
+                    <button type="button" id="v1-close-gaps-btn" class="btn btn-sm" title="Ripple-close all V1 gaps">Close Gaps</button>
+                    <button type="button" id="v1-move-left-btn" class="btn btn-sm" title="Move left">&#x25C0;</button>
+                    <button type="button" id="v1-move-right-btn" class="btn btn-sm" title="Move right">&#x25B6;</button>
+                    <button type="button" id="v1-dup-btn" class="btn btn-sm" title="Duplicate">Dup</button>
+                    <button type="button" id="v1-ytp-btn" class="btn btn-sm btn-amber" title="Slice into rapid YTP sequence">Auto-YTP Chop</button>
+                    <button type="button" id="v1-delete-btn" class="btn btn-sm nle-seg-delete" aria-label="Delete V1 clip">&times;</button>
+                  </div>
+                </div>
+                <div class="ytp-quick-bar">
+                  <button type="button" id="v1-qa-rev" class="btn btn-sm" title="Toggle reverse (R)">Reverse [R]</button>
+                  <button type="button" id="v1-qa-half" class="btn btn-sm" title="Set speed to 0.5x">0.5&times;</button>
+                  <button type="button" id="v1-qa-double" class="btn btn-sm" title="Set speed to 2x">2&times;</button>
+                  <button type="button" id="v1-qa-stutter" class="btn btn-sm" title="Set repeat to 3x">Stutter 3&times;</button>
+                  <button type="button" id="v1-qa-earrape" class="btn btn-sm" title="Set volume to 300%">Earrape 3&times;</button>
+                  <button type="button" id="v1-qa-fliph" class="btn btn-sm" title="Toggle horizontal flip">Flip H</button>
+                  <button type="button" id="v1-qa-chop" class="btn btn-sm btn-amber" title="Slice into rapid YTP sequence">YTP Chop</button>
+                </div>
+                <div class="insp-grid">
+                  <label class="nle-insp-field">
+                    <span>In (s)</span>
+                    <input type="number" id="v1-in-input" min="0" step="0.05" />
+                  </label>
+                  <label class="nle-insp-field">
+                    <span>Out (s)</span>
+                    <input type="number" id="v1-out-input" min="0.05" step="0.05" />
+                  </label>
+                  <label class="nle-insp-field">
+                    <span>Speed</span>
+                    <input type="number" id="v1-speed-input" min="0.25" max="4.0" step="0.05" />
+                  </label>
+                  <label class="nle-insp-field">
+                    <span>Repeat</span>
+                    <input type="number" id="v1-repeat-input" min="1" max="12" step="1" />
+                  </label>
+                  <label class="nle-insp-field">
+                    <span>Volume</span>
+                    <input type="number" id="v1-volume-input" min="0" max="4.0" step="0.05" />
+                  </label>
+                </div>
+                <div class="insp-checks">
+                  <label class="checkbox-inline"><input type="checkbox" id="v1-reverse-input" /><span>Reverse</span></label>
+                  <label class="checkbox-inline"><input type="checkbox" id="v1-pingpong-input" /><span>Ping-Pong</span></label>
+                  <label class="checkbox-inline"><input type="checkbox" id="v1-fliph-input" /><span>Flip H</span></label>
+                  <label class="checkbox-inline"><input type="checkbox" id="v1-flipv-input" /><span>Flip V</span></label>
+                  <label class="checkbox-inline"><input type="checkbox" id="v1-mute-input" /><span>Mute</span></label>
+                </div>
+              </div>
+
+              <div class="nle-inspector hidden" id="v2-inspector">
+                <div class="insp-header">
+                  <span id="v2-inspector-label" class="nle-inspector-id nle-v2-id">V2 #1</span>
+                  <div class="insp-header-actions">
+                    <button type="button" id="v2-dup-btn" class="btn btn-sm" title="Duplicate">Dup</button>
+                    <button type="button" id="v2-delete-btn" class="btn btn-sm nle-seg-delete" aria-label="Delete V2 clip">&times;</button>
+                  </div>
+                </div>
+                <div class="ytp-quick-bar">
+                  <button type="button" id="v2-qa-rev" class="btn btn-sm" title="Toggle reverse (R)">Reverse [R]</button>
+                  <button type="button" id="v2-qa-half" class="btn btn-sm" title="Set speed to 0.5x">0.5&times;</button>
+                  <button type="button" id="v2-qa-double" class="btn btn-sm" title="Set speed to 2x">2&times;</button>
+                  <button type="button" id="v2-qa-earrape" class="btn btn-sm" title="Set volume to 300%">Earrape 3&times;</button>
+                  <button type="button" id="v2-qa-fliph" class="btn btn-sm" title="Toggle horizontal flip">Flip H</button>
+                </div>
+                <div class="screen-snap-bar" id="v2-snap-bar">
+                  <button type="button" class="btn btn-sm" data-snap="fit">Fit</button>
+                  <button type="button" class="btn btn-sm" data-snap="half">50%</button>
+                  <button type="button" class="btn btn-sm" data-snap="quarter">25%</button>
+                  <button type="button" class="btn btn-sm" data-snap="center">Center</button>
+                  <button type="button" class="btn btn-sm" data-snap="tl">TL</button>
+                  <button type="button" class="btn btn-sm" data-snap="tr">TR</button>
+                  <button type="button" class="btn btn-sm" data-snap="bl">BL</button>
+                  <button type="button" class="btn btn-sm" data-snap="br">BR</button>
+                </div>
+                <div class="insp-grid">
+                  <label class="nle-insp-field">
+                    <span>Timeline Start</span>
+                    <input type="number" id="v2-start-input" min="0" step="0.05" />
+                  </label>
+                  <label class="nle-insp-field">
+                    <span>In (s)</span>
+                    <input type="number" id="v2-in-input" min="0" step="0.05" />
+                  </label>
+                  <label class="nle-insp-field">
+                    <span>Out (s)</span>
+                    <input type="number" id="v2-out-input" min="0.05" step="0.05" />
+                  </label>
+                  <label class="nle-insp-field">
+                    <span>Blend</span>
+                    <select id="v2-blend-select">
+                      <option value="normal">normal</option>
+                      <option value="difference">difference</option>
+                      <option value="screen">screen</option>
+                      <option value="multiply">multiply</option>
+                      <option value="addition">addition</option>
+                      <option value="overlay">overlay</option>
+                      <option value="exclusion">exclusion</option>
+                    </select>
+                  </label>
+                  <label class="nle-insp-field">
+                    <span>Opacity</span>
+                    <input type="number" id="v2-opacity-input" min="0" max="1" step="0.05" />
+                  </label>
+                  <label class="nle-insp-field">
+                    <span>Scale</span>
+                    <input type="number" id="v2-scale-input" min="0.1" max="2" step="0.05" />
+                  </label>
+                  <label class="nle-insp-field">
+                    <span>X</span>
+                    <input type="number" id="v2-x-input" min="0" max="1" step="0.05" />
+                  </label>
+                  <label class="nle-insp-field">
+                    <span>Y</span>
+                    <input type="number" id="v2-y-input" min="0" max="1" step="0.05" />
+                  </label>
+                  <label class="nle-insp-field">
+                    <span>Speed</span>
+                    <input type="number" id="v2-speed-input" min="0.25" max="4.0" step="0.05" />
+                  </label>
+                  <label class="nle-insp-field">
+                    <span>Volume</span>
+                    <input type="number" id="v2-volume-input" min="0" max="4.0" step="0.05" />
+                  </label>
+                </div>
+                <div class="insp-checks">
+                  <label class="checkbox-inline"><input type="checkbox" id="v2-reverse-input" /><span>Reverse</span></label>
+                  <label class="checkbox-inline"><input type="checkbox" id="v2-fliph-input" /><span>Flip H</span></label>
+                  <label class="checkbox-inline"><input type="checkbox" id="v2-flipv-input" /><span>Flip V</span></label>
+                  <label class="checkbox-inline"><input type="checkbox" id="v2-mute-input" /><span>Mute</span></label>
+                </div>
+              </div>
+
+              <div class="nle-inspector hidden" id="a1-inspector">
+                <div class="insp-header">
+                  <span id="a1-inspector-label" class="nle-inspector-id nle-a1-id">A1 #1</span>
+                  <div class="insp-header-actions">
+                    <button type="button" id="a1-dup-btn" class="btn btn-sm" title="Duplicate">Dup</button>
+                    <button type="button" id="a1-delete-btn" class="btn btn-sm nle-seg-delete" aria-label="Delete A1 clip">&times;</button>
+                  </div>
+                </div>
+                <div class="ytp-quick-bar">
+                  <button type="button" id="a1-qa-rev" class="btn btn-sm" title="Toggle reverse (R)">Reverse [R]</button>
+                  <button type="button" id="a1-qa-half" class="btn btn-sm" title="Set speed to 0.5x">0.5&times;</button>
+                  <button type="button" id="a1-qa-double" class="btn btn-sm" title="Set speed to 2x">2&times;</button>
+                  <button type="button" id="a1-qa-earrape" class="btn btn-sm" title="Set volume to 300%">Earrape 3&times;</button>
+                </div>
+                <div class="insp-grid">
+                  <label class="nle-insp-field">
+                    <span>Timeline Start</span>
+                    <input type="number" id="a1-start-input" min="0" step="0.05" />
+                  </label>
+                  <label class="nle-insp-field">
+                    <span>In (s)</span>
+                    <input type="number" id="a1-in-input" min="0" step="0.05" />
+                  </label>
+                  <label class="nle-insp-field">
+                    <span>Out (s)</span>
+                    <input type="number" id="a1-out-input" min="0.05" step="0.05" />
+                  </label>
+                  <label class="nle-insp-field">
+                    <span>Speed</span>
+                    <input type="number" id="a1-speed-input" min="0.25" max="4.0" step="0.05" />
+                  </label>
+                  <label class="nle-insp-field">
+                    <span>Volume</span>
+                    <input type="number" id="a1-volume-input" min="0" max="4.0" step="0.05" />
+                  </label>
+                </div>
+                <div class="insp-checks">
+                  <label class="checkbox-inline"><input type="checkbox" id="a1-reverse-input" /><span>Reverse</span></label>
+                </div>
+              </div>
+
+              <div class="nle-inspector hidden" id="seam-inspector">
+                <div class="insp-header">
+                  <span id="seam-inspector-label" class="nle-inspector-id nle-seam-id">Cut #1 &rarr; #2</span>
+                </div>
+                <div class="insp-checks">
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="seam-mosh-toggle" />
+                    <span>Mosh Cut</span>
+                  </label>
+                </div>
+                <label class="nle-insp-field nle-bloom-field">
+                  <span>Bloom <output id="seam-bloom-val">0.75</output></span>
+                  <input type="range" id="seam-bloom-slider" min="0" max="1" step="0.01" value="0.75" />
+                </label>
+              </div>
+
+              <div class="nle-inspector hidden" id="fx-inspector">
+                <div class="insp-header">
+                  <span id="fx-inspector-label" class="nle-inspector-id nle-fx-id">FX Seg #1</span>
+                  <div class="insp-header-actions">
+                    <button type="button" id="fx-edit-hooks-btn" class="btn btn-sm">Edit FX Hooks &rarr;</button>
+                    <button type="button" id="fx-delete-btn" class="btn btn-sm nle-seg-delete" aria-label="Delete FX segment">&times;</button>
+                  </div>
+                </div>
+                <div class="insp-grid">
+                  <label class="nle-insp-field">
+                    <span>Start (s)</span>
+                    <input type="number" id="fx-seg-start" min="0" step="0.05" />
+                  </label>
+                  <label class="nle-insp-field">
+                    <span>End (s)</span>
+                    <input type="number" id="fx-seg-end" min="0" step="0.05" />
+                  </label>
+                </div>
+                <div class="insp-checks">
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="fx-seg-clean" />
+                    <span>Clean (Bypass)</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div id="dock-hooks" class="dock-panel" role="tabpanel">
+              <div id="fx-dock-bar" class="fx-dock-bar hidden">
+                <div class="fx-dock-bar-top">
+                  <span id="fx-dock-label" class="nle-inspector-id nle-fx-id">FX Seg #1</span>
+                  <div class="insp-header-actions">
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="fx-dock-clean" />
+                      <span>Clean</span>
+                    </label>
+                    <button type="button" id="fx-dock-delete-btn" class="btn btn-sm nle-seg-delete" aria-label="Delete FX segment">&times;</button>
+                  </div>
+                </div>
+                <div class="fx-dock-times">
+                  <label class="nle-insp-field">
+                    <span>Start</span>
+                    <input type="number" id="fx-dock-start" min="0" step="0.05" />
+                  </label>
+                  <label class="nle-insp-field">
+                    <span>End</span>
+                    <input type="number" id="fx-dock-end" min="0" step="0.05" />
+                  </label>
+                </div>
+              </div>
+
+              <div class="hooks-group">
+                <div class="hooks-header">
+                  <span id="hooks-target-badge" class="hooks-target-badge">Global</span>
+                  <button type="button" id="hooks-done-btn" class="btn btn-sm hidden">Done / Global</button>
+                </div>
+                <div class="hooks-toolbar">
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="use-hooks-input" checked />
+                    <span>Enable Hooks</span>
+                  </label>
+                  <div class="global-intensity">
+                    <label for="hook-intensity">Global Intensity</label>
+                    <input type="range" id="hook-intensity" data-hook="intensity" min="0" max="4" step="0.05" value="1.0" />
+                    <output id="val-intensity">1.00</output>
+                  </div>
+                  <div class="hooks-toolbar-btns">
+                    <button type="button" id="zero-hooks-btn" class="btn btn-sm">Zero All</button>
+                    <button type="button" id="randomize-btn" class="btn btn-sm">Randomize</button>
+                    <button type="button" id="chaos-btn" class="btn btn-sm btn-amber" title="Randomize every slider">Chaos</button>
+                  </div>
+                </div>
+
+                <div class="hook-filters-row">
+                  <div class="hook-filters" id="hook-filters" role="tablist">
+                    <button type="button" class="filter-pill active" data-filter="all">All <span class="pill-count" data-count="all">(0)</span></button>
+                    <button type="button" class="filter-pill" data-filter="video">Video <span class="pill-count" data-count="video">(0)</span></button>
+                    <button type="button" class="filter-pill" data-filter="audio">Audio <span class="pill-count" data-count="audio">(0)</span></button>
+                    <button type="button" class="filter-pill" data-filter="stream">Stream <span class="pill-count" data-count="stream">(0)</span></button>
+                    <button type="button" class="filter-pill" data-filter="active">Active <span class="pill-count" data-count="active">(0)</span></button>
+                  </div>
+                  <input type="text" id="hook-search" class="hook-search" placeholder="Filter..." aria-label="Filter hooks" />
+                </div>
+
+                <div class="slider-grid" id="hook-sliders"></div>
+              </div>
+            </div>
+
+            <div id="dock-elf" class="dock-panel" role="tabpanel">
+              <div class="elf-group">
+                <div class="form-grid">
+                  <label class="field">
+                    <span>Preset</span>
+                    <select id="preset-select">
+                      <option value="">-- custom --</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Codec</span>
+                    <select id="codec-select">
+                      <option value="libx264">libx264 (mp4)</option>
+                      <option value="mpeg4">mpeg4 (mp4)</option>
+                      <option value="libvpx">libvpx (webm)</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>ELF Mode</span>
+                    <select id="elf-mode-select"></select>
+                  </label>
+                  <label class="field">
+                    <span>ELF Intensity <output id="elf-intensity-val">0.25</output></span>
+                    <input type="range" id="elf-intensity-input" min="0" max="1" step="0.01" value="0.25" />
+                  </label>
+                  <label class="field">
+                    <span>Seed</span>
+                    <input type="number" id="seed-input" value="42" step="1" />
+                  </label>
+                </div>
+                <div class="field">
+                  <span>Libraries</span>
+                  <div id="elf-libs-list" class="pill-checks"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </aside>
       </section>
 
       <section class="nle-card" id="nle-card">
@@ -236,304 +571,6 @@
               <div class="nle-playhead" id="nle-playhead" style="left: 0%;"></div>
             </div>
           </div>
-        </div>
-      </section>
-
-      <section class="bottom-deck">
-        <div class="panel deck-left">
-          <fieldset class="group inspector-group">
-            <legend>Selection Inspector</legend>
-            <div id="inspector-empty" class="inspector-empty">No selection</div>
-
-            <div class="nle-inspector hidden" id="v1-inspector">
-              <div class="insp-header">
-                <span id="v1-inspector-label" class="nle-inspector-id">V1 #1</span>
-                <div class="insp-header-actions">
-                  <button type="button" id="v1-snap-left-btn" class="btn btn-sm" title="Snap clip left to close gap">Snap &larr;</button>
-                  <button type="button" id="v1-close-gaps-btn" class="btn btn-sm" title="Ripple-close all V1 gaps">Close Gaps</button>
-                  <button type="button" id="v1-move-left-btn" class="btn btn-sm" title="Move left">&#x25C0;</button>
-                  <button type="button" id="v1-move-right-btn" class="btn btn-sm" title="Move right">&#x25B6;</button>
-                  <button type="button" id="v1-dup-btn" class="btn btn-sm" title="Duplicate">Dup</button>
-                  <button type="button" id="v1-ytp-btn" class="btn btn-sm btn-amber" title="Slice into rapid YTP sequence">Auto-YTP Chop</button>
-                  <button type="button" id="v1-delete-btn" class="btn btn-sm nle-seg-delete" aria-label="Delete V1 clip">&times;</button>
-                </div>
-              </div>
-              <div class="ytp-quick-bar">
-                <button type="button" id="v1-qa-rev" class="btn btn-sm" title="Toggle reverse (R)">Reverse [R]</button>
-                <button type="button" id="v1-qa-half" class="btn btn-sm" title="Set speed to 0.5x">0.5&times;</button>
-                <button type="button" id="v1-qa-double" class="btn btn-sm" title="Set speed to 2x">2&times;</button>
-                <button type="button" id="v1-qa-stutter" class="btn btn-sm" title="Set repeat to 3x">Stutter 3&times;</button>
-                <button type="button" id="v1-qa-earrape" class="btn btn-sm" title="Set volume to 300%">Earrape 3&times;</button>
-                <button type="button" id="v1-qa-fliph" class="btn btn-sm" title="Toggle horizontal flip">Flip H</button>
-                <button type="button" id="v1-qa-chop" class="btn btn-sm btn-amber" title="Slice into rapid YTP sequence">YTP Chop</button>
-              </div>
-              <div class="insp-grid">
-                <label class="nle-insp-field">
-                  <span>In (s)</span>
-                  <input type="number" id="v1-in-input" min="0" step="0.05" />
-                </label>
-                <label class="nle-insp-field">
-                  <span>Out (s)</span>
-                  <input type="number" id="v1-out-input" min="0.05" step="0.05" />
-                </label>
-                <label class="nle-insp-field">
-                  <span>Speed</span>
-                  <input type="number" id="v1-speed-input" min="0.25" max="4.0" step="0.05" />
-                </label>
-                <label class="nle-insp-field">
-                  <span>Repeat</span>
-                  <input type="number" id="v1-repeat-input" min="1" max="12" step="1" />
-                </label>
-                <label class="nle-insp-field">
-                  <span>Volume</span>
-                  <input type="number" id="v1-volume-input" min="0" max="4.0" step="0.05" />
-                </label>
-              </div>
-              <div class="insp-checks">
-                <label class="checkbox-inline"><input type="checkbox" id="v1-reverse-input" /><span>Reverse</span></label>
-                <label class="checkbox-inline"><input type="checkbox" id="v1-pingpong-input" /><span>Ping-Pong</span></label>
-                <label class="checkbox-inline"><input type="checkbox" id="v1-fliph-input" /><span>Flip H</span></label>
-                <label class="checkbox-inline"><input type="checkbox" id="v1-flipv-input" /><span>Flip V</span></label>
-                <label class="checkbox-inline"><input type="checkbox" id="v1-mute-input" /><span>Mute</span></label>
-              </div>
-            </div>
-
-            <div class="nle-inspector hidden" id="v2-inspector">
-              <div class="insp-header">
-                <span id="v2-inspector-label" class="nle-inspector-id nle-v2-id">V2 #1</span>
-                <div class="insp-header-actions">
-                  <button type="button" id="v2-dup-btn" class="btn btn-sm" title="Duplicate">Dup</button>
-                  <button type="button" id="v2-delete-btn" class="btn btn-sm nle-seg-delete" aria-label="Delete V2 clip">&times;</button>
-                </div>
-              </div>
-              <div class="ytp-quick-bar">
-                <button type="button" id="v2-qa-rev" class="btn btn-sm" title="Toggle reverse (R)">Reverse [R]</button>
-                <button type="button" id="v2-qa-half" class="btn btn-sm" title="Set speed to 0.5x">0.5&times;</button>
-                <button type="button" id="v2-qa-double" class="btn btn-sm" title="Set speed to 2x">2&times;</button>
-                <button type="button" id="v2-qa-earrape" class="btn btn-sm" title="Set volume to 300%">Earrape 3&times;</button>
-                <button type="button" id="v2-qa-fliph" class="btn btn-sm" title="Toggle horizontal flip">Flip H</button>
-              </div>
-              <div class="screen-snap-bar" id="v2-snap-bar">
-                <button type="button" class="btn btn-sm" data-snap="fit">Fit</button>
-                <button type="button" class="btn btn-sm" data-snap="half">50%</button>
-                <button type="button" class="btn btn-sm" data-snap="quarter">25%</button>
-                <button type="button" class="btn btn-sm" data-snap="center">Center</button>
-                <button type="button" class="btn btn-sm" data-snap="tl">TL</button>
-                <button type="button" class="btn btn-sm" data-snap="tr">TR</button>
-                <button type="button" class="btn btn-sm" data-snap="bl">BL</button>
-                <button type="button" class="btn btn-sm" data-snap="br">BR</button>
-              </div>
-              <div class="insp-grid">
-                <label class="nle-insp-field">
-                  <span>Timeline Start</span>
-                  <input type="number" id="v2-start-input" min="0" step="0.05" />
-                </label>
-                <label class="nle-insp-field">
-                  <span>In (s)</span>
-                  <input type="number" id="v2-in-input" min="0" step="0.05" />
-                </label>
-                <label class="nle-insp-field">
-                  <span>Out (s)</span>
-                  <input type="number" id="v2-out-input" min="0.05" step="0.05" />
-                </label>
-                <label class="nle-insp-field">
-                  <span>Blend</span>
-                  <select id="v2-blend-select">
-                    <option value="normal">normal</option>
-                    <option value="difference">difference</option>
-                    <option value="screen">screen</option>
-                    <option value="multiply">multiply</option>
-                    <option value="addition">addition</option>
-                    <option value="overlay">overlay</option>
-                    <option value="exclusion">exclusion</option>
-                  </select>
-                </label>
-                <label class="nle-insp-field">
-                  <span>Opacity</span>
-                  <input type="number" id="v2-opacity-input" min="0" max="1" step="0.05" />
-                </label>
-                <label class="nle-insp-field">
-                  <span>Scale</span>
-                  <input type="number" id="v2-scale-input" min="0.1" max="2" step="0.05" />
-                </label>
-                <label class="nle-insp-field">
-                  <span>X</span>
-                  <input type="number" id="v2-x-input" min="0" max="1" step="0.05" />
-                </label>
-                <label class="nle-insp-field">
-                  <span>Y</span>
-                  <input type="number" id="v2-y-input" min="0" max="1" step="0.05" />
-                </label>
-                <label class="nle-insp-field">
-                  <span>Speed</span>
-                  <input type="number" id="v2-speed-input" min="0.25" max="4.0" step="0.05" />
-                </label>
-                <label class="nle-insp-field">
-                  <span>Volume</span>
-                  <input type="number" id="v2-volume-input" min="0" max="4.0" step="0.05" />
-                </label>
-              </div>
-              <div class="insp-checks">
-                <label class="checkbox-inline"><input type="checkbox" id="v2-reverse-input" /><span>Reverse</span></label>
-                <label class="checkbox-inline"><input type="checkbox" id="v2-fliph-input" /><span>Flip H</span></label>
-                <label class="checkbox-inline"><input type="checkbox" id="v2-flipv-input" /><span>Flip V</span></label>
-                <label class="checkbox-inline"><input type="checkbox" id="v2-mute-input" /><span>Mute</span></label>
-              </div>
-            </div>
-
-            <div class="nle-inspector hidden" id="a1-inspector">
-              <div class="insp-header">
-                <span id="a1-inspector-label" class="nle-inspector-id nle-a1-id">A1 #1</span>
-                <div class="insp-header-actions">
-                  <button type="button" id="a1-dup-btn" class="btn btn-sm" title="Duplicate">Dup</button>
-                  <button type="button" id="a1-delete-btn" class="btn btn-sm nle-seg-delete" aria-label="Delete A1 clip">&times;</button>
-                </div>
-              </div>
-              <div class="ytp-quick-bar">
-                <button type="button" id="a1-qa-rev" class="btn btn-sm" title="Toggle reverse (R)">Reverse [R]</button>
-                <button type="button" id="a1-qa-half" class="btn btn-sm" title="Set speed to 0.5x">0.5&times;</button>
-                <button type="button" id="a1-qa-double" class="btn btn-sm" title="Set speed to 2x">2&times;</button>
-                <button type="button" id="a1-qa-earrape" class="btn btn-sm" title="Set volume to 300%">Earrape 3&times;</button>
-              </div>
-              <div class="insp-grid">
-                <label class="nle-insp-field">
-                  <span>Timeline Start</span>
-                  <input type="number" id="a1-start-input" min="0" step="0.05" />
-                </label>
-                <label class="nle-insp-field">
-                  <span>In (s)</span>
-                  <input type="number" id="a1-in-input" min="0" step="0.05" />
-                </label>
-                <label class="nle-insp-field">
-                  <span>Out (s)</span>
-                  <input type="number" id="a1-out-input" min="0.05" step="0.05" />
-                </label>
-                <label class="nle-insp-field">
-                  <span>Speed</span>
-                  <input type="number" id="a1-speed-input" min="0.25" max="4.0" step="0.05" />
-                </label>
-                <label class="nle-insp-field">
-                  <span>Volume</span>
-                  <input type="number" id="a1-volume-input" min="0" max="4.0" step="0.05" />
-                </label>
-              </div>
-              <div class="insp-checks">
-                <label class="checkbox-inline"><input type="checkbox" id="a1-reverse-input" /><span>Reverse</span></label>
-              </div>
-            </div>
-
-            <div class="nle-inspector hidden" id="seam-inspector">
-              <div class="insp-header">
-                <span id="seam-inspector-label" class="nle-inspector-id nle-seam-id">Cut #1 &rarr; #2</span>
-              </div>
-              <div class="insp-checks">
-                <label class="checkbox-inline">
-                  <input type="checkbox" id="seam-mosh-toggle" />
-                  <span>Mosh Cut</span>
-                </label>
-              </div>
-              <label class="nle-insp-field nle-bloom-field">
-                <span>Bloom <output id="seam-bloom-val">0.75</output></span>
-                <input type="range" id="seam-bloom-slider" min="0" max="1" step="0.01" value="0.75" />
-              </label>
-            </div>
-
-            <div class="nle-inspector hidden" id="fx-inspector">
-              <div class="insp-header">
-                <span id="fx-inspector-label" class="nle-inspector-id nle-fx-id">FX Seg #1</span>
-                <button type="button" id="fx-delete-btn" class="btn btn-sm nle-seg-delete" aria-label="Delete FX segment">&times;</button>
-              </div>
-              <div class="insp-grid">
-                <label class="nle-insp-field">
-                  <span>Start (s)</span>
-                  <input type="number" id="fx-seg-start" min="0" step="0.05" />
-                </label>
-                <label class="nle-insp-field">
-                  <span>End (s)</span>
-                  <input type="number" id="fx-seg-end" min="0" step="0.05" />
-                </label>
-              </div>
-              <div class="insp-checks">
-                <label class="checkbox-inline">
-                  <input type="checkbox" id="fx-seg-clean" />
-                  <span>Clean (Bypass)</span>
-                </label>
-              </div>
-            </div>
-          </fieldset>
-
-          <fieldset class="group">
-            <legend>Codec &amp; ELF</legend>
-            <div class="form-grid">
-              <label class="field">
-                <span>Preset</span>
-                <select id="preset-select">
-                  <option value="">-- custom --</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>Codec</span>
-                <select id="codec-select">
-                  <option value="libx264">libx264 (mp4)</option>
-                  <option value="mpeg4">mpeg4 (mp4)</option>
-                  <option value="libvpx">libvpx (webm)</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>ELF Mode</span>
-                <select id="elf-mode-select"></select>
-              </label>
-              <label class="field">
-                <span>ELF Intensity <output id="elf-intensity-val">0.25</output></span>
-                <input type="range" id="elf-intensity-input" min="0" max="1" step="0.01" value="0.25" />
-              </label>
-              <label class="field">
-                <span>Seed</span>
-                <input type="number" id="seed-input" value="42" step="1" />
-              </label>
-            </div>
-            <div class="field">
-              <span>Libraries</span>
-              <div id="elf-libs-list" class="pill-checks"></div>
-            </div>
-          </fieldset>
-        </div>
-
-        <div class="panel deck-right">
-          <fieldset class="group hooks-group">
-            <legend class="hooks-legend">
-              <span>Runtime Hooks (34)</span>
-              <span id="hooks-target-badge" class="hooks-target-badge">Global</span>
-              <button type="button" id="hooks-done-btn" class="btn btn-sm hidden">Done / Global</button>
-            </legend>
-            <div class="hooks-toolbar">
-              <label class="checkbox-inline">
-                <input type="checkbox" id="use-hooks-input" checked />
-                <span>Enable Hooks</span>
-              </label>
-              <div class="global-intensity">
-                <label for="hook-intensity">Global Intensity</label>
-                <input type="range" id="hook-intensity" data-hook="intensity" min="0" max="4" step="0.05" value="1.0" />
-                <output id="val-intensity">1.00</output>
-              </div>
-              <button type="button" id="zero-hooks-btn" class="btn btn-sm">Zero All</button>
-              <button type="button" id="randomize-btn" class="btn btn-sm">Randomize</button>
-              <button type="button" id="chaos-btn" class="btn btn-sm btn-amber" title="Randomize every slider">Chaos</button>
-            </div>
-
-            <div class="hook-filters-row">
-              <div class="hook-filters" id="hook-filters" role="tablist">
-                <button type="button" class="filter-pill active" data-filter="all">All <span class="pill-count" data-count="all">(0)</span></button>
-                <button type="button" class="filter-pill" data-filter="video">Video <span class="pill-count" data-count="video">(0)</span></button>
-                <button type="button" class="filter-pill" data-filter="audio">Audio <span class="pill-count" data-count="audio">(0)</span></button>
-                <button type="button" class="filter-pill" data-filter="stream">Stream <span class="pill-count" data-count="stream">(0)</span></button>
-                <button type="button" class="filter-pill" data-filter="active">Active <span class="pill-count" data-count="active">(0)</span></button>
-              </div>
-              <input type="text" id="hook-search" class="hook-search" placeholder="Filter..." aria-label="Filter hooks" />
-            </div>
-
-            <div class="slider-grid" id="hook-sliders"></div>
-          </fieldset>
         </div>
       </section>
     </div>

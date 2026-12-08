@@ -555,8 +555,7 @@
         updateFriendlyLabels();
         break;
       case "toggle-log": {
-        const det = $("log-details");
-        if (det) det.open = !det.open;
+        toggleLogDrawer();
         break;
       }
       case "open-help":
@@ -565,6 +564,14 @@
       default:
         break;
     }
+  }
+
+  function toggleLogDrawer() {
+    const det = $("log-details");
+    if (!det) return;
+    det.open = !det.open;
+    const btn = $("log-toggle-btn");
+    if (btn) btn.classList.toggle("active", det.open);
   }
 
   // --- Tabs ---
@@ -579,6 +586,17 @@
     if (tabName === "projects") {
       loadProjectsList();
     }
+  }
+
+  function switchDockTab(dockName) {
+    document.querySelectorAll("#dock-tabs .dock-tab").forEach((btn) => {
+      const active = btn.dataset.dock === dockName;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    document.querySelectorAll(".dock-panel").forEach((panel) => {
+      panel.classList.toggle("active", panel.id === `dock-${dockName}`);
+    });
   }
 
   // --- Hooks Rack (34 Hooks) ---
@@ -1419,6 +1437,11 @@
     updateHooksTargetUI();
     renderInspector();
     renderTimeline();
+    if (type === "fx") {
+      switchDockTab("hooks");
+    } else if (type === "v1" || type === "v2" || type === "a1" || type === "seam") {
+      switchDockTab("inspector");
+    }
   }
 
   function duplicateSelected() {
@@ -2339,12 +2362,24 @@
 
   function renderFxInspector() {
     const seg = getSelectedFxSegment();
-    if (!seg) return;
+    const dockBar = $("fx-dock-bar");
+    if (!seg) {
+      if (dockBar) dockBar.classList.add("hidden");
+      return;
+    }
     const idx = state.segments.slice().sort((a, b) => a.start - b.start).findIndex((s) => s.id === seg.id) + 1;
-    $("fx-inspector-label").textContent = `FX Seg #${idx}`;
+    const label = `FX Seg #${idx}`;
+    $("fx-inspector-label").textContent = label;
     $("fx-seg-start").value = String(seg.start);
     $("fx-seg-end").value = String(seg.end);
     $("fx-seg-clean").checked = seg.mode === "none";
+    if (dockBar) {
+      dockBar.classList.remove("hidden");
+      $("fx-dock-label").textContent = label;
+      $("fx-dock-start").value = String(seg.start);
+      $("fx-dock-end").value = String(seg.end);
+      $("fx-dock-clean").checked = seg.mode === "none";
+    }
   }
 
   function renderInspector() {
@@ -2354,6 +2389,7 @@
     $("a1-inspector").classList.add("hidden");
     $("seam-inspector").classList.add("hidden");
     $("fx-inspector").classList.add("hidden");
+    if ($("fx-dock-bar")) $("fx-dock-bar").classList.add("hidden");
 
     const { type, id } = state.selection;
     if (type === "v1") {
@@ -2848,28 +2884,38 @@
     });
 
     // FX Segment
-    $("fx-seg-start").addEventListener("change", () => {
+    const setFxStart = (val) => {
       const s = getSelectedFxSegment();
       if (!s) return;
       pushHistory();
-      s.start = round2(clamp(Number($("fx-seg-start").value) || 0, 0, s.end - MIN_SEG_LEN));
+      s.start = round2(clamp(Number(val) || 0, 0, s.end - MIN_SEG_LEN));
       renderAll();
-    });
-    $("fx-seg-end").addEventListener("change", () => {
+    };
+    const setFxEnd = (val) => {
       const s = getSelectedFxSegment();
       if (!s) return;
       pushHistory();
-      s.end = round2(clamp(Number($("fx-seg-end").value) || getTimelineDuration(), s.start + MIN_SEG_LEN, getTimelineDuration()));
+      s.end = round2(clamp(Number(val) || getTimelineDuration(), s.start + MIN_SEG_LEN, getTimelineDuration()));
       renderAll();
-    });
-    $("fx-seg-clean").addEventListener("change", () => {
+    };
+    const setFxClean = (checked) => {
       const s = getSelectedFxSegment();
       if (!s) return;
       pushHistory();
-      s.mode = $("fx-seg-clean").checked ? "none" : "custom";
+      s.mode = checked ? "none" : "custom";
       renderAll();
-    });
+    };
+
+    $("fx-seg-start").addEventListener("change", () => setFxStart($("fx-seg-start").value));
+    $("fx-seg-end").addEventListener("change", () => setFxEnd($("fx-seg-end").value));
+    $("fx-seg-clean").addEventListener("change", () => setFxClean($("fx-seg-clean").checked));
     $("fx-delete-btn").addEventListener("click", deleteSelected);
+    $("fx-edit-hooks-btn").addEventListener("click", () => switchDockTab("hooks"));
+
+    $("fx-dock-start").addEventListener("change", () => setFxStart($("fx-dock-start").value));
+    $("fx-dock-end").addEventListener("change", () => setFxEnd($("fx-dock-end").value));
+    $("fx-dock-clean").addEventListener("change", () => setFxClean($("fx-dock-clean").checked));
+    $("fx-dock-delete-btn").addEventListener("click", deleteSelected);
   }
 
   function renderAll() {
@@ -3684,6 +3730,17 @@
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
 
+    document.querySelectorAll("#dock-tabs .dock-tab").forEach((btn) => {
+      btn.addEventListener("click", () => switchDockTab(btn.dataset.dock));
+    });
+
+    $("log-toggle-btn").addEventListener("click", toggleLogDrawer);
+    $("log-details").addEventListener("toggle", () => {
+      const det = $("log-details");
+      const btn = $("log-toggle-btn");
+      if (det && btn) btn.classList.toggle("active", det.open);
+    });
+
     $("upload-btn").addEventListener("click", () => $("upload-input").click());
     $("upload-input").addEventListener("change", async (e) => {
       const file = e.target.files && e.target.files[0];
@@ -3710,7 +3767,10 @@
     $("nle-ytp-chop-btn").addEventListener("click", () => {
       autoYtpChop(state.selection.type === "v1" ? state.selection.id : null);
     });
-    $("nle-global-btn").addEventListener("click", () => selectItem(null, null));
+    $("nle-global-btn").addEventListener("click", () => {
+      selectItem(null, null);
+      switchDockTab("hooks");
+    });
     $("hooks-done-btn").addEventListener("click", () => selectItem(null, null));
     $("nle-add-fx-btn").addEventListener("click", addFxSegment);
     $("nle-clear-fx-btn").addEventListener("click", () => {
