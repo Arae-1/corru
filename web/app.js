@@ -1797,6 +1797,86 @@
     seekSequenceTo(v1ClipStart(target));
   }
 
+  function getSelectedItemWindow() {
+    const { type, id } = state.selection || {};
+    if (!type || id === null || id === undefined) return null;
+    if (type === "v1") {
+      const c = state.v1.find((x) => x.id === id);
+      return c ? [v1ClipStart(c), v1ClipEnd(c)] : null;
+    }
+    if (type === "v2") {
+      const c = state.v2.find((x) => x.id === id);
+      if (!c) return null;
+      const s = Math.max(0, Number(c.timeline_start) || 0);
+      return [s, s + v2EffDur(c)];
+    }
+    if (type === "a1") {
+      const c = state.a1.find((x) => x.id === id);
+      if (!c) return null;
+      const s = Math.max(0, Number(c.timeline_start) || 0);
+      return [s, s + a1EffDur(c)];
+    }
+    if (type === "fx") {
+      const seg = state.segments.find((x) => x.id === id);
+      if (!seg) return null;
+      return [Math.max(0, Number(seg.start) || 0), Math.max(0, Number(seg.end) || 0)];
+    }
+    if (type === "seam") {
+      const c = state.v1.find((x) => x.id === id);
+      if (!c) return null;
+      const seamEnd = v1ClipEnd(c);
+      return [seamEnd, seamEnd];
+    }
+    return null;
+  }
+
+  function findItemWindowAtTime(t) {
+    const eps = 1e-6;
+    const tracks = [
+      state.v1.map((c) => [v1ClipStart(c), v1ClipEnd(c)]),
+      state.v2.map((c) => {
+        const s = Math.max(0, Number(c.timeline_start) || 0);
+        return [s, s + v2EffDur(c)];
+      }),
+      state.a1.map((c) => {
+        const s = Math.max(0, Number(c.timeline_start) || 0);
+        return [s, s + a1EffDur(c)];
+      }),
+      state.segments.map((seg) => [
+        Math.max(0, Number(seg.start) || 0),
+        Math.max(0, Number(seg.end) || 0),
+      ]),
+    ];
+    for (const windows of tracks) {
+      for (const [s, e] of windows) {
+        if (t >= s - eps && t <= e + eps) return [s, e];
+      }
+    }
+    return null;
+  }
+
+  function jumpToCurrentItemEdge(which) {
+    const t = state.playheadSec;
+    const win = getSelectedItemWindow() || findItemWindowAtTime(t);
+    let target = null;
+    if (win) {
+      target = which === "start" ? win[0] : win[1];
+    } else {
+      const pts = getSnapPoints({ playhead: true });
+      let bestDist = Infinity;
+      for (const p of pts) {
+        const dist = Math.abs(p - t);
+        if (dist < bestDist) {
+          bestDist = dist;
+          target = p;
+        }
+      }
+    }
+    if (target !== null && Number.isFinite(target)) {
+      seekSequenceTo(target, state.isPlaying);
+    }
+  }
+
   function selectItem(type, id) {
     state.selection = { type, id };
     if (type === "v1" || type === "seam") state.lastClickedTrack = "v1";
@@ -4829,6 +4909,8 @@
     { id: "jump_fwd", label: "Jump +1s", defaultCombo: "PageDown" },
     { id: "goto_start", label: "Jump to Start", defaultCombo: "Home" },
     { id: "goto_end", label: "Jump to End", defaultCombo: "End" },
+    { id: "item_start", label: "Jump to Item Start", defaultCombo: "Shift+Home" },
+    { id: "item_end", label: "Jump to Item End", defaultCombo: "Shift+End" },
     { id: "prev_clip", label: "Previous V1 Clip", defaultCombo: "BracketLeft" },
     { id: "next_clip", label: "Next V1 Clip", defaultCombo: "BracketRight" },
     { id: "split", label: "Split at Playhead", defaultCombo: "KeyS" },
@@ -5072,6 +5154,12 @@
         break;
       case "goto_end":
         seekSequenceTo(totalDuration());
+        break;
+      case "item_start":
+        jumpToCurrentItemEdge("start");
+        break;
+      case "item_end":
+        jumpToCurrentItemEdge("end");
         break;
       case "prev_clip":
         jumpToV1Clip(-1);
