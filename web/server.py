@@ -265,6 +265,15 @@ def _resolve_under(base_dir: Path, rel_path: str) -> Path | None:
     return None
 
 
+def _resolve_sample_path(rel_path: str) -> Path | None:
+    cleaned = str(rel_path or "").strip().lstrip("/")
+    if not cleaned:
+        return None
+    if cleaned.startswith("samples/"):
+        cleaned = cleaned.removeprefix("samples/")
+    return _resolve_under(SAMPLES_DIR, cleaned)
+
+
 def _ensure_sample_source() -> None:
     SAMPLES_DIR.mkdir(parents=True, exist_ok=True)
     has_mp4 = any(SAMPLES_DIR.glob("*.mp4")) or any(UPLOADS_DIR.glob("*.mp4")) if UPLOADS_DIR.exists() else any(SAMPLES_DIR.glob("*.mp4"))
@@ -585,6 +594,470 @@ def _concat_sequence_clips(
     return (",".join(cut_specs) if cut_specs else None), None
 
 
+_NLE_BLEND_MODES = frozenset(
+    {"normal", "difference", "screen", "multiply", "addition", "overlay", "exclusion"}
+)
+
+
+def _atempo_chain(speed: float) -> str:
+    """Build chained FFmpeg atempo filters (each in [0.5, 2.0]) for speed in [0.25, 4.0]."""
+    if abs(speed - 1.0) <= 1e-4:
+        return ""
+    parts: list[str] = []
+    s = float(speed)
+    while s > 2.0:
+        parts.append("atempo=2.0")
+        s /= 2.0
+    while s < 0.5:
+        parts.append("atempo=0.5")
+        s *= 2.0
+    if abs(s - 1.0) > 1e-4:
+        parts.append(f"atempo={s:.6f}")
+    return ",".join(parts)
+
+
+def _build_audio_prep_chain(
+    inp_idx: int,
+    in_s: float,
+    out_s: float,
+    reverse: bool,
+    speed: float,
+    volume: float,
+    timeline_start: float = 0.0,
+) -> str:
+    """Build an FFmpeg audio filter chain for trim, reverse, speed, volume, and delay."""
+    chain = (
+        f"[{inp_idx}:a]atrim=start={in_s:.6f}:end={out_s:.6f},asetpts=PTS-STARTPTS,"
+        f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,aresample=async=1"
+    )
+    if reverse:
+        chain += ",areverse,asetpts=PTS-STARTPTS"
+    atempo = _atempo_chain(speed)
+    if atempo:
+        chain += f",{atempo}"
+    if abs(volume - 1.0) > 1e-4:
+        chain += f",volume={volume:.6f}"
+    if timeline_start > 0.0:
+        delay_ms = int(round(timeline_start * 1000.0))
+        if delay_ms > 0:
+            chain += f",adelay={delay_ms}|{delay_ms}"
+    return chain
+
+
+def _is_nle_fast_path(
+    v1: list[dict[str, Any]],
+    v2: list[dict[str, Any]],
+    a1: list[dict[str, Any]],
+) -> bool:
+    """Return True if single unmodified V1 clip can be passed directly to ./corru run."""
+    if len(v1) != 1 or len(v2) != 0 or len(a1) != 0:
+        return False
+    c = v1[0]
+    return (
+        c["in_sec"] <= 0.01
+        and c["out_sec"] >= c["dur"] - 0.01
+        and abs(c["speed"] - 1.0) <= 1e-4
+        and not c["reverse"]
+        and c["repeat"] == 1
+        and not c["pingpong"]
+        and not c["flip_h"]
+        and not c["flip_v"]
+        and not c["mute"]
+        and abs(c["volume"] - 1.0) <= 1e-4
+    )
+
+
+def _parse_base_clip(label: str, item: Any) -> dict[str, Any]:
+    """Parse and probe common clip fields for V1, V2, and A1 tracks."""
+    if not isinstance(item, dict):
+        raise ValueError(f"{label} must be an object")
+    clip_rel = str(item.get("path") or "").strip()
+    if not clip_rel:
+        raise ValueError(f"{label} missing path")
+    clip_path = _resolve_sample_path(clip_rel)
+    if clip_path is None or not clip_path.is_file():
+        raise ValueError(f"{label} not found: {clip_rel}")
+    try:
+        w, h, dur, has_audio = _extract_media_info(clip_path)
+    except (subprocess.SubprocessError, ValueError, OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Failed to probe {label}: {exc}") from exc
+    if dur <= 0.0:
+        raise ValueError(f"{label} has invalid duration")
+
+    try:
+        in_sec = max(0.0, float(item["in_sec"]) if item.get("in_sec") is not None else 0.0)
+        out_val = item.get("out_sec")
+        out_sec = dur if out_val is None else min(dur, float(out_val))
+        speed_raw = float(item["speed"]) if item.get("speed") is not None else 1.0
+        volume_raw = float(item["volume"]) if item.get("volume") is not None else 1.0
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid {label} timing/speed/volume: {exc}") from exc
+
+    if out_sec <= in_sec + 0.01:
+        raise ValueError(f"{label} out_sec ({out_sec:.3f}) must exceed in_sec ({in_sec:.3f})")
+
+    return {
+        "path": clip_path,
+        "width": w,
+        "height": h,
+        "dur": dur,
+        "has_audio": has_audio,
+        "in_sec": in_sec,
+        "out_sec": out_sec,
+        "seg_dur": out_sec - in_sec,
+        "speed": max(0.25, min(4.0, speed_raw)),
+        "reverse": bool(item.get("reverse", False)),
+        "volume": max(0.0, min(4.0, volume_raw)),
+    }
+
+
+def _parse_v1_clip(idx: int, item: Any) -> dict[str, Any]:
+    """Parse a V1 main-track clip dict."""
+    base = _parse_base_clip(f"V1 clip {idx}", item)
+    try:
+        repeat_raw = int(item["repeat"]) if item.get("repeat") is not None else 1
+        bloom_raw = float(item["bloom"]) if item.get("bloom") is not None else 0.75
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid V1 clip {idx} repeat/bloom: {exc}") from exc
+
+    repeat = max(1, min(12, repeat_raw))
+    pingpong = bool(item.get("pingpong", False))
+    effective_dur = base["seg_dur"] * (2 if pingpong else 1) * repeat / base["speed"]
+    base.update(
+        {
+            "repeat": repeat,
+            "pingpong": pingpong,
+            "flip_h": bool(item.get("flip_h", False)),
+            "flip_v": bool(item.get("flip_v", False)),
+            "mute": bool(item.get("mute", False)),
+            "mosh_after": bool(item.get("mosh_after", False)),
+            "bloom": max(0.0, min(1.0, bloom_raw)),
+            "effective_dur": effective_dur,
+        }
+    )
+    return base
+
+
+def _parse_v2_clip(idx: int, item: Any) -> dict[str, Any]:
+    """Parse a V2 overlay-track clip dict."""
+    base = _parse_base_clip(f"V2 clip {idx}", item)
+    try:
+        t_start = max(0.0, float(item["timeline_start"]) if item.get("timeline_start") is not None else 0.0)
+        opacity = float(item["opacity"]) if item.get("opacity") is not None else 1.0
+        scale = float(item["scale"]) if item.get("scale") is not None else 1.0
+        x_pos = float(item["x"]) if item.get("x") is not None else 0.5
+        y_pos = float(item["y"]) if item.get("y") is not None else 0.5
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid V2 clip {idx} overlay parameters: {exc}") from exc
+
+    blend = str(item.get("blend") or "normal").strip().lower()
+    if blend not in _NLE_BLEND_MODES:
+        raise ValueError(f"V2 clip {idx} has unsupported blend mode: {blend}")
+
+    effective_dur = base["seg_dur"] / base["speed"]
+    base.update(
+        {
+            "timeline_start": t_start,
+            "flip_h": bool(item.get("flip_h", False)),
+            "flip_v": bool(item.get("flip_v", False)),
+            "blend": blend,
+            "opacity": max(0.0, min(1.0, opacity)),
+            "scale": max(0.1, min(2.0, scale)),
+            "x": max(0.0, min(1.0, x_pos)),
+            "y": max(0.0, min(1.0, y_pos)),
+            "mute": bool(item.get("mute", False)),
+            "effective_dur": effective_dur,
+        }
+    )
+    return base
+
+
+def _parse_a1_clip(idx: int, item: Any) -> dict[str, Any]:
+    """Parse an A1 audio-track clip dict."""
+    base = _parse_base_clip(f"A1 clip {idx}", item)
+    try:
+        t_start = max(0.0, float(item["timeline_start"]) if item.get("timeline_start") is not None else 0.0)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid A1 clip {idx} timeline_start: {exc}") from exc
+
+    base.update(
+        {
+            "timeline_start": t_start,
+            "effective_dur": base["seg_dur"] / base["speed"],
+        }
+    )
+    return base
+
+
+def _assemble_nle_timeline(
+    v1: list[dict[str, Any]],
+    v2: list[dict[str, Any]],
+    a1: list[dict[str, Any]],
+    out_path: Path,
+    on_progress: Callable[[float], None] | None = None,
+) -> tuple[str | None, str | None]:
+    """Assemble V1, V2 overlay/blend, and A1 audio tracks into an intermediate MP4."""
+    canvas_w = v1[0]["width"] if v1 else 640
+    canvas_h = v1[0]["height"] if v1 else 360
+    canvas_w = max(2, canvas_w & ~1)
+    canvas_h = max(2, canvas_h & ~1)
+
+    v1_dur = sum(c["effective_dur"] for c in v1)
+    max_v2_end = max((c["timeline_start"] + c["effective_dur"] for c in v2), default=0.0)
+    max_a1_end = max((c["timeline_start"] + c["effective_dur"] for c in a1), default=0.0)
+    total_dur = max(v1_dur, max_v2_end, max_a1_end)
+    if total_dur <= 0.0:
+        return None, "Timeline has zero duration"
+
+    cmd: list[str] = [str(SYSTEM_FFMPEG), "-hide_banner", "-stats", "-stats_period", "0.25", "-y"]
+    filter_parts: list[str] = []
+    inp_idx = 0
+
+    # --- V1 main track ---
+    v1_concat_inputs: list[str] = []
+    v1_v_labels: list[str] = []
+    v1_a_labels: list[str] = []
+
+    for i, c in enumerate(v1):
+        cmd.extend(["-i", str(c["path"])])
+        in_s = c["in_sec"]
+        out_s = c["out_sec"]
+        speed = c["speed"]
+        repeat = c["repeat"]
+        pingpong = c["pingpong"]
+
+        v_chain = (
+            f"[{inp_idx}:v]trim=start={in_s:.6f}:end={out_s:.6f},setpts=PTS-STARTPTS,"
+            f"scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease,"
+            f"pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p"
+        )
+        if c["reverse"]:
+            v_chain += ",reverse,setpts=PTS-STARTPTS"
+        if abs(speed - 1.0) > 1e-4:
+            v_chain += f",setpts=PTS/{speed:.6f}"
+        if c["flip_h"]:
+            v_chain += ",hflip"
+        if c["flip_v"]:
+            v_chain += ",vflip"
+        v_chain += f"[v1v_base_{i}]"
+        filter_parts.append(v_chain)
+
+        v_unit_lbl = f"[v1v_base_{i}]"
+        if pingpong:
+            filter_parts.append(
+                f"{v_unit_lbl}split=2[v1v_fwd_{i}][v1v_revin_{i}];"
+                f"[v1v_revin_{i}]reverse,setpts=PTS-STARTPTS[v1v_rev_{i}];"
+                f"[v1v_fwd_{i}][v1v_rev_{i}]concat=n=2:v=1:a=0[v1v_unit_{i}]"
+            )
+            v_unit_lbl = f"[v1v_unit_{i}]"
+
+        v_final_lbl = v_unit_lbl
+        if repeat > 1:
+            split_lbls = "".join(f"[v1v_r{i}_{r}]" for r in range(repeat))
+            filter_parts.append(
+                f"{v_unit_lbl}split={repeat}{split_lbls};"
+                f"{split_lbls}concat=n={repeat}:v=1:a=0[v1v_{i}]"
+            )
+            v_final_lbl = f"[v1v_{i}]"
+
+        if c["has_audio"] and not c["mute"] and c["volume"] > 0.0:
+            a_chain = _build_audio_prep_chain(
+                inp_idx, in_s, out_s, c["reverse"], speed, c["volume"]
+            )
+            filter_parts.append(f"{a_chain}[v1a_base_{i}]")
+            a_unit_lbl = f"[v1a_base_{i}]"
+            if pingpong:
+                filter_parts.append(
+                    f"{a_unit_lbl}asplit=2[v1a_fwd_{i}][v1a_revin_{i}];"
+                    f"[v1a_revin_{i}]areverse,asetpts=PTS-STARTPTS[v1a_rev_{i}];"
+                    f"[v1a_fwd_{i}][v1a_rev_{i}]concat=n=2:v=0:a=1[v1a_unit_{i}]"
+                )
+                a_unit_lbl = f"[v1a_unit_{i}]"
+            a_final_lbl = a_unit_lbl
+            if repeat > 1:
+                asplit_lbls = "".join(f"[v1a_r{i}_{r}]" for r in range(repeat))
+                filter_parts.append(
+                    f"{a_unit_lbl}asplit={repeat}{asplit_lbls};"
+                    f"{asplit_lbls}concat=n={repeat}:v=0:a=1[v1a_{i}]"
+                )
+                a_final_lbl = f"[v1a_{i}]"
+        else:
+            a_final_lbl = f"[v1a_{i}]"
+            filter_parts.append(
+                f"anullsrc=r=48000:cl=stereo:d={c['effective_dur']:.6f}{a_final_lbl}"
+            )
+
+        v1_v_labels.append(v_final_lbl)
+        v1_a_labels.append(a_final_lbl)
+        v1_concat_inputs.append(f"{v_final_lbl}{a_final_lbl}")
+        inp_idx += 1
+
+    if len(v1) > 1:
+        filter_parts.append(
+            f"{''.join(v1_concat_inputs)}concat=n={len(v1)}:v=1:a=1[v1_v_raw][v1_a_raw]"
+        )
+        v_cur = "[v1_v_raw]"
+        a_v1 = "[v1_a_raw]"
+    elif len(v1) == 1:
+        v_cur = v1_v_labels[0]
+        a_v1 = v1_a_labels[0]
+    else:
+        filter_parts.append(
+            f"color=c=black:s={canvas_w}x{canvas_h}:r=30:d={total_dur:.6f},format=yuv420p[v_base]"
+        )
+        filter_parts.append(f"anullsrc=r=48000:cl=stereo:d={total_dur:.6f}[a_v1]")
+        v_cur = "[v_base]"
+        a_v1 = "[a_v1]"
+
+    if len(v1) > 0 and total_dur > v1_dur + 0.001:
+        pad_dur = total_dur - v1_dur
+        filter_parts.append(
+            f"{v_cur}tpad=stop_mode=add:stop_duration={pad_dur:.6f}:color=black[v_base]"
+        )
+        filter_parts.append(f"{a_v1}apad=whole_dur={total_dur:.6f}[a_v1]")
+        v_cur = "[v_base]"
+        a_v1 = "[a_v1]"
+
+    audio_mix_inputs: list[str] = [a_v1]
+
+    # --- V2 overlay/blend track ---
+    for j, c in enumerate(v2):
+        cmd.extend(["-i", str(c["path"])])
+        in_s = c["in_sec"]
+        out_s = c["out_sec"]
+        speed = c["speed"]
+        t_start = c["timeline_start"]
+        t_end = t_start + c["effective_dur"]
+        scaled_w = max(2, (int(round(canvas_w * c["scale"])) // 2) * 2)
+        blend = c["blend"]
+        opacity = c["opacity"]
+        x_pos = c["x"]
+        y_pos = c["y"]
+
+        v2_chain = f"[{inp_idx}:v]trim=start={in_s:.6f}:end={out_s:.6f},setpts=PTS-STARTPTS"
+        if c["reverse"]:
+            v2_chain += ",reverse,setpts=PTS-STARTPTS"
+        if abs(speed - 1.0) > 1e-4:
+            v2_chain += f",setpts=PTS/{speed:.6f}"
+        if c["flip_h"]:
+            v2_chain += ",hflip"
+        if c["flip_v"]:
+            v2_chain += ",vflip"
+        v2_chain += f",scale={scaled_w}:-2,fps=30"
+
+        v2_lbl = f"[v2_{j}]"
+        v_next = f"[v_after_v2_{j}]"
+        if blend == "normal":
+            v2_chain += (
+                f",format=rgba,colorchannelmixer=aa={opacity:.4f},"
+                f"setpts=PTS-STARTPTS+{t_start:.6f}/TB{v2_lbl}"
+            )
+            filter_parts.append(v2_chain)
+            filter_parts.append(
+                f"{v_cur}{v2_lbl}overlay=x=(W-w)*{x_pos:.4f}:y=(H-h)*{y_pos:.4f}:"
+                f"eof_action=pass:enable='between(t,{t_start:.6f},{t_end:.6f})'{v_next}"
+            )
+        else:
+            v2_chain += (
+                f",crop=min(iw\\,{canvas_w}):min(ih\\,{canvas_h}):"
+                f"(iw-min(iw\\,{canvas_w}))*{x_pos:.4f}:(ih-min(ih\\,{canvas_h}))*{y_pos:.4f},"
+                f"pad={canvas_w}:{canvas_h}:({canvas_w}-iw)*{x_pos:.4f}:({canvas_h}-ih)*{y_pos:.4f},"
+                f"setsar=1,format=yuv420p,setpts=PTS-STARTPTS+{t_start:.6f}/TB{v2_lbl}"
+            )
+            filter_parts.append(v2_chain)
+            filter_parts.append(
+                f"{v_cur}{v2_lbl}blend=all_mode={blend}:all_opacity={opacity:.4f}:"
+                f"eof_action=pass:enable='between(t,{t_start:.6f},{t_end:.6f})'{v_next}"
+            )
+        v_cur = v_next
+
+        if c["has_audio"] and not c["mute"] and c["volume"] > 0.0:
+            v2a_lbl = f"[v2a_{j}]"
+            a_chain = _build_audio_prep_chain(
+                inp_idx, in_s, out_s, c["reverse"], speed, c["volume"], timeline_start=t_start
+            )
+            filter_parts.append(f"{a_chain}{v2a_lbl}")
+            audio_mix_inputs.append(v2a_lbl)
+
+        inp_idx += 1
+
+    # --- A1 audio track ---
+    for k, c in enumerate(a1):
+        cmd.extend(["-i", str(c["path"])])
+        a1_lbl = f"[a1a_{k}]"
+        if c["has_audio"] and c["volume"] > 0.0:
+            a_chain = _build_audio_prep_chain(
+                inp_idx,
+                c["in_sec"],
+                c["out_sec"],
+                c["reverse"],
+                c["speed"],
+                c["volume"],
+                timeline_start=c["timeline_start"],
+            )
+            filter_parts.append(f"{a_chain}{a1_lbl}")
+        else:
+            filter_parts.append(
+                f"anullsrc=r=48000:cl=stereo:d={c['effective_dur']:.6f}{a1_lbl}"
+            )
+        audio_mix_inputs.append(a1_lbl)
+        inp_idx += 1
+
+    # --- Final video & audio mix ---
+    filter_parts.append(f"{v_cur}format=yuv420p[vout]")
+    if len(audio_mix_inputs) == 1:
+        filter_parts.append(f"{audio_mix_inputs[0]}anull[aout]")
+    else:
+        filter_parts.append(
+            f"{''.join(audio_mix_inputs)}amix=inputs={len(audio_mix_inputs)}:duration=first:normalize=0[aout]"
+        )
+
+    filter_complex = ";".join(filter_parts)
+    cmd.extend(
+        [
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[vout]",
+            "-map",
+            "[aout]",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-crf",
+            "10",
+            "-g",
+            "9999",
+            "-keyint_min",
+            "9999",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            str(out_path),
+        ]
+    )
+
+    returncode, output = _run_ffmpeg_streaming(
+        cmd,
+        timeout=180.0,
+        expected_duration=total_dur,
+        on_progress=on_progress,
+    )
+    if returncode != 0 or not out_path.is_file():
+        return None, output or f"NLE pre-assembly ffmpeg exited with code {returncode}"
+
+    cum_t = 0.0
+    cut_specs: list[str] = []
+    n_v1 = len(v1)
+    for idx, c in enumerate(v1):
+        cum_t += c["effective_dur"]
+        if c["mosh_after"] and idx < n_v1 - 1:
+            cut_specs.append(f"{cum_t:.3f}:{c['bloom']:.2f}")
+    return (",".join(cut_specs) if cut_specs else None), None
+
+
 def _list_inputs() -> list[dict[str, Any]]:
     _ensure_sample_source()
     items: list[dict[str, Any]] = []
@@ -619,6 +1092,7 @@ def _list_inputs() -> list[dict[str, Any]]:
 
 def _run_transcode_job(job_id: str, params: dict[str, Any]) -> None:
     """Execute a transcode job asynchronously and update JOBS progress/result."""
+    nle_tracks: dict[str, list[dict[str, Any]]] | None = params.get("nle_tracks")
     parsed_clips: list[dict[str, Any]] = params["parsed_clips"]
     input_path: Path | None = params["input_path"]
     mosh_b_path: Path | None = params["mosh_b_path"]
@@ -642,6 +1116,7 @@ def _run_transcode_job(job_id: str, params: dict[str, Any]) -> None:
     transcode_input: Path
     mosh_cut: float | None = None
     mosh_cuts_str: str | None = None
+    transcode_start_prog = 0.05
 
     def _fail(error_msg: str, stderr_text: str = "") -> None:
         result: dict[str, Any] = {"ok": False, "error": error_msg}
@@ -655,7 +1130,31 @@ def _run_transcode_job(job_id: str, params: dict[str, Any]) -> None:
         def _on_concat_progress(frac: float) -> None:
             _update_job(job_id, progress=round(0.01 + 0.04 * frac, 4))
 
-        if parsed_clips:
+        def _on_nle_progress(frac: float) -> None:
+            _update_job(job_id, progress=round(0.02 + 0.23 * frac, 4))
+
+        if nle_tracks is not None:
+            v1 = nle_tracks["v1"]
+            v2 = nle_tracks["v2"]
+            a1 = nle_tracks["a1"]
+            if _is_nle_fast_path(v1, v2, a1):
+                transcode_input = v1[0]["path"]
+            else:
+                _update_job(job_id, stage="preparing", progress=0.02)
+                concat_path = UI_OUTPUTS_DIR / f"_nle_{ts_ms}.mp4"
+                try:
+                    mosh_cuts_str, nle_err = _assemble_nle_timeline(
+                        v1, v2, a1, concat_path, on_progress=_on_nle_progress
+                    )
+                except (subprocess.SubprocessError, ValueError, OSError) as exc:
+                    _fail(f"NLE assembly failed: {exc}")
+                    return
+                if nle_err is not None:
+                    _fail("NLE assembly failed", nle_err)
+                    return
+                transcode_input = concat_path
+                transcode_start_prog = 0.25
+        elif parsed_clips:
             if (
                 len(parsed_clips) == 1
                 and parsed_clips[0]["in_sec"] <= 0.01
@@ -745,10 +1244,11 @@ def _run_transcode_job(job_id: str, params: dict[str, Any]) -> None:
             ]
         )
 
-        _update_job(job_id, stage="transcoding", progress=0.05)
+        _update_job(job_id, stage="transcoding", progress=transcode_start_prog)
 
         def _on_transcode_progress(frac: float) -> None:
-            _update_job(job_id, progress=round(0.05 + 0.87 * frac, 4))
+            span = 0.92 - transcode_start_prog
+            _update_job(job_id, progress=round(transcode_start_prog + span * frac, 4))
 
         with CORRU_LOCK:
             try:
@@ -1069,29 +1569,57 @@ class CorruHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid JSON: {exc}"})
             return
 
+        v1_raw = body.get("v1")
+        v2_raw = body.get("v2")
+        a1_raw = body.get("a1")
+        if v1_raw is not None and not isinstance(v1_raw, list):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'v1' must be an array"})
+            return
+        if v2_raw is not None and not isinstance(v2_raw, list):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'v2' must be an array"})
+            return
+        if a1_raw is not None and not isinstance(a1_raw, list):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'a1' must be an array"})
+            return
+
         clips_raw = body.get("clips")
         if clips_raw is not None and not isinstance(clips_raw, list):
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'clips' must be an array"})
             return
 
+        nle_tracks: dict[str, list[dict[str, Any]]] | None = None
         parsed_clips: list[dict[str, Any]] = []
         input_path: Path | None = None
         mosh_b_path: Path | None = None
         expected_duration = 0.0
 
-        if isinstance(clips_raw, list) and len(clips_raw) >= 1:
+        use_nle = v1_raw is not None or bool(v2_raw) or bool(a1_raw)
+        if use_nle:
+            try:
+                parsed_v1 = [_parse_v1_clip(i, item) for i, item in enumerate(v1_raw or [])]
+                parsed_v2 = [_parse_v2_clip(i, item) for i, item in enumerate(v2_raw or [])]
+                parsed_a1 = [_parse_a1_clip(i, item) for i, item in enumerate(a1_raw or [])]
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                return
+            if not parsed_v1 and not parsed_v2 and not parsed_a1:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "NLE timeline has no clips"})
+                return
+            nle_tracks = {"v1": parsed_v1, "v2": parsed_v2, "a1": parsed_a1}
+            v1_dur = sum(c["effective_dur"] for c in parsed_v1)
+            v2_end = max((c["timeline_start"] + c["effective_dur"] for c in parsed_v2), default=0.0)
+            a1_end = max((c["timeline_start"] + c["effective_dur"] for c in parsed_a1), default=0.0)
+            expected_duration = max(v1_dur, v2_end, a1_end)
+        elif isinstance(clips_raw, list) and len(clips_raw) >= 1:
             for idx, item in enumerate(clips_raw):
                 if not isinstance(item, dict):
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Clip {idx} must be an object"})
                     return
-                clip_rel = str(item.get("path") or "").strip().lstrip("/")
+                clip_rel = str(item.get("path") or "").strip()
                 if not clip_rel:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Clip {idx} missing path"})
                     return
-                if clip_rel.startswith("samples/"):
-                    clip_path = _resolve_under(SAMPLES_DIR, clip_rel.removeprefix("samples/"))
-                else:
-                    clip_path = _resolve_under(SAMPLES_DIR, clip_rel)
+                clip_path = _resolve_sample_path(clip_rel)
                 if clip_path is None or not clip_path.is_file():
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Clip {idx} not found: {clip_rel}"})
                     return
@@ -1134,21 +1662,15 @@ class CorruHandler(BaseHTTPRequestHandler):
             expected_duration = sum(c["clip_dur"] for c in parsed_clips)
         else:
             input_rel = str(body.get("input", "samples/source.mp4")).lstrip("/")
-            if input_rel.startswith("samples/"):
-                input_path = _resolve_under(SAMPLES_DIR, input_rel.removeprefix("samples/"))
-            else:
-                input_path = _resolve_under(SAMPLES_DIR, input_rel)
+            input_path = _resolve_sample_path(input_rel)
             if input_path is None or not input_path.is_file():
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Input file not found: {input_rel}"})
                 return
             expected_duration = _get_media_duration(input_path) or 0.0
 
-            mosh_b_rel = str(body.get("mosh_b") or "").strip().lstrip("/")
+            mosh_b_rel = str(body.get("mosh_b") or "").strip()
             if mosh_b_rel:
-                if mosh_b_rel.startswith("samples/"):
-                    mosh_b_path = _resolve_under(SAMPLES_DIR, mosh_b_rel.removeprefix("samples/"))
-                else:
-                    mosh_b_path = _resolve_under(SAMPLES_DIR, mosh_b_rel)
+                mosh_b_path = _resolve_sample_path(mosh_b_rel)
                 if mosh_b_path is None or not mosh_b_path.is_file():
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Clip B file not found: {mosh_b_rel}"})
                     return
@@ -1188,6 +1710,7 @@ class CorruHandler(BaseHTTPRequestHandler):
             }
 
         params = {
+            "nle_tracks": nle_tracks,
             "parsed_clips": parsed_clips,
             "input_path": input_path,
             "mosh_b_path": mosh_b_path,
