@@ -128,10 +128,24 @@ function getHooksNormalizedLevel(hooks) {
   return clamp((peak * 0.65 + avg * 0.35) * Math.min(1, master), 0, 1);
 }
 
+export function resolveYtpMarkerPair(t = state.playheadSec) {
+  const markers = Array.isArray(state.ytpMarkers) ? state.ytpMarkers : [];
+  if (markers.length < 2) return { kA: null, kB: null };
+  if (t <= markers[0].t) return { kA: markers[0], kB: markers[1] };
+  const n = markers.length;
+  if (t >= markers[n - 1].t) return { kA: markers[n - 2], kB: markers[n - 1] };
+  for (let i = 0; i < n - 1; i++) {
+    if (t >= markers[i].t && t <= markers[i + 1].t) {
+      return { kA: markers[i], kB: markers[i + 1] };
+    }
+  }
+  return { kA: markers[0], kB: markers[1] };
+}
+
 export function renderRuler() {
   const ruler = el("nle-ruler");
   if (!ruler) return;
-  ruler.querySelectorAll(".nle-tick").forEach((node) => node.remove());
+  ruler.querySelectorAll(".nle-tick, .ytp-marker-pin, .ytp-kf-bracket").forEach((node) => node.remove());
 
   const dur = getTimelineDuration();
   const effDur = dur / Math.max(1, state.zoom);
@@ -146,6 +160,28 @@ export function renderRuler() {
     tick.textContent = `${t.toFixed(decimals)}s`;
     frag.appendChild(tick);
   }
+
+  const { kA, kB } = resolveYtpMarkerPair(state.playheadSec);
+  if (kA && kB && kB.t > kA.t) {
+    const bracket = document.createElement("div");
+    bracket.className = "ytp-kf-bracket";
+    bracket.style.left = `${clamp((kA.t / dur) * 100, 0, 100).toFixed(3)}%`;
+    bracket.style.width = `${clamp(((kB.t - kA.t) / dur) * 100, 0, 100).toFixed(3)}%`;
+    frag.appendChild(bracket);
+  }
+
+  for (const m of state.ytpMarkers || []) {
+    const pin = document.createElement("div");
+    pin.className = "ytp-marker-pin";
+    if ((kA && m.id === kA.id) || (kB && m.id === kB.id)) {
+      pin.classList.add("in-range");
+    }
+    pin.dataset.ytpKfId = String(m.id);
+    pin.style.left = `${clamp((m.t / dur) * 100, 0, 100).toFixed(3)}%`;
+    pin.title = `YTP Keyframe @ ${m.t.toFixed(2)}s (drag to move, click to seek)`;
+    frag.appendChild(pin);
+  }
+
   ruler.appendChild(frag);
 }
 

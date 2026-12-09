@@ -127,6 +127,23 @@ export function cloneKeyframes(kfs) {
   );
 }
 
+export function sortYtpMarkers() {
+  if (!Array.isArray(state.ytpMarkers)) state.ytpMarkers = [];
+  state.ytpMarkers.sort((a, b) => a.t - b.t);
+  return state.ytpMarkers;
+}
+
+export function cloneYtpMarkers(markers) {
+  if (!Array.isArray(markers)) return [];
+  return markers
+    .filter((m) => m && typeof m === "object" && Number.isFinite(Number(m.t)))
+    .map((m) => ({
+      id: Number.isFinite(Number(m.id)) ? Number(m.id) : state.nextId++,
+      t: round2(Math.max(0, Number(m.t))),
+    }))
+    .sort((a, b) => a.t - b.t);
+}
+
 export function cloneV2Keyframes(kfs) {
   if (!Array.isArray(kfs)) return [];
   return sortKeyframes(
@@ -251,6 +268,7 @@ export const state = {
   a3: [],
   mutedTracks: createDefaultMutedTracks(),
   segments: [],
+  ytpMarkers: [],
   selection: { type: null, id: null },
   selectedKeyframe: null,
   lastClickedTrack: null,
@@ -418,6 +436,7 @@ export function captureSnapshot() {
     segments: state.segments.map(cloneSegment),
     globalHooks: cloneHooks(state.globalHooks),
     globalKeyframes: cloneKeyframes(state.globalKeyframes),
+    ytpMarkers: cloneYtpMarkers(state.ytpMarkers),
     elfMode: elfSel ? elfSel.value : "none",
     elfIntensity: elfInt ? Number(elfInt.value) : 0.25,
     elfLibs: getCheckedLibs(),
@@ -438,6 +457,7 @@ export function restoreSnapshot(snap) {
   state.segments = (snap.segments || []).map(cloneSegment);
   state.globalHooks = cloneHooks(snap.globalHooks);
   state.globalKeyframes = cloneKeyframes(snap.globalKeyframes);
+  state.ytpMarkers = cloneYtpMarkers(snap.ytpMarkers);
   state.selection = snap.selected ? { ...snap.selected } : { type: null, id: null };
   state.selectedKeyframe = null;
   state.nextId = Math.max(state.nextId, snap.nextId || 1);
@@ -519,6 +539,7 @@ export function clearSequence(cbs = {}) {
     !hasAudio &&
     state.segments.length === 0 &&
     state.globalKeyframes.length === 0 &&
+    state.ytpMarkers.length === 0 &&
     !hasGlobalHooks &&
     !hasMutedTrack &&
     !hasElfMode
@@ -531,6 +552,7 @@ export function clearSequence(cbs = {}) {
   for (const track of AUDIO_TRACKS) state[track] = [];
   state.segments = [];
   state.globalKeyframes = [];
+  state.ytpMarkers = [];
   state.globalHooks = createDefaultHooks(1.0);
   state.selectedKeyframe = null;
   state.mutedTracks = createDefaultMutedTracks();
@@ -576,6 +598,7 @@ export function buildProjectPayload() {
     fx: segs.map(cloneSegment),
     globalHooks: cloneHooks(state.globalHooks),
     globalKeyframes: cloneKeyframes(state.globalKeyframes),
+    ytpMarkers: cloneYtpMarkers(state.ytpMarkers),
     elfMode: elfSel ? elfSel.value : "none",
     elfIntensity: elfInt ? Number(elfInt.value) : 0.25,
     elfLibs: getCheckedLibs(),
@@ -616,10 +639,11 @@ export function applyProjectPayload(proj, projectName = "", { pushUndo = true } 
     state.segments = segsSrc.map(cloneSegment);
     state.globalHooks = cloneHooks(proj.globalHooks);
     state.globalKeyframes = cloneKeyframes(proj.globalKeyframes || proj.global_keyframes);
+    state.ytpMarkers = cloneYtpMarkers(proj.ytpMarkers || proj.ytp_markers);
     state.selection = { type: null, id: null };
 
     let maxId = state.nextId - 1;
-    for (const item of [...state.v1, ...state.v2, ...state.a1, ...state.a2, ...state.a3, ...state.segments]) {
+    for (const item of [...state.v1, ...state.v2, ...state.a1, ...state.a2, ...state.a3, ...state.segments, ...state.ytpMarkers]) {
       if (item && typeof item.id === "number" && item.id > maxId) maxId = item.id;
     }
     state.nextId = maxId + 1;

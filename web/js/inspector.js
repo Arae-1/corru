@@ -43,9 +43,11 @@ import {
 } from "./playback.js";
 import {
   sortSegments,
+  renderRuler,
   renderV2Track,
   renderFxTrack,
   renderTimeline,
+  resolveYtpMarkerPair,
 } from "./timeline/render.js";
 import {
   selectItem,
@@ -54,6 +56,11 @@ import {
   splitAtPlayhead,
   autoYtpChop,
   applyYtpSnippetAtPlayhead,
+  applyYtpRange,
+  addYtpMarkerAt,
+  deleteYtpMarker,
+  clearYtpMarkers,
+  jumpToYtpMarker,
   toggleReverseSelected,
   expandV1Repeats,
 } from "./timeline/interactions.js";
@@ -732,9 +739,34 @@ function getYtpWindowSec() {
   return clamp(Number.isFinite(val) && val > 0 ? val : 0.25, MIN_CLIP_LEN, 5.0);
 }
 
+let ytpKfRangeUserOverridden = false;
+
 export function renderYtpDock() {
   const pane = el("dock-ytp");
   if (!pane || !pane.classList.contains("active")) return;
+
+  const markers = Array.isArray(state.ytpMarkers) ? state.ytpMarkers : [];
+  const { kA, kB } = resolveYtpMarkerPair(state.playheadSec);
+  const hasValidPair = Boolean(kA && kB && kB.t > kA.t);
+  const rangeLabel = el("ytp-kf-range-label");
+  if (rangeLabel) {
+    if (hasValidPair) {
+      const span = kB.t - kA.t;
+      rangeLabel.textContent = `kA ${kA.t.toFixed(2)}s \u2192 kB ${kB.t.toFixed(2)}s (${span.toFixed(2)}s)`;
+    } else {
+      rangeLabel.textContent = "Add 2+ markers for kA \u2192 kB";
+    }
+  }
+  const prevBtn = el("ytp-kf-prev-btn");
+  const nextBtn = el("ytp-kf-next-btn");
+  const delBtn = el("ytp-kf-del-btn");
+  const clearBtn = el("ytp-kf-clear-btn");
+  const useKfEl = el("ytp-use-kf-range");
+  if (prevBtn) prevBtn.disabled = markers.length === 0;
+  if (nextBtn) nextBtn.disabled = markers.length === 0;
+  if (delBtn) delBtn.disabled = markers.length === 0;
+  if (clearBtn) clearBtn.disabled = markers.length === 0;
+  if (useKfEl) useKfEl.disabled = !hasValidPair;
 
   const { clip, source } = resolveYtpTargetClip();
   const label = el("ytp-target-label");
@@ -847,12 +879,58 @@ function bindYtpDockEvents() {
     ["ytp-fliph-btn", "fliph"],
     ["ytp-mute-btn", "mute"],
   ];
+  el("ytp-kf-add-btn")?.addEventListener("click", () => {
+    addYtpMarkerAt(state.playheadSec);
+    const useKfEl = el("ytp-use-kf-range");
+    if (useKfEl && state.ytpMarkers.length >= 2 && !ytpKfRangeUserOverridden) {
+      useKfEl.checked = true;
+    }
+    renderYtpDock();
+  });
+  el("ytp-kf-prev-btn")?.addEventListener("click", () => {
+    jumpToYtpMarker(-1);
+    renderRuler();
+    renderYtpDock();
+  });
+  el("ytp-kf-next-btn")?.addEventListener("click", () => {
+    jumpToYtpMarker(1);
+    renderRuler();
+    renderYtpDock();
+  });
+  el("ytp-kf-del-btn")?.addEventListener("click", () => {
+    deleteYtpMarker();
+    if (state.ytpMarkers.length < 2) {
+      const useKfEl = el("ytp-use-kf-range");
+      if (useKfEl) useKfEl.checked = false;
+    }
+    renderYtpDock();
+  });
+  el("ytp-kf-clear-btn")?.addEventListener("click", () => {
+    clearYtpMarkers();
+    ytpKfRangeUserOverridden = false;
+    const useKfEl = el("ytp-use-kf-range");
+    if (useKfEl) useKfEl.checked = false;
+    renderYtpDock();
+  });
+  el("ytp-use-kf-range")?.addEventListener("change", () => {
+    ytpKfRangeUserOverridden = true;
+    renderYtpDock();
+  });
+
   for (const [btnId, mode] of actionModes) {
     el(btnId)?.addEventListener("click", () => {
       applyYtpSnippetAtPlayhead(mode, getYtpWindowSec());
     });
   }
-  el("ytp-split-btn")?.addEventListener("click", splitAtPlayhead);
+  el("ytp-split-btn")?.addEventListener("click", () => {
+    if (el("ytp-use-kf-range")?.checked) {
+      const { kA, kB } = resolveYtpMarkerPair(state.playheadSec);
+      if (kA && kB && kB.t > kA.t && applyYtpRange(kA.t, kB.t, "split")) {
+        return;
+      }
+    }
+    splitAtPlayhead();
+  });
   el("ytp-expand-btn")?.addEventListener("click", () => {
     const { clip } = resolveYtpTargetClip();
     if (!clip) return;

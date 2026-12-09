@@ -26,6 +26,7 @@ import {
   v1ClipStart,
   v1ClipEnd,
   sortV1,
+  sortYtpMarkers,
   totalDuration,
   getTimelineDuration,
   cloneHooks,
@@ -65,6 +66,7 @@ import {
 } from "../playback.js";
 import {
   sortSegments,
+  renderRuler,
   renderTimeline,
   renderV2Track,
   renderFxTrack,
@@ -72,6 +74,7 @@ import {
   setTimelineZoom,
   formatKfTooltip,
   formatV2KfTooltip,
+  resolveYtpMarkerPair,
 } from "./render.js";
 
 const CLIP_LANE_TRACKS = ["v2", "v1", "a1", "a2", "a3"];
@@ -393,7 +396,137 @@ function applyYtpModeToClip(clip, mode) {
   }
 }
 
+export function addYtpMarkerAt(t = state.playheadSec) {
+  const dur = getTimelineDuration();
+  const clampedT = round2(clamp(Number(t) || 0, 0, dur));
+  const existing = state.ytpMarkers.find((m) => Math.abs(m.t - clampedT) <= 0.02);
+  if (existing) {
+    seekSequenceTo(existing.t);
+    callbacks.renderAll();
+    return existing;
+  }
+  pushHistory();
+  const marker = { id: state.nextId++, t: clampedT };
+  state.ytpMarkers.push(marker);
+  sortYtpMarkers();
+  callbacks.renderAll();
+  scheduleAutosave();
+  return marker;
+}
+
+export function deleteYtpMarker(id = null) {
+  if (!Array.isArray(state.ytpMarkers) || state.ytpMarkers.length === 0) return false;
+  let targetIdx = -1;
+  if (id !== null && id !== undefined) {
+    targetIdx = state.ytpMarkers.findIndex((m) => m.id === id);
+  } else {
+    let bestDist = Infinity;
+    for (let i = 0; i < state.ytpMarkers.length; i++) {
+      const dist = Math.abs(state.ytpMarkers[i].t - state.playheadSec);
+      if (dist < bestDist) {
+        bestDist = dist;
+        targetIdx = i;
+      }
+    }
+  }
+  if (targetIdx < 0) return false;
+  pushHistory();
+  state.ytpMarkers.splice(targetIdx, 1);
+  callbacks.renderAll();
+  scheduleAutosave();
+  return true;
+}
+
+export function clearYtpMarkers() {
+  if (!Array.isArray(state.ytpMarkers) || state.ytpMarkers.length === 0) return false;
+  pushHistory();
+  state.ytpMarkers = [];
+  callbacks.renderAll();
+  scheduleAutosave();
+  return true;
+}
+
+export function jumpToYtpMarker(dir) {
+  const markers = state.ytpMarkers;
+  if (!Array.isArray(markers) || markers.length === 0) return false;
+  let target = null;
+  if (dir < 0) {
+    for (let i = markers.length - 1; i >= 0; i--) {
+      if (markers[i].t < state.playheadSec - 0.02) {
+        target = markers[i];
+        break;
+      }
+    }
+    if (!target) target = markers[0];
+  } else {
+    for (let i = 0; i < markers.length; i++) {
+      if (markers[i].t > state.playheadSec + 0.02) {
+        target = markers[i];
+        break;
+      }
+    }
+    if (!target) target = markers[markers.length - 1];
+  }
+  if (!target) return false;
+  seekSequenceTo(target.t);
+  callbacks.renderAll();
+  return true;
+}
+
+export function applyYtpRange(tStart, tEnd, mode) {
+  const a = round2(Math.min(Number(tStart) || 0, Number(tEnd) || 0));
+  const b = round2(Math.max(Number(tStart) || 0, Number(tEnd) || 0));
+  if (b - a < 0.03) return false;
+
+  const mid = (a + b) / 2;
+  const hit = getV1ClipAtTime(mid) || getV1ClipAtTime(a);
+  const clip = hit?.clip || null;
+  if (!clip) return false;
+
+  const win = getV1ClipWindow(clip.id);
+  if (!win) return false;
+
+  const clipStart = win.start;
+  const clipEnd = win.end;
+  const sliceStart = round2(clamp(a, clipStart, clipEnd));
+  const sliceEnd = round2(clamp(b, clipStart, clipEnd));
+  if (sliceEnd - sliceStart < 0.03) return false;
+
+  pushHistory();
+
+  let target = clip;
+  if (sliceStart > clipStart + 0.03) {
+    const right = splitV1ClipRaw(target, sliceStart);
+    if (right) target = right;
+  }
+  const targetWin = getV1ClipWindow(target.id);
+  if (targetWin && sliceEnd < targetWin.end - 0.03) {
+    splitV1ClipRaw(target, sliceEnd);
+  }
+
+  if (mode !== "split") {
+    const idx = state.v1.findIndex((c) => c.id === target.id);
+    const oldEnd = v1ClipEnd(target);
+    applyYtpModeToClip(target, mode);
+    const newEnd = v1ClipEnd(target);
+    rippleShiftDownstreamV1(idx, round2(newEnd - oldEnd), newEnd);
+  }
+
+  selectItem("v1", target.id);
+  state.playheadSec = v1ClipStart(target);
+  syncSourcePreviewToPlayhead(true);
+  callbacks.renderAll();
+  return true;
+}
+
 export function applyYtpSnippetAtPlayhead(mode, windowSec = 0.25) {
+  if (el("ytp-use-kf-range")?.checked) {
+    const { kA, kB } = resolveYtpMarkerPair(state.playheadSec);
+    if (kA && kB && kB.t > kA.t) {
+      if (applyYtpRange(kA.t, kB.t, mode)) return true;
+    }
+  }
+
   const sel = state.selection?.type === "v1"
     ? state.v1.find((c) => c.id === state.selection.id)
     : null;
@@ -1529,6 +1662,10 @@ export function getSnapPoints(exclude = {}) {
     if (exclude.trackType === "fx" && exclude.id === seg.id) continue;
     pts.push(Number(seg.start) || 0, Number(seg.end) || 0);
   }
+  for (const m of state.ytpMarkers || []) {
+    if (exclude.trackType === "ytp-kf" && exclude.id === m.id) continue;
+    pts.push(Number(m.t) || 0);
+  }
   return pts.filter((p) => Number.isFinite(p) && p >= 0);
 }
 
@@ -1899,6 +2036,28 @@ export function setupTimelineInteractions() {
       const tracksInner = el("nle-tracks-inner");
       const rect = tracksInner ? tracksInner.getBoundingClientRect() : { left: 0, width: 1 };
       const dur = getTimelineDuration();
+
+      const kfPin = e.target.closest(".ytp-marker-pin");
+      if (kfPin) {
+        e.stopPropagation();
+        const kfId = Number(kfPin.dataset.ytpKfId);
+        const marker = state.ytpMarkers.find((m) => m.id === kfId);
+        if (!marker) return;
+        state.dragState = {
+          kind: "ytp-kf",
+          marker,
+          el: kfPin,
+          startX: e.clientX,
+          origT: marker.t,
+          rect,
+          dur,
+          pxPerSec: rect.width / dur,
+          historyPushed: false,
+          moved: false,
+        };
+        return;
+      }
+
       state.dragState = { kind: "scrub", rect, dur };
       const rawT = timeFromClientX(e.clientX, rect);
       if (state.snap && !e.altKey) {
@@ -2081,6 +2240,28 @@ export function setupTimelineInteractions() {
     }
     const dt = dx / d.pxPerSec;
     const canSnap = state.snap && !e.altKey;
+
+    if (d.kind === "ytp-kf") {
+      d.moved = true;
+      d.el?.classList.add("dragging");
+      let t = clamp(d.origT + dt, 0, d.dur);
+      let snappedTo = null;
+      if (canSnap) {
+        const res = snapTime(t, getSnapPoints({ trackType: "ytp-kf", id: d.marker.id }), 10, d.rect.width, d.dur);
+        t = clamp(res.time, 0, d.dur);
+        snappedTo = res.snappedTo;
+      }
+      if (snappedTo !== null) showSnapLine(snappedTo);
+      else hideSnapLine();
+      d.marker.t = round2(t);
+      sortYtpMarkers();
+      if (d.el && d.el.isConnected) {
+        d.el.style.left = `${((d.marker.t / d.dur) * 100).toFixed(3)}%`;
+      }
+      renderRuler();
+      showDragTooltip(e.clientX, e.clientY, `kF ${d.marker.t.toFixed(2)}s`);
+      return;
+    }
 
     if (d.kind === "clip-slide") {
       const hoveredTrack = findTrackLaneAtClientY(e.clientY, d.laneBounds);
@@ -2301,6 +2482,19 @@ export function setupTimelineInteractions() {
 
     if (commitCrossTrack && d.kind === "clip-slide" && d.targetTrack && d.targetTrack !== d.trackType) {
       moveClipToTrack(d.trackType, d.targetTrack, d.clip, d.pendingTargetStart);
+      return;
+    }
+
+    if (d.kind === "ytp-kf") {
+      d.el?.classList.remove("dragging");
+      if (!d.moved) {
+        seekSequenceTo(d.marker.t);
+        callbacks.renderAll();
+      } else if (d.historyPushed) {
+        sortYtpMarkers();
+        callbacks.renderAll();
+        scheduleAutosave();
+      }
       return;
     }
 

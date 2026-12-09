@@ -1332,6 +1332,69 @@ input[type="range"]::-moz-range-thumb {
   pointer-events: none;
 }
 
+.ytp-kf-bracket {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(251, 113, 133, 0.22);
+  border-top: 2px solid var(--accent, #fb7185);
+  border-bottom: 1px solid rgba(251, 113, 133, 0.55);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.ytp-marker-pin {
+  position: absolute;
+  top: 2px;
+  width: 10px;
+  height: 18px;
+  transform: translateX(-50%);
+  cursor: ew-resize;
+  z-index: 16;
+}
+
+.ytp-marker-pin::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 1px;
+  width: 8px;
+  height: 8px;
+  background: var(--accent, #fb7185);
+  border: 1px solid rgba(15, 23, 42, 0.85);
+  transform: translateX(-50%) rotate(45deg);
+  transition: transform 0.1s ease, background 0.1s ease, box-shadow 0.1s ease;
+}
+
+.ytp-marker-pin::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 9px;
+  bottom: 0;
+  width: 1.5px;
+  background: var(--accent, #fb7185);
+  transform: translateX(-50%);
+  opacity: 0.8;
+}
+
+.ytp-marker-pin:hover::before,
+.ytp-marker-pin.dragging::before {
+  transform: translateX(-50%) rotate(45deg) scale(1.2);
+  box-shadow: 0 0 0 2px rgba(251, 113, 133, 0.35);
+}
+
+.ytp-marker-pin.in-range::before {
+  background: #fda4af;
+  border-color: #ffffff;
+  box-shadow: 0 0 6px rgba(251, 113, 133, 0.8);
+}
+
+.ytp-marker-pin.in-range::after {
+  background: #fda4af;
+  opacity: 1;
+}
+
 .nle-track {
   position: relative;
   height: 28px;
@@ -1858,6 +1921,27 @@ input[type="range"]::-moz-range-thumb {
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 210px;
+}
+
+.ytp-kf-range-label {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent, #fb7185);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ytp-kf-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ytp-kf-btn-row .btn-sm {
+  padding: 3px 6px;
+  font-size: 11px;
 }
 
 .ytp-window-row {
