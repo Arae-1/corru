@@ -2,7 +2,7 @@
 
 > **THIS IS VIBECODED SOFTWARE. ALL DIRECTION WAS CHOSEN BY ME BUT ALL IMPLEMENTATION WAS WRITTEN BY AI. IF YOU DO NOT LIKE THIS, DO NOT USE THIS SOFTWARE.**
 
-`corru` is a toolkit for controlled corruption of video and audio during FFmpeg transcoding.
+`corru` is a web-based NLE and YTP/glitch video editor powered by FFmpeg, WebGL shaders, and binary/runtime corruption hooks.
 It combines two mechanisms:
 - Binary table and instruction mutations in FFmpeg and x264 shared libraries (`tools/elf_lab.py`).
 - Runtime hooks in `build/libcorru.so` loaded via `LD_PRELOAD`.
