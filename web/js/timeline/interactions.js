@@ -1701,7 +1701,16 @@ export function getSnapPoints(exclude = {}) {
   }
   for (const c of state.v1) {
     if (exclude.trackType === "v1" && exclude.id === c.id) continue;
-    pts.push(v1ClipStart(c), v1ClipEnd(c));
+    const start = v1ClipStart(c);
+    const dur = v1EffDur(c);
+    pts.push(start, start + dur);
+    if ((Number(c.repeat) || 1) > 1 || c.pingpong) {
+      const passes = (c.pingpong ? 2 : 1) * Math.max(1, Math.round(Number(c.repeat) || 1));
+      const unitDur = dur / passes;
+      for (let i = 1; i < passes; i++) {
+        pts.push(start + i * unitDur);
+      }
+    }
   }
   for (const c of state.v2) {
     if (exclude.trackType === "v2" && exclude.id === c.id) continue;
