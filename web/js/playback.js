@@ -56,6 +56,74 @@ export function registerPlaybackCallbacks(cbs) {
 let fxRenderer = null;
 let compositeCanvas = null;
 let compositeCtx = null;
+let lastV1Canvas = null;
+let lastV1Ctx = null;
+let hasLastV1Frame = false;
+let lastV2Canvas = null;
+let lastV2Ctx = null;
+let hasLastV2Frame = false;
+
+let sharedAudioCtx = null;
+const mediaGainMap = new WeakMap();
+
+function getSharedAudioContext() {
+  if (!sharedAudioCtx) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx) {
+      sharedAudioCtx = new AudioCtx();
+    }
+  }
+  return sharedAudioCtx;
+}
+
+function resumeSharedAudioContext() {
+  if (sharedAudioCtx && sharedAudioCtx.state === "suspended") {
+    sharedAudioCtx.resume().catch(() => {});
+  }
+}
+
+function ensureAudioGain(mediaEl) {
+  if (!mediaEl) return null;
+  if (mediaGainMap.has(mediaEl)) {
+    return mediaGainMap.get(mediaEl);
+  }
+  try {
+    const ctx = getSharedAudioContext();
+    if (!ctx) return null;
+    const source = ctx.createMediaElementSource(mediaEl);
+    const gainNode = ctx.createGain();
+    source.connect(gainNode);
+    gainNode.connect(ctx.destination);
+    const entry = { ctx, source, gainNode };
+    mediaGainMap.set(mediaEl, entry);
+    return entry;
+  } catch {
+    mediaGainMap.set(mediaEl, null);
+    return null;
+  }
+}
+
+function applyMediaVolume(mediaEl, rawVolume) {
+  if (!mediaEl) return;
+  const vol = clamp(Number(rawVolume ?? 1), 0, 4.0);
+  if (vol > 1.0) {
+    const entry = ensureAudioGain(mediaEl);
+    if (entry && entry.gainNode) {
+      mediaEl.volume = 1.0;
+      entry.gainNode.gain.value = vol;
+      if (state.isPlaying && entry.ctx.state === "suspended") {
+        entry.ctx.resume().catch(() => {});
+      }
+      return;
+    }
+  } else if (mediaGainMap.has(mediaEl)) {
+    const entry = mediaGainMap.get(mediaEl);
+    if (entry && entry.gainNode) {
+      entry.gainNode.gain.value = 1.0;
+    }
+  }
+  mediaEl.volume = clamp(vol, 0, 1.0);
+}
 
 function ensureRenderers(targetCanvas) {
   if (!targetCanvas) return false;
@@ -70,6 +138,21 @@ function ensureRenderers(targetCanvas) {
   }
   if (compositeCanvas.width !== targetCanvas.width) compositeCanvas.width = targetCanvas.width;
   if (compositeCanvas.height !== targetCanvas.height) compositeCanvas.height = targetCanvas.height;
+
+  if (!lastV1Canvas) {
+    lastV1Canvas = document.createElement("canvas");
+    lastV1Ctx = lastV1Canvas.getContext("2d");
+  }
+  if (lastV1Canvas.width !== targetCanvas.width || lastV1Canvas.height !== targetCanvas.height) {
+    lastV1Canvas.width = targetCanvas.width;
+    lastV1Canvas.height = targetCanvas.height;
+    hasLastV1Frame = false;
+  }
+
+  if (!lastV2Canvas) {
+    lastV2Canvas = document.createElement("canvas");
+    lastV2Ctx = lastV2Canvas.getContext("2d");
+  }
   return Boolean(compositeCtx);
 }
 
@@ -81,10 +164,12 @@ export function getV1ClipWindow(clipId) {
 }
 
 export function getV1ClipAtTime(t) {
-  for (const c of state.v1) {
+  for (let i = 0; i < state.v1.length; i++) {
+    const c = state.v1[i];
     const start = v1ClipStart(c);
     const end = start + v1EffDur(c);
-    if (t >= start && t <= end) {
+    const isLast = i === state.v1.length - 1;
+    if (t >= start && (isLast ? t <= end + 1e-6 : t < end)) {
       return { clip: c, localOffset: t - start };
     }
   }
@@ -92,10 +177,16 @@ export function getV1ClipAtTime(t) {
 }
 
 export function getV2ClipAtTime(t) {
+  let maxEnd = 0;
+  for (const c of state.v2) {
+    const end = Math.max(0, Number(c.timeline_start) || 0) + v2EffDur(c);
+    if (end > maxEnd) maxEnd = end;
+  }
   const isCovering = (c) => {
     const start = Math.max(0, Number(c.timeline_start) || 0);
     const end = start + v2EffDur(c);
-    return t >= start && t <= end;
+    const isLast = end >= maxEnd - 1e-6;
+    return t >= start && (isLast ? t <= end + 1e-6 : t < end);
   };
   if (state.selection.type === "v2") {
     const sel = state.v2.find((c) => c.id === state.selection.id);
@@ -109,10 +200,16 @@ export function getV2ClipAtTime(t) {
 
 export function getAudioClipAtTime(track, t) {
   const list = getAudioTrackArray(track);
+  let maxEnd = 0;
+  for (const c of list) {
+    const end = Math.max(0, Number(c.timeline_start) || 0) + a1EffDur(c);
+    if (end > maxEnd) maxEnd = end;
+  }
   const isCovering = (c) => {
     const start = Math.max(0, Number(c.timeline_start) || 0);
     const end = start + a1EffDur(c);
-    return t >= start && t <= end;
+    const isLast = end >= maxEnd - 1e-6;
+    return t >= start && (isLast ? t <= end + 1e-6 : t < end);
   };
   if (state.selection.type === track) {
     const sel = list.find((c) => c.id === state.selection.id);
@@ -160,56 +257,18 @@ function hasActiveVisualHooks(hooks) {
   return false;
 }
 
-export function syncV2PreviewVideo(v2, isPlaying, forceSeek = false) {
-  const v2Vid = el("v2-preview-video");
-  if (!v2Vid) return;
-  if (!v2) {
-    if (!v2Vid.paused) v2Vid.pause();
-    return;
-  }
+function computeV2TargetSec(v2) {
   const localOffset = Math.max(0, state.playheadSec - (Number(v2.timeline_start) || 0));
   const spd = clamp(Number(v2.speed) || 1, 0.25, 4.0);
-  const rawTarget = v2.reverse
-    ? (Number(v2.out_sec) || 0) - localOffset * spd
-    : (Number(v2.in_sec) || 0) + localOffset * spd;
+  const forward = !v2.reverse;
+  const rawTarget = forward
+    ? (Number(v2.in_sec) || 0) + localOffset * spd
+    : (Number(v2.out_sec) || 0) - localOffset * spd;
   const maxD = Number(v2.maxDur) || rawTarget;
-  const targetSec = clamp(rawTarget, 0, maxD);
-  const meta = getInputMetaByPath(v2.path);
-  const targetUrl = meta ? meta.url : `/${v2.path}`;
-
-  if (v2Vid.dataset.clipSrc !== targetUrl) {
-    v2Vid.dataset.clipSrc = targetUrl;
-    state.pendingV2SeekOffset = targetSec;
-    v2Vid.src = targetUrl;
-    return;
-  }
-
-  if (v2Vid.readyState >= 1) {
-    const threshold = forceSeek || v2.reverse ? 0.04 : 0.15;
-    const clampedTarget = clamp(targetSec, 0, v2Vid.duration || targetSec);
-    if ((forceSeek || !v2Vid.seeking) && Math.abs(v2Vid.currentTime - clampedTarget) > threshold) {
-      v2Vid.currentTime = clampedTarget;
-    }
-    v2Vid.playbackRate = v2.reverse ? 1.0 : spd;
-    v2Vid.volume = clamp(Number(v2.volume ?? 1), 0, 1);
-    v2Vid.muted = Boolean(v2.mute) || Boolean(state.mutedTracks.v2);
-    if (isPlaying) {
-      if (v2Vid.paused) v2Vid.play().catch(() => {});
-    } else if (!v2Vid.paused) {
-      v2Vid.pause();
-    }
-  }
+  return { targetSec: clamp(rawTarget, 0, maxD), forward, spd };
 }
 
-export function syncV1PreviewVideo(hit, isPlaying, forceSeek = false) {
-  const srcVid = el("source-video");
-  if (!srcVid) return;
-  if (!hit) {
-    if (!srcVid.paused) srcVid.pause();
-    srcVid.style.opacity = "0";
-    return;
-  }
-  srcVid.style.opacity = "";
+function computeV1TargetSec(hit) {
   const c = hit.clip;
   const inSec = Number(c.in_sec) || 0;
   const outSec = Number(c.out_sec) || 0;
@@ -226,10 +285,110 @@ export function syncV1PreviewVideo(hit, isPlaying, forceSeek = false) {
 
   const rawTarget = forward ? inSec + passOffset : outSec - passOffset;
   const maxD = Number(c.maxDur) || rawTarget;
-  const targetSec = clamp(rawTarget, 0, maxD);
+  return { targetSec: clamp(rawTarget, 0, maxD), forward, spd, passIdx };
+}
+
+function computeAudioTargetSec(clip, t) {
+  const localOffset = Math.max(0, t - (Number(clip.timeline_start) || 0));
+  const spd = clamp(Number(clip.speed) || 1, 0.25, 4.0);
+  const forward = !clip.reverse;
+  const rawTarget = forward
+    ? (Number(clip.in_sec) || 0) + localOffset * spd
+    : (Number(clip.out_sec) || 0) - localOffset * spd;
+  const maxD = Number(clip.maxDur) || rawTarget;
+  return { targetSec: clamp(rawTarget, 0, maxD), forward, spd };
+}
+
+function syncMediaPlayback(mediaEl, targetSec, forward, spd, volume, isMuted, isPlaying, forceSeek) {
+  const clampedTarget = clamp(targetSec, 0, mediaEl.duration || targetSec);
+  applyMediaVolume(mediaEl, volume);
+  if (!forward) {
+    mediaEl.muted = true;
+    if (!mediaEl.paused) mediaEl.pause();
+    mediaEl.playbackRate = 1.0;
+    const now = performance.now();
+    const lastRevSeekTs = Number(mediaEl.dataset.lastRevSeekTs) || 0;
+    if (forceSeek) {
+      if (Math.abs(mediaEl.currentTime - clampedTarget) > 0.005) {
+        mediaEl.currentTime = clampedTarget;
+      }
+      mediaEl.dataset.lastRevSeekTs = String(now);
+    } else if (!mediaEl.seeking && now - lastRevSeekTs >= 33 && Math.abs(mediaEl.currentTime - clampedTarget) > 0.01) {
+      mediaEl.currentTime = clampedTarget;
+      mediaEl.dataset.lastRevSeekTs = String(now);
+    }
+    return;
+  }
+
+  const threshold = forceSeek ? 0.005 : (isPlaying ? 0.15 : 0.03);
+  if ((forceSeek || !mediaEl.seeking) && Math.abs(mediaEl.currentTime - clampedTarget) > threshold) {
+    mediaEl.currentTime = clampedTarget;
+  }
+  mediaEl.playbackRate = spd;
+  mediaEl.muted = isMuted;
+  if (isPlaying) {
+    if (mediaEl.paused) mediaEl.play().catch(() => {});
+  } else if (!mediaEl.paused) {
+    mediaEl.pause();
+  }
+}
+
+export function syncV2PreviewVideo(v2, isPlaying, forceSeek = false) {
+  const v2Vid = el("v2-preview-video");
+  if (!v2Vid) return;
+  if (!v2) {
+    v2Vid.dataset.lastClipId = "";
+    v2Vid.dataset.lastPassIdx = "";
+    if (!v2Vid.paused) v2Vid.pause();
+    return;
+  }
+  const { targetSec, forward, spd } = computeV2TargetSec(v2);
+  const clipId = String(v2.id ?? "");
+  const passKey = "0";
+  if (v2Vid.dataset.lastClipId !== clipId || v2Vid.dataset.lastPassIdx !== passKey) {
+    forceSeek = true;
+    v2Vid.dataset.lastClipId = clipId;
+    v2Vid.dataset.lastPassIdx = passKey;
+  }
+
+  const meta = getInputMetaByPath(v2.path);
+  const targetUrl = meta ? meta.url : `/${v2.path}`;
+  if (v2Vid.dataset.clipSrc !== targetUrl) {
+    v2Vid.dataset.clipSrc = targetUrl;
+    state.pendingV2SeekOffset = targetSec;
+    v2Vid.src = targetUrl;
+    return;
+  }
+
+  if (v2Vid.readyState >= 1) {
+    const isMuted = Boolean(v2.mute) || Boolean(state.mutedTracks.v2);
+    syncMediaPlayback(v2Vid, targetSec, forward, spd, v2.volume, isMuted, isPlaying, forceSeek);
+  }
+}
+
+export function syncV1PreviewVideo(hit, isPlaying, forceSeek = false) {
+  const srcVid = el("source-video");
+  if (!srcVid) return;
+  if (!hit) {
+    srcVid.dataset.lastClipId = "";
+    srcVid.dataset.lastPassIdx = "";
+    if (!srcVid.paused) srcVid.pause();
+    srcVid.style.opacity = "0";
+    return;
+  }
+  srcVid.style.opacity = "";
+  const c = hit.clip;
+  const { targetSec, forward, spd, passIdx } = computeV1TargetSec(hit);
+  const clipId = String(c.id ?? "");
+  const passKey = String(passIdx);
+  if (srcVid.dataset.lastClipId !== clipId || srcVid.dataset.lastPassIdx !== passKey) {
+    forceSeek = true;
+    srcVid.dataset.lastClipId = clipId;
+    srcVid.dataset.lastPassIdx = passKey;
+  }
+
   const meta = getInputMetaByPath(c.path);
   const targetUrl = meta ? meta.url : `/${c.path}`;
-
   if (srcVid.dataset.clipSrc !== targetUrl) {
     srcVid.dataset.clipSrc = targetUrl;
     state.pendingSeekOffset = targetSec;
@@ -238,40 +397,32 @@ export function syncV1PreviewVideo(hit, isPlaying, forceSeek = false) {
   }
 
   if (srcVid.readyState >= 1) {
-    const threshold = forceSeek || !forward ? 0.04 : 0.15;
-    const clampedTarget = clamp(targetSec, 0, srcVid.duration || targetSec);
-    if ((forceSeek || !srcVid.seeking) && Math.abs(srcVid.currentTime - clampedTarget) > threshold) {
-      srcVid.currentTime = clampedTarget;
-    }
-    srcVid.playbackRate = forward ? spd : 1.0;
-    srcVid.volume = clamp(Number(c.volume ?? 1), 0, 1);
-    srcVid.muted = Boolean(c.mute) || Boolean(state.mutedTracks.v1);
-    if (isPlaying) {
-      if (srcVid.paused) srcVid.play().catch(() => {});
-    } else if (!srcVid.paused) {
-      srcVid.pause();
-    }
+    const isMuted = Boolean(c.mute) || Boolean(state.mutedTracks.v1);
+    syncMediaPlayback(srcVid, targetSec, forward, spd, c.volume, isMuted, isPlaying, forceSeek);
   }
 }
 
-export function syncAudioPreview(track, t, isPlaying = state.isPlaying) {
+export function syncAudioPreview(track, t, isPlaying = state.isPlaying, forceSeek = false) {
   const aud = getAudioPreviewEl(track);
   if (!aud) return;
   const clip = getAudioClipAtTime(track, t);
   if (!clip) {
+    aud.dataset.lastClipId = "";
+    aud.dataset.lastPassIdx = "";
     if (!aud.paused) aud.pause();
     return;
   }
-  const localOffset = Math.max(0, t - (Number(clip.timeline_start) || 0));
-  const spd = clamp(Number(clip.speed) || 1, 0.25, 4.0);
-  const rawTarget = clip.reverse
-    ? (Number(clip.out_sec) || 0) - localOffset * spd
-    : (Number(clip.in_sec) || 0) + localOffset * spd;
-  const maxD = Number(clip.maxDur) || rawTarget;
-  const targetSec = clamp(rawTarget, 0, maxD);
+  const { targetSec, forward, spd } = computeAudioTargetSec(clip, t);
+  const clipId = String(clip.id ?? "");
+  const passKey = "0";
+  if (aud.dataset.lastClipId !== clipId || aud.dataset.lastPassIdx !== passKey) {
+    forceSeek = true;
+    aud.dataset.lastClipId = clipId;
+    aud.dataset.lastPassIdx = passKey;
+  }
+
   const meta = getInputMetaByPath(clip.path);
   const targetUrl = meta ? meta.url : `/${clip.path}`;
-
   if (aud.dataset.clipSrc !== targetUrl) {
     aud.dataset.clipSrc = targetUrl;
     state.pendingAudioSeekOffsets[track] = targetSec;
@@ -280,19 +431,8 @@ export function syncAudioPreview(track, t, isPlaying = state.isPlaying) {
   }
 
   if (aud.readyState >= 1) {
-    const threshold = isPlaying ? 0.15 : 0.03;
-    const clampedTarget = clamp(targetSec, 0, aud.duration || targetSec);
-    if (!aud.seeking && Math.abs(aud.currentTime - clampedTarget) > threshold) {
-      aud.currentTime = clampedTarget;
-    }
-    aud.playbackRate = clip.reverse ? 1.0 : spd;
-    aud.volume = clamp(Number(clip.volume ?? 1), 0, 1);
-    aud.muted = Boolean(clip.mute) || Boolean(state.mutedTracks[track]);
-    if (isPlaying) {
-      if (aud.paused) aud.play().catch(() => {});
-    } else if (!aud.paused) {
-      aud.pause();
-    }
+    const isMuted = Boolean(clip.mute) || Boolean(state.mutedTracks[track]);
+    syncMediaPlayback(aud, targetSec, forward, spd, clip.volume, isMuted, isPlaying, forceSeek);
   }
 }
 
@@ -300,7 +440,7 @@ export function syncAllTracksToPlayhead(isPlaying, forceSeek = false) {
   syncV1PreviewVideo(getV1ClipAtTime(state.playheadSec), isPlaying, forceSeek);
   syncV2PreviewVideo(getV2ClipAtTime(state.playheadSec), isPlaying, forceSeek);
   for (const track of AUDIO_TRACKS) {
-    syncAudioPreview(track, state.playheadSec, isPlaying);
+    syncAudioPreview(track, state.playheadSec, isPlaying, forceSeek);
   }
 }
 
@@ -318,13 +458,15 @@ export function renderPreviewFrame() {
   const v2 = getV2ClipAtTime(state.playheadSec);
   canvas.classList.toggle("can-drag", Boolean(v2));
 
-  if (v1Hit && (!srcVid || srcVid.readyState < 2 || srcVid.seeking)) return;
-  if (!v1Hit && v2 && (!v2Vid || v2Vid.readyState < 2 || v2Vid.seeking)) return;
-
   ctx.fillStyle = "#000000";
   ctx.fillRect(0, 0, W, H);
 
-  if (v1Hit && srcVid && srcVid.readyState >= 2) {
+  if (!v1Hit) {
+    if (hasLastV1Frame && lastV1Ctx) {
+      lastV1Ctx.clearRect(0, 0, W, H);
+      hasLastV1Frame = false;
+    }
+  } else if (srcVid && srcVid.readyState >= 2 && !srcVid.seeking) {
     const vw = srcVid.videoWidth || W;
     const vh = srcVid.videoHeight || H;
     const scale = Math.min(W / vw, H / vh);
@@ -333,28 +475,72 @@ export function renderPreviewFrame() {
     const dx = (W - dw) / 2;
     const dy = (H - dh) / 2;
 
+    if (lastV1Ctx) {
+      lastV1Ctx.clearRect(0, 0, W, H);
+      lastV1Ctx.drawImage(srcVid, dx, dy, dw, dh);
+      hasLastV1Frame = true;
+    }
+
     ctx.save();
     ctx.translate(dx + dw / 2, dy + dh / 2);
     ctx.scale(v1Hit.clip.flip_h ? -1 : 1, v1Hit.clip.flip_v ? -1 : 1);
     ctx.drawImage(srcVid, -dw / 2, -dh / 2, dw, dh);
     ctx.restore();
+  } else if (hasLastV1Frame && lastV1Canvas) {
+    ctx.save();
+    ctx.translate(W / 2, H / 2);
+    ctx.scale(v1Hit.clip.flip_h ? -1 : 1, v1Hit.clip.flip_v ? -1 : 1);
+    ctx.drawImage(lastV1Canvas, -W / 2, -H / 2, W, H);
+    ctx.restore();
   }
 
   let v2Rect = null;
-  if (v2 && v2Vid && v2Vid.readyState >= 2) {
+  if (!v2) {
+    if (hasLastV2Frame && lastV2Ctx) {
+      lastV2Ctx.clearRect(0, 0, lastV2Canvas.width, lastV2Canvas.height);
+      hasLastV2Frame = false;
+    }
+  } else {
     const localT = clamp(state.playheadSec - (Number(v2.timeline_start) || 0), 0, v2EffDur(v2));
     const v2Tr = interpolateV2Transform(v2, localT);
     const v2Render = { ...v2, x: v2Tr.x, y: v2Tr.y, opacity: v2Tr.opacity };
-    v2Rect = getV2DrawRect(v2Render, v2Vid, W, H);
-    const { dx, dy, dw, dh } = v2Rect;
 
-    ctx.save();
-    ctx.globalAlpha = clamp(Number(v2Render.opacity ?? 1), 0, 1);
-    ctx.globalCompositeOperation = BLEND_TO_COMPOSITE[v2.blend] || "source-over";
-    ctx.translate(dx + dw / 2, dy + dh / 2);
-    ctx.scale(v2.flip_h ? -1 : 1, v2.flip_v ? -1 : 1);
-    ctx.drawImage(v2Vid, -dw / 2, -dh / 2, dw, dh);
-    ctx.restore();
+    if (v2Vid && v2Vid.readyState >= 2 && !v2Vid.seeking) {
+      const vw = v2Vid.videoWidth || W;
+      const vh = v2Vid.videoHeight || H;
+      if (lastV2Canvas && lastV2Ctx) {
+        if (lastV2Canvas.width !== vw || lastV2Canvas.height !== vh) {
+          lastV2Canvas.width = vw;
+          lastV2Canvas.height = vh;
+        }
+        lastV2Ctx.clearRect(0, 0, vw, vh);
+        lastV2Ctx.drawImage(v2Vid, 0, 0, vw, vh);
+        hasLastV2Frame = true;
+      }
+
+      v2Rect = getV2DrawRect(v2Render, v2Vid, W, H);
+      const { dx, dy, dw, dh } = v2Rect;
+
+      ctx.save();
+      ctx.globalAlpha = clamp(Number(v2Render.opacity ?? 1), 0, 1);
+      ctx.globalCompositeOperation = BLEND_TO_COMPOSITE[v2.blend] || "source-over";
+      ctx.translate(dx + dw / 2, dy + dh / 2);
+      ctx.scale(v2.flip_h ? -1 : 1, v2.flip_v ? -1 : 1);
+      ctx.drawImage(v2Vid, -dw / 2, -dh / 2, dw, dh);
+      ctx.restore();
+    } else if (hasLastV2Frame && lastV2Canvas) {
+      const fallbackDims = { videoWidth: lastV2Canvas.width, videoHeight: lastV2Canvas.height };
+      v2Rect = getV2DrawRect(v2Render, fallbackDims, W, H);
+      const { dx, dy, dw, dh } = v2Rect;
+
+      ctx.save();
+      ctx.globalAlpha = clamp(Number(v2Render.opacity ?? 1), 0, 1);
+      ctx.globalCompositeOperation = BLEND_TO_COMPOSITE[v2.blend] || "source-over";
+      ctx.translate(dx + dw / 2, dy + dh / 2);
+      ctx.scale(v2.flip_h ? -1 : 1, v2.flip_v ? -1 : 1);
+      ctx.drawImage(lastV2Canvas, -dw / 2, -dh / 2, dw, dh);
+      ctx.restore();
+    }
   }
 
   if (v2Rect && state.selection.type === "v2" && state.selection.id === v2.id) {
@@ -412,9 +598,11 @@ export function startPreviewLoop() {
       return;
     }
     let nextT = state.playheadSec + dt;
+    let wrapped = false;
     if (nextT >= dur) {
       if (state.loop) {
         nextT = nextT % dur;
+        wrapped = true;
       } else {
         state.playheadSec = dur;
         updatePlayheadUI();
@@ -424,7 +612,7 @@ export function startPreviewLoop() {
     }
     state.playheadSec = nextT;
     updatePlayheadUI();
-    syncAllTracksToPlayhead(true);
+    syncAllTracksToPlayhead(true, wrapped);
     renderPreviewFrame();
     if (state.isPlaying) {
       state.previewRafId = requestAnimationFrame(tick);
@@ -445,6 +633,7 @@ export function stopPreviewLoop() {
 export function startSequencePlay() {
   const dur = totalDuration();
   if (dur <= 0) return;
+  resumeSharedAudioContext();
   if (state.playheadSec >= dur - 0.005) {
     state.playheadSec = 0;
   }
@@ -668,16 +857,21 @@ export function setupTransportAndVideos() {
   if (srcVid) {
     srcVid.addEventListener("loadedmetadata", () => {
       if (state.pendingSeekOffset !== null) {
-        srcVid.currentTime = clamp(state.pendingSeekOffset, 0, srcVid.duration || state.pendingSeekOffset);
         state.pendingSeekOffset = null;
+        const hit = getV1ClipAtTime(state.playheadSec);
+        if (hit) {
+          const { targetSec, forward, spd } = computeV1TargetSec(hit);
+          const isMuted = Boolean(hit.clip.mute) || Boolean(state.mutedTracks.v1);
+          syncMediaPlayback(srcVid, targetSec, forward, spd, hit.clip.volume, isMuted, state.isPlaying, true);
+          return;
+        }
       }
       if (state.isPlaying) {
         const hit = getV1ClipAtTime(state.playheadSec);
         if (hit) {
-          srcVid.playbackRate = hit.clip.reverse ? 1.0 : clamp(Number(hit.clip.speed) || 1, 0.25, 4.0);
-          srcVid.volume = clamp(Number(hit.clip.volume ?? 1), 0, 1);
-          srcVid.muted = Boolean(hit.clip.mute) || Boolean(state.mutedTracks.v1);
-          srcVid.play().catch(() => {});
+          const { targetSec, forward, spd } = computeV1TargetSec(hit);
+          const isMuted = Boolean(hit.clip.mute) || Boolean(state.mutedTracks.v1);
+          syncMediaPlayback(srcVid, targetSec, forward, spd, hit.clip.volume, isMuted, true, false);
         }
       }
     });
@@ -688,16 +882,21 @@ export function setupTransportAndVideos() {
   if (v2Vid) {
     v2Vid.addEventListener("loadedmetadata", () => {
       if (state.pendingV2SeekOffset !== null) {
-        v2Vid.currentTime = clamp(state.pendingV2SeekOffset, 0, v2Vid.duration || state.pendingV2SeekOffset);
         state.pendingV2SeekOffset = null;
+        const v2 = getV2ClipAtTime(state.playheadSec);
+        if (v2) {
+          const { targetSec, forward, spd } = computeV2TargetSec(v2);
+          const isMuted = Boolean(v2.mute) || Boolean(state.mutedTracks.v2);
+          syncMediaPlayback(v2Vid, targetSec, forward, spd, v2.volume, isMuted, state.isPlaying, true);
+          return;
+        }
       }
       if (state.isPlaying) {
         const v2 = getV2ClipAtTime(state.playheadSec);
         if (v2) {
-          v2Vid.playbackRate = v2.reverse ? 1.0 : clamp(Number(v2.speed) || 1, 0.25, 4.0);
-          v2Vid.volume = clamp(Number(v2.volume ?? 1), 0, 1);
-          v2Vid.muted = Boolean(v2.mute) || Boolean(state.mutedTracks.v2);
-          v2Vid.play().catch(() => {});
+          const { targetSec, forward, spd } = computeV2TargetSec(v2);
+          const isMuted = Boolean(v2.mute) || Boolean(state.mutedTracks.v2);
+          syncMediaPlayback(v2Vid, targetSec, forward, spd, v2.volume, isMuted, true, false);
         }
       }
     });
@@ -711,16 +910,21 @@ export function setupTransportAndVideos() {
     aud.addEventListener("loadedmetadata", () => {
       const pending = state.pendingAudioSeekOffsets[track];
       if (pending !== null && pending !== undefined) {
-        aud.currentTime = clamp(pending, 0, aud.duration || pending);
         state.pendingAudioSeekOffsets[track] = null;
+        const clip = getAudioClipAtTime(track, state.playheadSec);
+        if (clip) {
+          const { targetSec, forward, spd } = computeAudioTargetSec(clip, state.playheadSec);
+          const isMuted = Boolean(clip.mute) || Boolean(state.mutedTracks[track]);
+          syncMediaPlayback(aud, targetSec, forward, spd, clip.volume, isMuted, state.isPlaying, true);
+          return;
+        }
       }
       if (state.isPlaying) {
         const clip = getAudioClipAtTime(track, state.playheadSec);
         if (clip) {
-          aud.playbackRate = clip.reverse ? 1.0 : clamp(Number(clip.speed) || 1, 0.25, 4.0);
-          aud.volume = clamp(Number(clip.volume ?? 1), 0, 1);
-          aud.muted = Boolean(clip.mute) || Boolean(state.mutedTracks[track]);
-          aud.play().catch(() => {});
+          const { targetSec, forward, spd } = computeAudioTargetSec(clip, state.playheadSec);
+          const isMuted = Boolean(clip.mute) || Boolean(state.mutedTracks[track]);
+          syncMediaPlayback(aud, targetSec, forward, spd, clip.volume, isMuted, true, false);
         }
       }
     });

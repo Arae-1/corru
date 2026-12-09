@@ -368,26 +368,37 @@ export function splitAtPlayhead() {
 
 function applyYtpModeToClip(clip, mode) {
   if (mode === "stutter3") {
-    clip.repeat = 3;
+    clip.repeat = (clip.repeat || 1) === 3 ? 1 : 3;
   } else if (mode === "stutter4") {
-    clip.repeat = 4;
+    clip.repeat = (clip.repeat || 1) === 4 ? 1 : 4;
   } else if (mode === "pingpong") {
-    clip.pingpong = true;
+    clip.pingpong = !clip.pingpong;
   } else if (mode === "reverse") {
     clip.reverse = !clip.reverse;
   } else if (mode === "earrape") {
-    clip.volume = 3.0;
-    clip.mute = false;
+    if ((clip.volume ?? 1) >= 2.5 && !clip.mute) {
+      clip.volume = 1.0;
+    } else {
+      clip.volume = 3.0;
+      clip.mute = false;
+    }
   } else if (mode === "half") {
-    clip.speed = 0.5;
+    clip.speed = (clip.speed ?? 1) <= 0.6 ? 1.0 : 0.5;
   } else if (mode === "fast") {
-    clip.speed = 2.0;
+    clip.speed = (clip.speed ?? 1) >= 1.8 ? 1.0 : 2.0;
+  } else if (mode === "fliph") {
+    clip.flip_h = !clip.flip_h;
+  } else if (mode === "mute") {
+    clip.mute = !clip.mute;
   }
 }
 
 export function applyYtpSnippetAtPlayhead(mode, windowSec = 0.25) {
+  const sel = state.selection?.type === "v1"
+    ? state.v1.find((c) => c.id === state.selection.id)
+    : null;
   const hit = getV1ClipAtTime(state.playheadSec);
-  const clip = hit?.clip || (state.selection.type === "v1" ? state.v1.find((c) => c.id === state.selection.id) : null);
+  const clip = sel || hit?.clip || state.v1[0] || null;
   if (!clip) return false;
 
   const win = getV1ClipWindow(clip.id);
@@ -395,13 +406,14 @@ export function applyYtpSnippetAtPlayhead(mode, windowSec = 0.25) {
 
   const clipStart = win.start;
   const clipEnd = win.end;
-  const clipDur = clipEnd - clipStart;
-  const w = clamp(Number(windowSec) || 0.25, MIN_CLIP_LEN, 10.0);
+  const w = clamp(Number(windowSec) || 0.25, MIN_CLIP_LEN, 5.0);
+  const basePassDur = (clip.out_sec - clip.in_sec) / (clip.speed || 1);
+  const isStacked = (clip.repeat || 1) > 1 || Boolean(clip.pingpong);
 
   pushHistory();
 
   let target = clip;
-  if (clipDur > w + 0.06) {
+  if (basePassDur > w + 0.06 && !isStacked) {
     const sliceStart = round2(clamp(state.playheadSec, clipStart, clipEnd - w));
     const sliceEnd = round2(Math.min(clipEnd, sliceStart + w));
     if (sliceStart > clipStart + MIN_CLIP_LEN) {
@@ -421,7 +433,9 @@ export function applyYtpSnippetAtPlayhead(mode, windowSec = 0.25) {
   rippleShiftDownstreamV1(idx, round2(newEnd - oldEnd), newEnd);
 
   selectItem("v1", target.id);
+  state.playheadSec = v1ClipStart(target);
   callbacks.renderAll();
+  syncSourcePreviewToPlayhead(true);
   return true;
 }
 
@@ -495,12 +509,12 @@ export function autoYtpChop(clipId, options = null) {
       repeat,
       volume: src.volume,
       reverse,
-      pingpong: false,
+      pingpong: Boolean(src.pingpong),
       flip_h: flipH,
-      flip_v: false,
+      flip_v: Boolean(src.flip_v),
       mute: src.mute,
       mosh_after: moshAfter,
-      bloom: 0.45,
+      bloom: Number.isFinite(Number(src.bloom)) ? clamp(Number(src.bloom), 0.1, 0.5) : 0.35,
     });
   }
 
@@ -523,8 +537,9 @@ export function autoYtpChop(clipId, options = null) {
   chunks[chunks.length - 1].mosh_after = src.mosh_after;
   state.v1.splice(targetIdx, 1, ...chunks);
   selectItem("v1", chunks[0].id);
+  state.playheadSec = chunks[0].timeline_start;
   callbacks.renderAll();
-  syncSourcePreviewToPlayhead(false);
+  syncSourcePreviewToPlayhead(true);
 }
 
 // --- Selection, Duplicate, Delete & Navigation ---

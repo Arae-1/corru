@@ -60,6 +60,7 @@ import {
   registerJobCallbacks,
 } from "./jobs.js";
 import {
+  syncAllTracksToPlayhead,
   renderPreviewFrame,
   togglePlayPause,
   updatePlayheadUI,
@@ -261,6 +262,7 @@ export function renderAll() {
   renderTimeline();
   renderInspector();
   updateHooksTargetUI();
+  syncAllTracksToPlayhead(state.isPlaying, true);
   renderPreviewFrame();
   scheduleAutosave();
 }

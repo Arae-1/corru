@@ -716,13 +716,16 @@ export function renderInspector() {
 }
 
 function resolveYtpTargetClip() {
+  if (state.selection?.type === "v1") {
+    const sel = state.v1.find((c) => c.id === state.selection.id);
+    if (sel) return { clip: sel, source: "Selected" };
+  }
   const hit = getV1ClipAtTime(state.playheadSec);
   if (hit?.clip) {
     return { clip: hit.clip, source: "Playhead" };
   }
-  if (state.selection.type === "v1") {
-    const sel = state.v1.find((c) => c.id === state.selection.id);
-    if (sel) return { clip: sel, source: "Selected" };
+  if (state.v1.length > 0) {
+    return { clip: state.v1[0], source: "First" };
   }
   return { clip: null, source: "" };
 }
@@ -758,6 +761,8 @@ export function renderYtpDock() {
     "ytp-earrape-btn",
     "ytp-half-btn",
     "ytp-fast-btn",
+    "ytp-fliph-btn",
+    "ytp-mute-btn",
     "ytp-split-btn",
     "ytp-chop-run-btn",
     "ytp-clip-reset",
@@ -765,6 +770,21 @@ export function renderYtpDock() {
   for (const id of actionIds) {
     const btn = el(id);
     if (btn) btn.disabled = !hasClip;
+  }
+
+  const activeStates = {
+    "ytp-stutter-btn": Boolean(clip && (clip.repeat || 1) === 3),
+    "ytp-stutter4-btn": Boolean(clip && (clip.repeat || 1) === 4),
+    "ytp-pingpong-btn": Boolean(clip && clip.pingpong),
+    "ytp-reverse-btn": Boolean(clip && clip.reverse),
+    "ytp-earrape-btn": Boolean(clip && (clip.volume ?? 1) >= 2.5 && !clip.mute),
+    "ytp-half-btn": Boolean(clip && (clip.speed ?? 1) <= 0.6),
+    "ytp-fast-btn": Boolean(clip && (clip.speed ?? 1) >= 1.8),
+    "ytp-fliph-btn": Boolean(clip && clip.flip_h),
+    "ytp-mute-btn": Boolean(clip && clip.mute),
+  };
+  for (const [id, isActive] of Object.entries(activeStates)) {
+    el(id)?.classList.toggle("active", isActive);
   }
 
   const speedEl = el("ytp-clip-speed");
@@ -781,8 +801,8 @@ export function renderYtpDock() {
     if (speedEl && document.activeElement !== speedEl) speedEl.value = String(round2(clip.speed ?? 1));
     if (repeatEl && document.activeElement !== repeatEl) repeatEl.value = String(clip.repeat ?? 1);
     if (volEl && document.activeElement !== volEl) volEl.value = String(round2(clip.volume ?? 1));
-    if (revEl) revEl.checked = Boolean(clip.reverse);
-    if (ppEl) ppEl.checked = Boolean(clip.pingpong);
+    if (revEl && document.activeElement !== revEl) revEl.checked = Boolean(clip.reverse);
+    if (ppEl && document.activeElement !== ppEl) ppEl.checked = Boolean(clip.pingpong);
   } else {
     if (speedEl) speedEl.value = "";
     if (repeatEl) repeatEl.value = "";
@@ -823,6 +843,8 @@ function bindYtpDockEvents() {
     ["ytp-earrape-btn", "earrape"],
     ["ytp-half-btn", "half"],
     ["ytp-fast-btn", "fast"],
+    ["ytp-fliph-btn", "fliph"],
+    ["ytp-mute-btn", "mute"],
   ];
   for (const [btnId, mode] of actionModes) {
     el(btnId)?.addEventListener("click", () => {
