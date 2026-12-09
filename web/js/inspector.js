@@ -39,6 +39,7 @@ import {
   snapScale,
   seekSequenceTo,
   renderPreviewFrame,
+  getV1ClipAtTime,
 } from "./playback.js";
 import {
   sortSegments,
@@ -50,7 +51,9 @@ import {
   selectItem,
   duplicateSelected,
   deleteSelected,
+  splitAtPlayhead,
   autoYtpChop,
+  applyYtpSnippetAtPlayhead,
   toggleReverseSelected,
 } from "./timeline/interactions.js";
 
@@ -672,6 +675,7 @@ export function renderInspector() {
     if (c) {
       el("v1-inspector")?.classList.remove("hidden");
       renderV1Inspector(c);
+      renderYtpDock();
       return;
     }
   } else if (type === "v2") {
@@ -679,6 +683,7 @@ export function renderInspector() {
     if (c) {
       el("v2-inspector")?.classList.remove("hidden");
       renderV2Inspector(c);
+      renderYtpDock();
       return;
     }
   } else if (isAudioTrack(type)) {
@@ -686,6 +691,7 @@ export function renderInspector() {
     if (c) {
       el("a1-inspector")?.classList.remove("hidden");
       renderAudioInspector(type, c);
+      renderYtpDock();
       return;
     }
   } else if (type === "seam") {
@@ -693,6 +699,7 @@ export function renderInspector() {
     if (c) {
       el("seam-inspector")?.classList.remove("hidden");
       renderSeamInspector(c);
+      renderYtpDock();
       return;
     }
   } else if (type === "fx") {
@@ -700,10 +707,198 @@ export function renderInspector() {
     if (s) {
       el("fx-inspector")?.classList.remove("hidden");
       renderFxInspector();
+      renderYtpDock();
       return;
     }
   }
   el("inspector-empty")?.classList.remove("hidden");
+  renderYtpDock();
+}
+
+function resolveYtpTargetClip() {
+  const hit = getV1ClipAtTime(state.playheadSec);
+  if (hit?.clip) {
+    return { clip: hit.clip, source: "Playhead" };
+  }
+  if (state.selection.type === "v1") {
+    const sel = state.v1.find((c) => c.id === state.selection.id);
+    if (sel) return { clip: sel, source: "Selected" };
+  }
+  return { clip: null, source: "" };
+}
+
+function getYtpWindowSec() {
+  const val = Number(el("ytp-window-input")?.value);
+  return clamp(Number.isFinite(val) && val > 0 ? val : 0.25, MIN_CLIP_LEN, 5.0);
+}
+
+export function renderYtpDock() {
+  const pane = el("dock-ytp");
+  if (!pane || !pane.classList.contains("active")) return;
+
+  const { clip, source } = resolveYtpTargetClip();
+  const label = el("ytp-target-label");
+  if (label) {
+    if (clip) {
+      const idx = state.v1.findIndex((c) => c.id === clip.id);
+      const start = v1ClipStart(clip);
+      const end = v1ClipEnd(clip);
+      label.textContent = `V1 #${idx + 1} (${start.toFixed(2)}s-${end.toFixed(2)}s) [${source}]`;
+    } else {
+      label.textContent = "No V1 clip";
+    }
+  }
+
+  const hasClip = Boolean(clip);
+  const actionIds = [
+    "ytp-stutter-btn",
+    "ytp-stutter4-btn",
+    "ytp-pingpong-btn",
+    "ytp-reverse-btn",
+    "ytp-earrape-btn",
+    "ytp-half-btn",
+    "ytp-fast-btn",
+    "ytp-split-btn",
+    "ytp-chop-run-btn",
+    "ytp-clip-reset",
+  ];
+  for (const id of actionIds) {
+    const btn = el(id);
+    if (btn) btn.disabled = !hasClip;
+  }
+
+  const speedEl = el("ytp-clip-speed");
+  const repeatEl = el("ytp-clip-repeat");
+  const volEl = el("ytp-clip-volume");
+  const revEl = el("ytp-clip-reverse");
+  const ppEl = el("ytp-clip-pingpong");
+
+  for (const inp of [speedEl, repeatEl, volEl, revEl, ppEl]) {
+    if (inp) inp.disabled = !hasClip;
+  }
+
+  if (clip) {
+    if (speedEl && document.activeElement !== speedEl) speedEl.value = String(round2(clip.speed ?? 1));
+    if (repeatEl && document.activeElement !== repeatEl) repeatEl.value = String(clip.repeat ?? 1);
+    if (volEl && document.activeElement !== volEl) volEl.value = String(round2(clip.volume ?? 1));
+    if (revEl) revEl.checked = Boolean(clip.reverse);
+    if (ppEl) ppEl.checked = Boolean(clip.pingpong);
+  } else {
+    if (speedEl) speedEl.value = "";
+    if (repeatEl) repeatEl.value = "";
+    if (volEl) volEl.value = "";
+    if (revEl) revEl.checked = false;
+    if (ppEl) ppEl.checked = false;
+  }
+}
+
+function bindYtpDockEvents() {
+  const winInput = el("ytp-window-input");
+  const syncWinButtons = (val) => {
+    document.querySelectorAll(".ytp-win-btn[data-ytp-win]").forEach((btn) => {
+      const bVal = Number(btn.dataset.ytpWin);
+      btn.classList.toggle("active", Math.abs(bVal - val) < 0.005);
+    });
+  };
+
+  document.querySelectorAll(".ytp-win-btn[data-ytp-win]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const val = Number(btn.dataset.ytpWin);
+      if (!Number.isFinite(val)) return;
+      if (winInput) winInput.value = val.toFixed(2);
+      syncWinButtons(val);
+    });
+  });
+
+  winInput?.addEventListener("input", () => {
+    const val = Number(winInput.value);
+    if (Number.isFinite(val)) syncWinButtons(val);
+  });
+
+  const actionModes = [
+    ["ytp-stutter-btn", "stutter3"],
+    ["ytp-stutter4-btn", "stutter4"],
+    ["ytp-pingpong-btn", "pingpong"],
+    ["ytp-reverse-btn", "reverse"],
+    ["ytp-earrape-btn", "earrape"],
+    ["ytp-half-btn", "half"],
+    ["ytp-fast-btn", "fast"],
+  ];
+  for (const [btnId, mode] of actionModes) {
+    el(btnId)?.addEventListener("click", () => {
+      applyYtpSnippetAtPlayhead(mode, getYtpWindowSec());
+    });
+  }
+  el("ytp-split-btn")?.addEventListener("click", splitAtPlayhead);
+
+  const revSlider = el("ytp-chop-reverse");
+  const stutSlider = el("ytp-chop-stutter");
+  revSlider?.addEventListener("input", () => {
+    const out = el("ytp-chop-reverse-val");
+    if (out) out.textContent = `${revSlider.value}%`;
+  });
+  stutSlider?.addEventListener("input", () => {
+    const out = el("ytp-chop-stutter-val");
+    if (out) out.textContent = `${stutSlider.value}%`;
+  });
+
+  el("ytp-chop-run-btn")?.addEventListener("click", () => {
+    const { clip } = resolveYtpTargetClip();
+    if (!clip) return;
+    autoYtpChop(clip.id, {
+      reversePct: Number(revSlider?.value ?? 35),
+      stutterPct: Number(stutSlider?.value ?? 35),
+      shuffle: Boolean(el("ytp-chop-shuffle")?.checked ?? true),
+    });
+  });
+
+  el("ytp-clip-speed")?.addEventListener("change", () => {
+    const { clip } = resolveYtpTargetClip();
+    if (!clip) return;
+    updateV1ClipWithRipple(clip, (c) => {
+      c.speed = round2(clamp(numOr(el("ytp-clip-speed").value, 1), 0.25, 4.0));
+    });
+  });
+  el("ytp-clip-repeat")?.addEventListener("change", () => {
+    const { clip } = resolveYtpTargetClip();
+    if (!clip) return;
+    updateV1ClipWithRipple(clip, (c) => {
+      c.repeat = clamp(Math.round(numOr(el("ytp-clip-repeat").value, 1)), 1, 12);
+    });
+  });
+  el("ytp-clip-volume")?.addEventListener("change", () => {
+    const { clip } = resolveYtpTargetClip();
+    if (!clip) return;
+    pushHistory();
+    clip.volume = round2(clamp(numOr(el("ytp-clip-volume").value, 1), 0, 4.0));
+    callbacks.renderAll();
+  });
+  el("ytp-clip-reverse")?.addEventListener("change", () => {
+    const { clip } = resolveYtpTargetClip();
+    if (!clip) return;
+    pushHistory();
+    clip.reverse = el("ytp-clip-reverse").checked;
+    callbacks.renderAll();
+  });
+  el("ytp-clip-pingpong")?.addEventListener("change", () => {
+    const { clip } = resolveYtpTargetClip();
+    if (!clip) return;
+    updateV1ClipWithRipple(clip, (c) => {
+      c.pingpong = el("ytp-clip-pingpong").checked;
+    });
+  });
+  el("ytp-clip-reset")?.addEventListener("click", () => {
+    const { clip } = resolveYtpTargetClip();
+    if (!clip) return;
+    updateV1ClipWithRipple(clip, (c) => {
+      c.speed = 1.0;
+      c.repeat = 1;
+      c.volume = 1.0;
+      c.reverse = false;
+      c.pingpong = false;
+      c.mute = false;
+    });
+  });
 }
 
 function bindFxDurationModalEvents() {
@@ -757,6 +952,7 @@ function bindFxDurationModalEvents() {
 
 export function bindInspectorEvents() {
   bindFxDurationModalEvents();
+  bindYtpDockEvents();
 
   // V1 (with ripple-shift on duration changes & finite 0 clamping)
   const getV1 = () => (state.selection.type === "v1" ? state.v1.find((c) => c.id === state.selection.id) : null);

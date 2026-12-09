@@ -40,6 +40,7 @@ const callbacks = {
   renderTimeline: () => {},
   renderV2Track: () => {},
   renderInspector: () => {},
+  renderYtpDock: () => {},
   syncV2InspectorToPlayhead: () => {},
   upsertV2KeyframeAtPlayhead: () => {},
   updateV2KeyframeControlsState: () => {},
@@ -516,6 +517,7 @@ export function updatePlayheadUI() {
   if (transportTc) transportTc.textContent = tc;
   syncSlidersToPlayhead();
   callbacks.syncV2InspectorToPlayhead();
+  callbacks.renderYtpDock();
 }
 
 export function seekSequenceTo(t, autoPlay = false) {

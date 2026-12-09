@@ -169,6 +169,75 @@ export function addAudioClip(track, path, timelineStart = 0, durationOverride = 
   callbacks.renderAll();
 }
 
+function rippleShiftDownstreamV1(idx, shift, minCursor) {
+  if (idx < 0 || Math.abs(shift) <= 0.001) return;
+  let cursor = minCursor;
+  for (let i = idx + 1; i < state.v1.length; i++) {
+    const shifted = round2(Math.max(cursor, v1ClipStart(state.v1[i]) + shift));
+    state.v1[i].timeline_start = shifted;
+    cursor = shifted + v1EffDur(state.v1[i]);
+  }
+}
+
+function computeSplitSrc(trackType, clip, relTimeline) {
+  const speed = clamp(Number(clip.speed) || 1, 0.25, 4.0);
+  const srcSpan = clip.out_sec - clip.in_sec;
+  if (srcSpan < MIN_CLIP_LEN * 2) return null;
+
+  if (trackType === "v1" && ((clip.repeat || 1) > 1 || clip.pingpong)) {
+    const srcDist = relTimeline * speed;
+    const passIdx = Math.floor(srcDist / srcSpan);
+    const passOffset = clamp(srcDist - passIdx * srcSpan, MIN_CLIP_LEN, srcSpan - MIN_CLIP_LEN);
+    const forward = clip.pingpong
+      ? (passIdx % 2 === 0 ? !clip.reverse : Boolean(clip.reverse))
+      : !clip.reverse;
+    return forward
+      ? round2(clamp(clip.in_sec + passOffset, clip.in_sec + MIN_CLIP_LEN, clip.out_sec - MIN_CLIP_LEN))
+      : round2(clamp(clip.out_sec - passOffset, clip.in_sec + MIN_CLIP_LEN, clip.out_sec - MIN_CLIP_LEN));
+  }
+  const rawDelta = clamp(relTimeline * speed, MIN_CLIP_LEN, srcSpan - MIN_CLIP_LEN);
+  return clip.reverse
+    ? round2(clamp(clip.out_sec - rawDelta, clip.in_sec + MIN_CLIP_LEN, clip.out_sec - MIN_CLIP_LEN))
+    : round2(clamp(clip.in_sec + rawDelta, clip.in_sec + MIN_CLIP_LEN, clip.out_sec - MIN_CLIP_LEN));
+}
+
+function splitV1ClipRaw(clip, t) {
+  const win = getV1ClipWindow(clip.id);
+  if (!win) return null;
+  if (t <= win.start + MIN_CLIP_LEN || t >= win.end - MIN_CLIP_LEN) return null;
+  const splitSrc = computeSplitSrc("v1", clip, t - win.start);
+  if (splitSrc === null) return null;
+
+  const idx = state.v1.findIndex((c) => c.id === clip.id);
+  if (idx < 0) return null;
+  const oldEnd = v1ClipEnd(clip);
+  const right = {
+    ...clip,
+    id: state.nextId++,
+    timeline_start: 0,
+    in_sec: clip.reverse ? clip.in_sec : splitSrc,
+    out_sec: clip.reverse ? splitSrc : clip.out_sec,
+    repeat: 1,
+    pingpong: false,
+  };
+  if (clip.reverse) {
+    clip.in_sec = splitSrc;
+  } else {
+    clip.out_sec = splitSrc;
+  }
+  clip.repeat = 1;
+  clip.pingpong = false;
+  clip.mosh_after = false;
+
+  const leftEnd = round2(v1ClipEnd(clip));
+  right.timeline_start = leftEnd;
+  const newRightEnd = round2(leftEnd + v1EffDur(right));
+  rippleShiftDownstreamV1(idx, round2(newRightEnd - oldEnd), newRightEnd);
+
+  state.v1.splice(idx + 1, 0, right);
+  return right;
+}
+
 export function splitClipAtTime(trackType, clip, t) {
   let winStart = 0;
   let eff = 0;
@@ -190,64 +259,14 @@ export function splitClipAtTime(trackType, clip, t) {
   const winEnd = winStart + eff;
   if (t <= winStart + MIN_CLIP_LEN || t >= winEnd - MIN_CLIP_LEN) return false;
 
-  const relTimeline = t - winStart;
-  const speed = clamp(Number(clip.speed) || 1, 0.25, 4.0);
-  const srcSpan = clip.out_sec - clip.in_sec;
-  if (srcSpan < MIN_CLIP_LEN * 2) return false;
-
-  let splitSrc;
-  if (trackType === "v1" && ((clip.repeat || 1) > 1 || clip.pingpong)) {
-    const srcDist = relTimeline * speed;
-    const passIdx = Math.floor(srcDist / srcSpan);
-    const passOffset = clamp(srcDist - passIdx * srcSpan, MIN_CLIP_LEN, srcSpan - MIN_CLIP_LEN);
-    const forward = clip.pingpong
-      ? (passIdx % 2 === 0 ? !clip.reverse : Boolean(clip.reverse))
-      : !clip.reverse;
-    splitSrc = forward
-      ? round2(clamp(clip.in_sec + passOffset, clip.in_sec + MIN_CLIP_LEN, clip.out_sec - MIN_CLIP_LEN))
-      : round2(clamp(clip.out_sec - passOffset, clip.in_sec + MIN_CLIP_LEN, clip.out_sec - MIN_CLIP_LEN));
-  } else {
-    const rawDelta = clamp(relTimeline * speed, MIN_CLIP_LEN, srcSpan - MIN_CLIP_LEN);
-    splitSrc = clip.reverse
-      ? round2(clamp(clip.out_sec - rawDelta, clip.in_sec + MIN_CLIP_LEN, clip.out_sec - MIN_CLIP_LEN))
-      : round2(clamp(clip.in_sec + rawDelta, clip.in_sec + MIN_CLIP_LEN, clip.out_sec - MIN_CLIP_LEN));
-  }
+  const splitSrc = computeSplitSrc(trackType, clip, t - winStart);
+  if (splitSrc === null) return false;
 
   pushHistory();
 
   if (trackType === "v1") {
-    const idx = state.v1.findIndex((c) => c.id === clip.id);
-    if (idx < 0) return false;
-    const oldEnd = v1ClipEnd(clip);
-    const right = {
-      ...clip,
-      id: state.nextId++,
-      timeline_start: 0,
-      in_sec: clip.reverse ? clip.in_sec : splitSrc,
-      out_sec: clip.reverse ? splitSrc : clip.out_sec,
-      repeat: 1,
-      pingpong: false,
-    };
-    if (clip.reverse) {
-      clip.in_sec = splitSrc;
-    } else {
-      clip.out_sec = splitSrc;
-    }
-    clip.repeat = 1;
-    clip.pingpong = false;
-    clip.mosh_after = false;
-
-    const leftEnd = round2(v1ClipEnd(clip));
-    right.timeline_start = leftEnd;
-    const newRightEnd = round2(leftEnd + v1EffDur(right));
-    const shift = round2(newRightEnd - oldEnd);
-    if (Math.abs(shift) > 0.001) {
-      for (let i = idx + 1; i < state.v1.length; i++) {
-        state.v1[i].timeline_start = round2(Math.max(0, v1ClipStart(state.v1[i]) + shift));
-      }
-    }
-
-    state.v1.splice(idx + 1, 0, right);
+    const right = splitV1ClipRaw(clip, t);
+    if (!right) return false;
     selectItem("v1", right.id);
     callbacks.renderAll();
     return true;
@@ -347,7 +366,80 @@ export function splitAtPlayhead() {
   }
 }
 
-export function autoYtpChop(clipId) {
+function applyYtpModeToClip(clip, mode) {
+  if (mode === "stutter3") {
+    clip.repeat = 3;
+  } else if (mode === "stutter4") {
+    clip.repeat = 4;
+  } else if (mode === "pingpong") {
+    clip.pingpong = true;
+  } else if (mode === "reverse") {
+    clip.reverse = !clip.reverse;
+  } else if (mode === "earrape") {
+    clip.volume = 3.0;
+    clip.mute = false;
+  } else if (mode === "half") {
+    clip.speed = 0.5;
+  } else if (mode === "fast") {
+    clip.speed = 2.0;
+  }
+}
+
+export function applyYtpSnippetAtPlayhead(mode, windowSec = 0.25) {
+  const hit = getV1ClipAtTime(state.playheadSec);
+  const clip = hit?.clip || (state.selection.type === "v1" ? state.v1.find((c) => c.id === state.selection.id) : null);
+  if (!clip) return false;
+
+  const win = getV1ClipWindow(clip.id);
+  if (!win) return false;
+
+  const clipStart = win.start;
+  const clipEnd = win.end;
+  const clipDur = clipEnd - clipStart;
+  const w = clamp(Number(windowSec) || 0.25, MIN_CLIP_LEN, 10.0);
+
+  pushHistory();
+
+  let target = clip;
+  if (clipDur > w + 0.06) {
+    const sliceStart = round2(clamp(state.playheadSec, clipStart, clipEnd - w));
+    const sliceEnd = round2(Math.min(clipEnd, sliceStart + w));
+    if (sliceStart > clipStart + MIN_CLIP_LEN) {
+      const right = splitV1ClipRaw(target, sliceStart);
+      if (right) target = right;
+    }
+    const targetWin = getV1ClipWindow(target.id);
+    if (targetWin && sliceEnd < targetWin.end - MIN_CLIP_LEN) {
+      splitV1ClipRaw(target, sliceEnd);
+    }
+  }
+
+  const idx = state.v1.findIndex((c) => c.id === target.id);
+  const oldEnd = v1ClipEnd(target);
+  applyYtpModeToClip(target, mode);
+  const newEnd = v1ClipEnd(target);
+  rippleShiftDownstreamV1(idx, round2(newEnd - oldEnd), newEnd);
+
+  selectItem("v1", target.id);
+  callbacks.renderAll();
+  return true;
+}
+
+function readYtpChopOptions(options) {
+  const revEl = el("ytp-chop-reverse");
+  const stutEl = el("ytp-chop-stutter");
+  const shufEl = el("ytp-chop-shuffle");
+  const reversePct = options?.reversePct ?? (revEl ? Number(revEl.value) : 35);
+  const stutterPct = options?.stutterPct ?? (stutEl ? Number(stutEl.value) : 35);
+  const shuffle = options?.shuffle ?? (shufEl ? shufEl.checked : true);
+  return {
+    reverseProb: clamp((Number.isFinite(reversePct) ? reversePct : 35) / 100, 0, 1),
+    stutterProb: clamp((Number.isFinite(stutterPct) ? stutterPct : 35) / 100, 0, 1),
+    shuffle: Boolean(shuffle),
+  };
+}
+
+export function autoYtpChop(clipId, options = null) {
   if (state.v1.length === 0) return;
   const idx = clipId !== null && clipId !== undefined
     ? state.v1.findIndex((c) => c.id === clipId)
@@ -357,23 +449,36 @@ export function autoYtpChop(clipId) {
   const span = src.out_sec - src.in_sec;
   if (span < 0.25) return;
 
+  const { reverseProb, stutterProb, shuffle } = readYtpChopOptions(options);
   const count = 5 + Math.floor(Math.random() * 3);
   const chunks = [];
   const speeds = [0.6, 0.75, 1.0, 1.25, 1.5, 1.8, 2.2];
   const maxMosh = 1 + Math.floor(Math.random() * 2);
   let moshCount = 0;
 
+  let seqCursor = src.in_sec;
+  const seqStep = span / count;
+
   for (let i = 0; i < count; i++) {
-    const chunkLen = clamp(0.25 + Math.random() * 0.50, 0.25, Math.min(0.75, span));
-    const maxStart = Math.max(src.in_sec, round2(src.out_sec - chunkLen));
-    const startOffset = src.in_sec + Math.random() * (maxStart - src.in_sec);
-    const inSec = round2(startOffset);
-    const outSec = round2(Math.min(src.out_sec, inSec + chunkLen));
+    let inSec;
+    let outSec;
+    if (shuffle) {
+      const chunkLen = clamp(0.25 + Math.random() * 0.50, 0.25, Math.min(0.75, span));
+      const maxStart = Math.max(src.in_sec, round2(src.out_sec - chunkLen));
+      const startOffset = src.in_sec + Math.random() * (maxStart - src.in_sec);
+      inSec = round2(startOffset);
+      outSec = round2(Math.min(src.out_sec, inSec + chunkLen));
+    } else {
+      const chunkLen = clamp(seqStep, 0.20, Math.min(0.75, span));
+      inSec = round2(seqCursor);
+      outSec = round2(Math.min(src.out_sec, inSec + chunkLen));
+      seqCursor = outSec;
+    }
     if (outSec - inSec < 0.20) continue;
 
     const speed = speeds[Math.floor(Math.random() * speeds.length)];
-    const repeat = Math.random() < 0.35 ? 2 : 1;
-    const reverse = Math.random() < 0.35;
+    const repeat = Math.random() < stutterProb ? 2 : 1;
+    const reverse = Math.random() < reverseProb;
     const flipH = Math.random() < 0.25;
     const moshAfter = moshCount < maxMosh && i < count - 1 && Math.random() < 0.35;
     if (moshAfter) moshCount++;
@@ -411,17 +516,8 @@ export function autoYtpChop(clipId) {
   }
 
   if (targetIdx < state.v1.length - 1) {
-    const nextStart = v1ClipStart(state.v1[targetIdx + 1]);
     const shift = round2(cursor - origEnd);
-    let minCursor = cursor;
-    for (let i = targetIdx + 1; i < state.v1.length; i++) {
-      const shifted = round2(Math.max(minCursor, v1ClipStart(state.v1[i]) + shift));
-      state.v1[i].timeline_start = shifted;
-      minCursor = shifted + v1EffDur(state.v1[i]);
-    }
-    if (Math.abs(cursor - nextStart) <= 0.001 && shift === 0) {
-      // No shift needed
-    }
+    rippleShiftDownstreamV1(targetIdx, shift, cursor);
   }
 
   chunks[chunks.length - 1].mosh_after = src.mosh_after;

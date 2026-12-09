@@ -181,6 +181,7 @@
         <aside class="panel right-dock" id="right-dock">
           <div class="dock-tabs" id="dock-tabs" role="tablist">
             <button type="button" class="dock-tab active" data-dock="inspector" role="tab" aria-selected="true">Inspector</button>
+            <button type="button" class="dock-tab" data-dock="ytp" id="dock-tab-ytp" role="tab" aria-selected="false">YTP</button>
             <button type="button" class="dock-tab" data-dock="hooks" role="tab" aria-selected="false">Hooks (34)</button>
             <button type="button" class="dock-tab" data-dock="elf" role="tab" aria-selected="false">ELF &amp; Codec</button>
           </div>
@@ -427,6 +428,85 @@
                     <input type="checkbox" id="fx-seg-clean" />
                     <span>Clean (Bypass)</span>
                   </label>
+                </div>
+              </div>
+            </div>
+
+            <div id="dock-ytp" class="dock-panel dock-pane" role="tabpanel">
+              <div class="ytp-dock-section">
+                <div class="ytp-dock-label-row">
+                  <span class="ytp-section-title">Target</span>
+                  <span id="ytp-target-label" class="ytp-target-label">No V1 clip</span>
+                </div>
+              </div>
+
+              <div class="ytp-dock-section">
+                <div class="ytp-section-title">Snippet Window</div>
+                <div class="ytp-window-row">
+                  <div class="ytp-win-seg" id="ytp-win-seg">
+                    <button type="button" class="btn btn-sm ytp-win-btn" data-ytp-win="0.15">0.15s</button>
+                    <button type="button" class="btn btn-sm ytp-win-btn active" data-ytp-win="0.25">0.25s</button>
+                    <button type="button" class="btn btn-sm ytp-win-btn" data-ytp-win="0.50">0.50s</button>
+                    <button type="button" class="btn btn-sm ytp-win-btn" data-ytp-win="1.00">1.00s</button>
+                  </div>
+                  <input type="number" id="ytp-window-input" class="ytp-window-input" min="0.06" max="5.0" step="0.05" value="0.25" aria-label="Snippet window seconds" />
+                </div>
+              </div>
+
+              <div class="ytp-dock-section">
+                <div class="ytp-section-title">Playhead YTP Actions</div>
+                <div class="ytp-action-grid">
+                  <button type="button" id="ytp-stutter-btn" class="btn btn-sm">Stutter &times;3</button>
+                  <button type="button" id="ytp-stutter4-btn" class="btn btn-sm">Stutter &times;4</button>
+                  <button type="button" id="ytp-pingpong-btn" class="btn btn-sm">Ping-Pong</button>
+                  <button type="button" id="ytp-reverse-btn" class="btn btn-sm">Reverse</button>
+                  <button type="button" id="ytp-earrape-btn" class="btn btn-sm">Earrape 3&times;</button>
+                  <button type="button" id="ytp-half-btn" class="btn btn-sm">0.5&times; Slow</button>
+                  <button type="button" id="ytp-fast-btn" class="btn btn-sm">2.0&times; Fast</button>
+                  <button type="button" id="ytp-split-btn" class="btn btn-sm">Split at Playhead</button>
+                </div>
+              </div>
+
+              <div class="ytp-dock-section">
+                <div class="ytp-section-title">Sentence-Mix / Auto-Chop</div>
+                <div class="ytp-chop-controls">
+                  <label class="ytp-slider-field">
+                    <span class="ytp-slider-head"><span>Reverse %</span><output id="ytp-chop-reverse-val">35%</output></span>
+                    <input type="range" id="ytp-chop-reverse" min="0" max="100" step="5" value="35" />
+                  </label>
+                  <label class="ytp-slider-field">
+                    <span class="ytp-slider-head"><span>Stutter %</span><output id="ytp-chop-stutter-val">35%</output></span>
+                    <input type="range" id="ytp-chop-stutter" min="0" max="100" step="5" value="35" />
+                  </label>
+                  <div class="ytp-chop-footer">
+                    <label class="checkbox-inline"><input type="checkbox" id="ytp-chop-shuffle" checked /><span>Shuffle</span></label>
+                    <button type="button" id="ytp-chop-run-btn" class="btn btn-sm btn-amber">Sentence-Mix Chop</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="ytp-dock-section">
+                <div class="ytp-dock-label-row">
+                  <span class="ytp-section-title">Active Clip YTP Overrides</span>
+                  <button type="button" id="ytp-clip-reset" class="btn btn-sm">Reset</button>
+                </div>
+                <div class="ytp-override-grid">
+                  <label class="nle-insp-field">
+                    <span>Speed</span>
+                    <input type="number" id="ytp-clip-speed" min="0.25" max="4.0" step="0.05" />
+                  </label>
+                  <label class="nle-insp-field">
+                    <span>Repeat</span>
+                    <input type="number" id="ytp-clip-repeat" min="1" max="12" step="1" />
+                  </label>
+                  <label class="nle-insp-field">
+                    <span>Volume</span>
+                    <input type="number" id="ytp-clip-volume" min="0" max="4.0" step="0.05" />
+                  </label>
+                </div>
+                <div class="insp-checks">
+                  <label class="checkbox-inline"><input type="checkbox" id="ytp-clip-reverse" /><span>Reverse</span></label>
+                  <label class="checkbox-inline"><input type="checkbox" id="ytp-clip-pingpong" /><span>Ping-Pong</span></label>
                 </div>
               </div>
             </div>

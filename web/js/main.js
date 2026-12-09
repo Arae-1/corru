@@ -107,6 +107,7 @@ import {
   renderV2Inspector,
   renderFxInspector,
   renderInspector,
+  renderYtpDock,
   bindInspectorEvents,
   registerInspectorCallbacks,
 } from "./inspector.js";
@@ -250,6 +251,8 @@ export function switchDockTab(dockName) {
   });
   if (dockName === "hooks") {
     flushPendingHooksUI();
+  } else if (dockName === "ytp") {
+    renderYtpDock();
   }
 }
 
@@ -484,6 +487,7 @@ function wireModuleCallbacks() {
     renderTimeline,
     renderV2Track,
     renderInspector,
+    renderYtpDock,
     syncV2InspectorToPlayhead,
     upsertV2KeyframeAtPlayhead,
     updateV2KeyframeControlsState,
