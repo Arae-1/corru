@@ -1868,6 +1868,8 @@ input[type="range"]::-moz-range-thumb {
 .dock-body {
   flex: 1;
   min-height: 0;
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
 }
@@ -1878,7 +1880,10 @@ input[type="range"]::-moz-range-thumb {
   gap: 8px;
   flex: 1;
   min-height: 0;
+  min-width: 0;
+  max-width: 100%;
   overflow-y: auto;
+  overflow-x: hidden;
   padding-right: 2px;
 }
 
@@ -1888,10 +1893,18 @@ input[type="range"]::-moz-range-thumb {
 
 /* --- YTP Dock Panel --- */
 
+#dock-ytp {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
 .ytp-dock-section {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
   padding: 7px 8px;
   background: var(--bg-elevated);
   border: 1px solid var(--seam);
@@ -1902,7 +1915,10 @@ input[type="range"]::-moz-range-thumb {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ytp-section-title {
@@ -1910,6 +1926,7 @@ input[type="range"]::-moz-range-thumb {
   font-size: 11px;
   font-weight: 600;
   color: var(--text-muted);
+  min-width: 0;
 }
 
 .ytp-target-label {
@@ -1920,7 +1937,9 @@ input[type="range"]::-moz-range-thumb {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 210px;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
 }
 
 .ytp-kf-range-label {
@@ -1931,38 +1950,54 @@ input[type="range"]::-moz-range-thumb {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ytp-kf-btn-row {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ytp-kf-btn-row .btn-sm {
   padding: 3px 6px;
   font-size: 11px;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
 }
 
 .ytp-window-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ytp-win-seg {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 2px;
-  flex: 1;
+  flex: 1 1 160px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ytp-win-btn {
-  padding: 3px 4px;
+  padding: 3px 2px;
   font-family: var(--mono);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   text-align: center;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ytp-win-btn.active {
@@ -1973,8 +2008,10 @@ input[type="range"]::-moz-range-thumb {
 }
 
 .ytp-window-input {
-  width: 62px;
-  flex-shrink: 0;
+  width: 56px;
+  flex: 0 1 56px;
+  min-width: 0;
+  max-width: 100%;
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
 }
@@ -1983,18 +2020,27 @@ input[type="range"]::-moz-range-thumb {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 4px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ytp-action-grid .btn-sm {
   padding: 4px 6px;
   font-size: 11px;
+  line-height: 1.2;
   text-align: center;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .ytp-chop-controls {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ytp-slider-field {
@@ -2003,12 +2049,17 @@ input[type="range"]::-moz-range-thumb {
   gap: 3px;
   font-size: 11px;
   color: var(--text-muted);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ytp-slider-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ytp-slider-head output {
@@ -2021,14 +2072,32 @@ input[type="range"]::-moz-range-thumb {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   padding-top: 2px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ytp-override-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+#dock-ytp .nle-insp-field,
+#dock-ytp .insp-checks,
+#dock-ytp input {
+  min-width: 0;
+  max-width: 100%;
+}
+
+#dock-ytp .checkbox-inline {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
 }
 
 .fx-dock-bar {
