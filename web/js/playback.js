@@ -193,16 +193,9 @@ function syncYtpAudioChannel({
   volume,
   isMuted,
   isPlaying,
-  isYtpLooping,
   forceSeek,
 }) {
   const vol = clamp(Number(volume ?? 1), 0, 4.0);
-  const useYtpAudio = !forward || isYtpLooping || vol > 1.0;
-
-  if (!useYtpAudio) {
-    stopYtpAudioVoice(channel);
-    return false;
-  }
 
   if (url) preloadAudioBuffer(url);
 
@@ -223,17 +216,36 @@ function syncYtpAudioChannel({
     ctx.resume().catch(() => {});
   }
 
+  const buf = forward ? entry.forwardBuf : entry.reversedBuf;
+  if (!buf || buf.duration <= 0) {
+    stopYtpAudioVoice(channel);
+    return false;
+  }
+
   const existing = activeYtpAudioVoices.get(channel);
-  const sameVoice =
-    !forceSeek &&
+  const sameParams =
     existing &&
     existing.url === url &&
-    existing.clipId === clipId &&
-    existing.passIdx === passIdx &&
     existing.forward === forward &&
     Math.abs(existing.spd - spd) < 1e-4;
 
-  if (sameVoice) {
+  let canKeepVoice =
+    !forceSeek &&
+    sameParams &&
+    existing.clipId === clipId &&
+    existing.passIdx === passIdx;
+
+  if (!canKeepVoice && sameParams) {
+    const expectedOffset = existing.startBufOffset + (ctx.currentTime - existing.startedAtAudioTime) * existing.spd;
+    const desiredOffset = forward ? targetSec : buf.duration - targetSec;
+    if (Math.abs(expectedOffset - desiredOffset) <= 0.05) {
+      existing.clipId = clipId;
+      existing.passIdx = passIdx;
+      canKeepVoice = true;
+    }
+  }
+
+  if (canKeepVoice) {
     const now = ctx.currentTime;
     if (now >= existing.fadeInEndTime && Math.abs(vol - existing.targetGain) > 1e-4) {
       existing.gainNode.gain.setTargetAtTime(vol, now, 0.005);
@@ -243,9 +255,6 @@ function syncYtpAudioChannel({
   }
 
   stopYtpAudioVoice(channel);
-
-  const buf = forward ? entry.forwardBuf : entry.reversedBuf;
-  if (!buf || buf.duration <= 0) return false;
 
   const maxOff = Math.max(0, buf.duration - 0.005);
   const offset = forward
@@ -275,6 +284,8 @@ function syncYtpAudioChannel({
     gainNode,
     fadeInEndTime: now + YTP_AUDIO_FADE_SEC,
     targetGain: vol,
+    startedAtAudioTime: now,
+    startBufOffset: offset,
   });
   return true;
 }
@@ -491,8 +502,9 @@ function syncMediaPlayback(mediaEl, targetSec, forward, spd, volume, isMuted, is
     return;
   }
 
+  const skipContiguousSeek = forceSeek && !mediaEl.paused && Math.abs(mediaEl.currentTime - clampedTarget) <= 0.06;
   const threshold = forceSeek ? 0.005 : (isPlaying ? 0.15 : 0.03);
-  if ((forceSeek || !mediaEl.seeking) && Math.abs(mediaEl.currentTime - clampedTarget) > threshold) {
+  if (!skipContiguousSeek && (forceSeek || !mediaEl.seeking) && Math.abs(mediaEl.currentTime - clampedTarget) > threshold) {
     mediaEl.currentTime = clampedTarget;
   }
   mediaEl.playbackRate = spd;
@@ -526,9 +538,7 @@ export function syncV2PreviewVideo(v2, isPlaying, forceSeek = false) {
   const meta = getInputMetaByPath(v2.path);
   const targetUrl = meta ? meta.url : `/${v2.path}`;
   const isYtpLooping = Boolean(v2.pingpong) || (Number(v2.repeat) || 1) > 1;
-  if (!forward || isYtpLooping || (Number(v2.volume) || 1) > 1.0) {
-    preloadAudioBuffer(targetUrl);
-  }
+  preloadAudioBuffer(targetUrl);
 
   if (v2Vid.dataset.clipSrc !== targetUrl) {
     stopYtpAudioVoice("v2");
@@ -575,9 +585,7 @@ export function syncV1PreviewVideo(hit, isPlaying, forceSeek = false) {
   const meta = getInputMetaByPath(c.path);
   const targetUrl = meta ? meta.url : `/${c.path}`;
   const isYtpLooping = Boolean(c.pingpong) || (Number(c.repeat) || 1) > 1;
-  if (!forward || isYtpLooping || (Number(c.volume) || 1) > 1.0) {
-    preloadAudioBuffer(targetUrl);
-  }
+  preloadAudioBuffer(targetUrl);
 
   if (srcVid.dataset.clipSrc !== targetUrl) {
     stopYtpAudioVoice("v1");
@@ -622,9 +630,7 @@ export function syncAudioPreview(track, t, isPlaying = state.isPlaying, forceSee
   const meta = getInputMetaByPath(clip.path);
   const targetUrl = meta ? meta.url : `/${clip.path}`;
   const isYtpLooping = Boolean(clip.pingpong) || (Number(clip.repeat) || 1) > 1;
-  if (!forward || isYtpLooping || (Number(clip.volume) || 1) > 1.0) {
-    preloadAudioBuffer(targetUrl);
-  }
+  preloadAudioBuffer(targetUrl);
 
   if (aud.dataset.clipSrc !== targetUrl) {
     stopYtpAudioVoice(track);
@@ -841,13 +847,11 @@ export function stopPreviewLoop() {
   stopAllYtpAudioVoices();
 }
 
-function preloadYtpClips() {
+function preloadTimelineAudio() {
   const preloadClip = (c) => {
     if (!c || !c.path) return;
-    if (c.reverse || c.pingpong || (Number(c.repeat) || 1) > 1 || (Number(c.volume) || 1) > 1.0) {
-      const meta = getInputMetaByPath(c.path);
-      preloadAudioBuffer(meta ? meta.url : `/${c.path}`);
-    }
+    const meta = getInputMetaByPath(c.path);
+    preloadAudioBuffer(meta ? meta.url : `/${c.path}`);
   };
   for (const c of state.v1) preloadClip(c);
   for (const c of state.v2) preloadClip(c);
@@ -860,7 +864,7 @@ export function startSequencePlay() {
   const dur = totalDuration();
   if (dur <= 0) return;
   resumeSharedAudioContext();
-  preloadYtpClips();
+  preloadTimelineAudio();
   if (state.playheadSec >= dur - 0.005) {
     state.playheadSec = 0;
   }
