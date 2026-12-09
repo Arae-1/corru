@@ -31,6 +31,25 @@ export const KEYBIND_DEFS = [
   { id: "add_fx", label: "Add FX Segment", defaultCombo: "KeyF" },
   { id: "add_keyframe", label: "Add Global Keyframe", defaultCombo: "KeyK" },
   { id: "delete_keyframe", label: "Delete Keyframe at Playhead", defaultCombo: "Shift+KeyK" },
+  { id: "add_ytp_marker", label: "Add YTP Keyframe", defaultCombo: "KeyY" },
+  { id: "del_ytp_marker", label: "Delete YTP Keyframe at Playhead", defaultCombo: "Shift+KeyY" },
+  { id: "prev_ytp_marker", label: "Previous YTP Keyframe", defaultCombo: "Alt+BracketLeft" },
+  { id: "next_ytp_marker", label: "Next YTP Keyframe", defaultCombo: "Alt+BracketRight" },
+  { id: "ytp_pingpong", label: "YTP Ping-Pong (kA->kB / Snippet)", defaultCombo: "KeyP" },
+  { id: "ytp_stutter3", label: "YTP Stutter x3 (kA->kB / Snippet)", defaultCombo: "KeyT" },
+  { id: "ytp_earrape", label: "YTP Earrape 3x (kA->kB / Snippet)", defaultCombo: "KeyE" },
+  { id: "ytp_expand", label: "Expand Repeats into Clips", defaultCombo: "Shift+KeyE" },
+  { id: "toggle_loop", label: "Toggle Loop Playback", defaultCombo: "KeyL" },
+  { id: "toggle_live_fx", label: "Toggle Live-FX Preview", defaultCombo: "Shift+KeyF" },
+  { id: "toggle_snap", label: "Toggle Timeline Snap", defaultCombo: "KeyN" },
+  { id: "toggle_flip_v", label: "Toggle Flip V", defaultCombo: "KeyV" },
+  { id: "zoom_in", label: "Timeline Zoom In", defaultCombo: "Equal" },
+  { id: "zoom_out", label: "Timeline Zoom Out", defaultCombo: "Minus" },
+  { id: "save_project", label: "Save Project", defaultCombo: "Ctrl+KeyS" },
+  { id: "dock_inspector", label: "Dock: Inspector", defaultCombo: "Digit1" },
+  { id: "dock_hooks", label: "Dock: Hooks", defaultCombo: "Digit2" },
+  { id: "dock_elf", label: "Dock: ELF & Codec", defaultCombo: "Digit3" },
+  { id: "dock_ytp", label: "Dock: YTP", defaultCombo: "Digit4" },
   { id: "duplicate", label: "Duplicate Selected", defaultCombo: "Ctrl+KeyD" },
   { id: "delete", label: "Delete Selected", defaultCombo: "Delete" },
   { id: "ripple_delete", label: "Ripple Delete V1", defaultCombo: "Shift+Delete" },
@@ -52,11 +71,23 @@ const actionCallbacks = {
   toggleReverseSelected: () => {},
   toggleMuteSelected: () => {},
   toggleFlipHSelected: () => {},
+  toggleFlipVSelected: () => {},
   addFxSegment: () => {},
+  addYtpMarkerAt: () => {},
+  deleteYtpMarkerAtPlayhead: () => {},
+  jumpToYtpMarker: () => {},
+  applyYtpSnippetAtPlayhead: () => {},
+  expandV1Repeats: () => {},
+  toggleLoop: () => {},
+  toggleLiveFx: () => {},
+  toggleSnap: () => {},
+  adjustTimelineZoom: () => {},
+  promptAndSaveProject: () => {},
   duplicateSelected: () => {},
   deleteSelected: () => {},
   runTranscode: () => {},
   switchTab: () => {},
+  switchDockTab: () => {},
   closeFxDurationModal: () => {},
   closeMediaPreviewModal: () => {},
   closeAllMenus: () => {},
@@ -141,7 +172,7 @@ const KEY_CODE_LABELS = {
   Semicolon: ";",
   Quote: "'",
   Minus: "-",
-  Equal: "=",
+  Equal: "+",
   Backquote: "`",
   Space: "Space",
   Enter: "Enter",
@@ -319,6 +350,9 @@ export function runKeybindAction(actionId) {
     case "flip_h":
       actionCallbacks.toggleFlipHSelected();
       break;
+    case "toggle_flip_v":
+      actionCallbacks.toggleFlipVSelected();
+      break;
     case "add_fx":
       actionCallbacks.addFxSegment();
       break;
@@ -327,6 +361,60 @@ export function runKeybindAction(actionId) {
       break;
     case "delete_keyframe":
       deleteGlobalKeyframeAtPlayhead();
+      break;
+    case "add_ytp_marker":
+      actionCallbacks.addYtpMarkerAt(state.playheadSec);
+      break;
+    case "del_ytp_marker":
+      actionCallbacks.deleteYtpMarkerAtPlayhead();
+      break;
+    case "prev_ytp_marker":
+      actionCallbacks.jumpToYtpMarker(-1);
+      break;
+    case "next_ytp_marker":
+      actionCallbacks.jumpToYtpMarker(1);
+      break;
+    case "ytp_pingpong":
+      actionCallbacks.applyYtpSnippetAtPlayhead("pingpong");
+      break;
+    case "ytp_stutter3":
+      actionCallbacks.applyYtpSnippetAtPlayhead("stutter3");
+      break;
+    case "ytp_earrape":
+      actionCallbacks.applyYtpSnippetAtPlayhead("earrape");
+      break;
+    case "ytp_expand":
+      actionCallbacks.expandV1Repeats();
+      break;
+    case "toggle_loop":
+      actionCallbacks.toggleLoop();
+      break;
+    case "toggle_live_fx":
+      actionCallbacks.toggleLiveFx();
+      break;
+    case "toggle_snap":
+      actionCallbacks.toggleSnap();
+      break;
+    case "zoom_in":
+      actionCallbacks.adjustTimelineZoom(1.25);
+      break;
+    case "zoom_out":
+      actionCallbacks.adjustTimelineZoom(1 / 1.25);
+      break;
+    case "save_project":
+      actionCallbacks.promptAndSaveProject();
+      break;
+    case "dock_inspector":
+      actionCallbacks.switchDockTab("inspector");
+      break;
+    case "dock_hooks":
+      actionCallbacks.switchDockTab("hooks");
+      break;
+    case "dock_elf":
+      actionCallbacks.switchDockTab("elf");
+      break;
+    case "dock_ytp":
+      actionCallbacks.switchDockTab("ytp");
       break;
     case "duplicate":
       actionCallbacks.duplicateSelected();
@@ -422,8 +510,9 @@ export function setupKeyboardShortcuts() {
 
       if (isBlockedControl) {
         const allowCtrlEnter = combo === "Ctrl+Enter";
+        const allowCtrlSave = combo === "Ctrl+KeyS";
         const allowHistory = HISTORY_COMBOS.has(combo) && !isTextInput;
-        if (!allowCtrlEnter && !allowHistory) {
+        if (!allowCtrlEnter && !allowCtrlSave && !allowHistory) {
           return;
         }
       }

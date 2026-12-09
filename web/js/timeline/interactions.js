@@ -437,6 +437,21 @@ export function deleteYtpMarker(id = null) {
   return true;
 }
 
+export function deleteYtpMarkerAtPlayhead() {
+  if (!Array.isArray(state.ytpMarkers) || state.ytpMarkers.length === 0) return false;
+  let best = null;
+  let bestDist = Infinity;
+  for (const m of state.ytpMarkers) {
+    const dist = Math.abs(m.t - state.playheadSec);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = m;
+    }
+  }
+  if (!best || bestDist > 0.1) return false;
+  return deleteYtpMarker(best.id);
+}
+
 export function clearYtpMarkers() {
   if (!Array.isArray(state.ytpMarkers) || state.ytpMarkers.length === 0) return false;
   pushHistory();
@@ -779,7 +794,7 @@ export function toggleMuteSelected() {
   callbacks.renderAll();
 }
 
-export function toggleFlipHSelected() {
+function toggleSelectedVideoFlag(prop) {
   const { type, id } = state.selection;
   if (!type || id === null) return;
   let clip = null;
@@ -787,8 +802,16 @@ export function toggleFlipHSelected() {
   else if (type === "v2") clip = state.v2.find((c) => c.id === id);
   if (!clip) return;
   pushHistory();
-  clip.flip_h = !clip.flip_h;
+  clip[prop] = !clip[prop];
   callbacks.renderAll();
+}
+
+export function toggleFlipHSelected() {
+  toggleSelectedVideoFlag("flip_h");
+}
+
+export function toggleFlipVSelected() {
+  toggleSelectedVideoFlag("flip_v");
 }
 
 export function jumpToV1Clip(direction) {
@@ -1099,6 +1122,34 @@ export function openContextMenu(x, y, items) {
 }
 
 function buildNleContextMenuItems(e, clickSec) {
+  const ytpPin = e.target.closest(".ytp-marker-pin");
+  if (ytpPin) {
+    const kfId = Number(ytpPin.dataset.ytpKfId);
+    const marker = (state.ytpMarkers || []).find((m) => m.id === kfId);
+    if (!marker) return [];
+    return [
+      { label: `Jump Here (${marker.t.toFixed(2)}s)`, onClick: () => seekSequenceTo(marker.t) },
+      { sep: true },
+      {
+        label: "Delete YTP Keyframe",
+        danger: true,
+        onClick: () => deleteYtpMarker(marker.id),
+      },
+    ];
+  }
+
+  const rulerEl = e.target.closest("#nle-ruler");
+  if (rulerEl) {
+    return [
+      { label: `Seek Here (${clickSec.toFixed(2)}s)`, onClick: () => seekSequenceTo(clickSec) },
+      {
+        label: "Add YTP Keyframe",
+        kbd: "Y",
+        onClick: () => addYtpMarkerAt(clickSec),
+      },
+    ];
+  }
+
   const v2KfEl = e.target.closest(".v2-kf-diamond");
   if (v2KfEl) {
     const v2Id = Number(v2KfEl.dataset.v2Id);
@@ -1326,6 +1377,7 @@ function buildNleContextMenuItems(e, clickSec) {
       items.push(
         { sep: true },
         { label: "Toggle Datamosh Seam", kbd: "M", onClick: () => toggleMoshSeam() },
+        { label: "Add YTP Keyframe", kbd: "Y", onClick: () => addYtpMarkerAt(clickSec) },
         { label: "Auto-YTP Chop", onClick: () => autoYtpChop(clip.id) },
       );
       if ((Number(clip.repeat) || 1) > 1 || clip.pingpong) {
@@ -1461,6 +1513,11 @@ function buildNleContextMenuItems(e, clickSec) {
   }
 
   if (trackId === "nle-v1-track") {
+    items.push({
+      label: "Add YTP Keyframe",
+      kbd: "Y",
+      onClick: () => addYtpMarkerAt(clickSec),
+    });
     items.push({
       label: "Close Gaps",
       disabled: state.v1.length === 0,

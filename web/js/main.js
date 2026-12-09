@@ -88,6 +88,12 @@ import {
   toggleReverseSelected,
   toggleMuteSelected,
   toggleFlipHSelected,
+  toggleFlipVSelected,
+  addYtpMarkerAt,
+  deleteYtpMarkerAtPlayhead,
+  jumpToYtpMarker,
+  applyYtpSnippetAtPlayhead,
+  expandV1Repeats,
   jumpToV1Clip,
   jumpToCurrentItemEdge,
   selectItem,
@@ -176,6 +182,39 @@ function applyLiveFxState(enabled, persist = true) {
       // Ignore storage errors
     }
   }
+}
+
+function addYtpMarkerWithRange(t = state.playheadSec) {
+  addYtpMarkerAt(t);
+  const useKfEl = el("ytp-use-kf-range");
+  if (useKfEl && state.ytpMarkers.length >= 2) {
+    useKfEl.checked = true;
+  }
+  renderYtpDock();
+}
+
+function deleteYtpMarkerFromPlayhead() {
+  const deleted = deleteYtpMarkerAtPlayhead();
+  if (!deleted) return false;
+  if (state.ytpMarkers.length < 2) {
+    const useKfEl = el("ytp-use-kf-range");
+    if (useKfEl) useKfEl.checked = false;
+  }
+  renderYtpDock();
+  return true;
+}
+
+function expandTargetV1Repeats() {
+  const sel = state.selection?.type === "v1"
+    ? state.v1.find((c) => c.id === state.selection.id)
+    : null;
+  const clip = sel || state.v1.find((c) => {
+    const start = Math.max(0, Number(c.timeline_start) || 0);
+    const passes = (c.pingpong ? 2 : 1) * Math.max(1, Math.round(Number(c.repeat) || 1));
+    const dur = (((Number(c.out_sec) || 0) - (Number(c.in_sec) || 0)) / Math.max(0.25, Number(c.speed) || 1)) * passes;
+    return state.playheadSec >= start - 0.02 && state.playheadSec <= start + dur + 0.02;
+  }) || state.v1[0] || null;
+  if (clip) expandV1Repeats(clip.id);
 }
 
 function closeAllMenus() {
@@ -474,11 +513,29 @@ function wireModuleCallbacks() {
     toggleReverseSelected,
     toggleMuteSelected,
     toggleFlipHSelected,
+    toggleFlipVSelected,
     addFxSegment,
+    addYtpMarkerAt: (t) => addYtpMarkerWithRange(t),
+    deleteYtpMarkerAtPlayhead: deleteYtpMarkerFromPlayhead,
+    jumpToYtpMarker,
+    applyYtpSnippetAtPlayhead: (mode) => {
+      const winVal = Number(el("ytp-window-input")?.value);
+      applyYtpSnippetAtPlayhead(mode, Number.isFinite(winVal) && winVal > 0 ? winVal : 0.25);
+    },
+    expandV1Repeats: expandTargetV1Repeats,
+    toggleLoop,
+    toggleLiveFx: () => {
+      applyLiveFxState(!state.liveFx);
+      renderPreviewFrame();
+    },
+    toggleSnap: () => applySnapState(!state.snap),
+    adjustTimelineZoom: (factor) => setTimelineZoom(state.zoom * factor),
+    promptAndSaveProject,
     duplicateSelected,
     deleteSelected,
     runTranscode,
     switchTab,
+    switchDockTab,
     closeFxDurationModal,
     closeMediaPreviewModal,
     closeAllMenus,
@@ -608,6 +665,7 @@ export async function init() {
   });
   el("hooks-done-btn")?.addEventListener("click", () => selectItem(null, null));
   el("nle-add-fx-btn")?.addEventListener("click", () => addFxSegment());
+  el("nle-add-ytp-kf-btn")?.addEventListener("click", () => addYtpMarkerWithRange(state.playheadSec));
 
   el("media-preview-close-btn")?.addEventListener("click", closeMediaPreviewModal);
   el("media-preview-modal")?.addEventListener("click", (e) => {
