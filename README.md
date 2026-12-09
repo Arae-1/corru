@@ -3,6 +3,9 @@
 > **THIS IS VIBECODED SOFTWARE. ALL DIRECTION WAS CHOSEN BY ME BUT ALL IMPLEMENTATION WAS WRITTEN BY AI. IF YOU DO NOT LIKE THIS, DO NOT USE THIS SOFTWARE.**
 
 `corru` is a web-based NLE and YTP/glitch video editor powered by FFmpeg, WebGL shaders, and binary/runtime corruption hooks.
+
+> **Note:** `corru` is explicitly a video corruption and YTP tool. If you are looking for a regular web-based NLE, this is not the right software for you.
+
 It combines two mechanisms:
 - Binary table and instruction mutations in FFmpeg and x264 shared libraries (`tools/elf_lab.py`).
 - Runtime hooks in `build/libcorru.so` loaded via `LD_PRELOAD`.
