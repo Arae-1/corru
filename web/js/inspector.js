@@ -579,8 +579,6 @@ export function renderV1Inspector(clip) {
   if (el("v1-speed-input")) el("v1-speed-input").value = String(clip.speed);
   if (el("v1-repeat-input")) el("v1-repeat-input").value = String(clip.repeat);
   if (el("v1-volume-input")) el("v1-volume-input").value = String(clip.volume);
-  if (el("v1-reverse-input")) el("v1-reverse-input").checked = Boolean(clip.reverse);
-  if (el("v1-pingpong-input")) el("v1-pingpong-input").checked = Boolean(clip.pingpong);
   if (el("v1-fliph-input")) el("v1-fliph-input").checked = Boolean(clip.flip_h);
   if (el("v1-flipv-input")) el("v1-flipv-input").checked = Boolean(clip.flip_v);
   if (el("v1-mute-input")) el("v1-mute-input").checked = Boolean(clip.mute);
@@ -599,7 +597,6 @@ export function renderV2Inspector(clip) {
   if (el("v2-y-input")) el("v2-y-input").value = String(clip.y);
   if (el("v2-speed-input")) el("v2-speed-input").value = String(clip.speed);
   if (el("v2-volume-input")) el("v2-volume-input").value = String(clip.volume);
-  if (el("v2-reverse-input")) el("v2-reverse-input").checked = Boolean(clip.reverse);
   if (el("v2-fliph-input")) el("v2-fliph-input").checked = Boolean(clip.flip_h);
   if (el("v2-flipv-input")) el("v2-flipv-input").checked = Boolean(clip.flip_v);
   if (el("v2-mute-input")) el("v2-mute-input").checked = Boolean(clip.mute);
@@ -618,7 +615,6 @@ export function renderAudioInspector(track, clip) {
   if (el("a1-out-input")) el("a1-out-input").value = String(clip.out_sec);
   if (el("a1-speed-input")) el("a1-speed-input").value = String(clip.speed);
   if (el("a1-volume-input")) el("a1-volume-input").value = String(clip.volume);
-  if (el("a1-reverse-input")) el("a1-reverse-input").checked = Boolean(clip.reverse);
   if (el("a1-mute-input")) el("a1-mute-input").checked = Boolean(clip.mute);
 }
 
@@ -1014,20 +1010,6 @@ export function bindInspectorEvents() {
     c.volume = round2(clamp(numOr(el("v1-volume-input").value, 0), 0, 4.0));
     callbacks.renderAll();
   });
-  el("v1-reverse-input")?.addEventListener("change", () => {
-    const c = getV1();
-    if (!c) return;
-    pushHistory();
-    c.reverse = el("v1-reverse-input").checked;
-    callbacks.renderAll();
-  });
-  el("v1-pingpong-input")?.addEventListener("change", () => {
-    const c = getV1();
-    if (!c) return;
-    updateV1ClipWithRipple(c, (clip) => {
-      clip.pingpong = el("v1-pingpong-input").checked;
-    });
-  });
   el("v1-fliph-input")?.addEventListener("change", () => {
     const c = getV1();
     if (!c) return;
@@ -1323,13 +1305,6 @@ export function bindInspectorEvents() {
     c.volume = round2(clamp(numOr(el("v2-volume-input").value, 0), 0, 4.0));
     callbacks.renderAll();
   });
-  el("v2-reverse-input")?.addEventListener("change", () => {
-    const c = getV2();
-    if (!c) return;
-    pushHistory();
-    c.reverse = el("v2-reverse-input").checked;
-    callbacks.renderAll();
-  });
   el("v2-fliph-input")?.addEventListener("change", () => {
     const c = getV2();
     if (!c) return;
@@ -1424,13 +1399,6 @@ export function bindInspectorEvents() {
     if (!c) return;
     pushHistory();
     c.volume = round2(clamp(numOr(el("a1-volume-input").value, 0), 0, 4.0));
-    callbacks.renderAll();
-  });
-  el("a1-reverse-input")?.addEventListener("change", () => {
-    const c = getA1();
-    if (!c) return;
-    pushHistory();
-    c.reverse = el("a1-reverse-input").checked;
     callbacks.renderAll();
   });
   el("a1-mute-input")?.addEventListener("change", () => {

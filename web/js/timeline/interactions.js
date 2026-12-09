@@ -741,8 +741,6 @@ export function selectItem(type, id) {
   renderTimeline();
   if (type === "fx") {
     callbacks.switchDockTab("hooks");
-  } else if (type === "v1" || type === "v2" || isAudioTrack(type) || type === "seam") {
-    callbacks.switchDockTab("inspector");
   }
 }
 
