@@ -1,0 +1,140 @@
+"""Tests for web/corru_web/timeline.py command building and segment expansion."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+WEB_DIR = REPO_ROOT / "web"
+if str(WEB_DIR) not in sys.path:
+    sys.path.insert(0, str(WEB_DIR))
+
+from corru_web.timeline import build_nle_ffmpeg_command, expand_segments_spec, parse_base_clip  # noqa: E402
+
+
+def _make_v1_clip(path: str = "/tmp/sample.mp4") -> dict:
+    return {
+        "path": Path(path),
+        "width": 640,
+        "height": 360,
+        "dur": 2.0,
+        "has_video": True,
+        "has_audio": True,
+        "fps": 30.0,
+        "pix_fmt": "yuv420p",
+        "in_sec": 0.0,
+        "out_sec": 2.0,
+        "seg_dur": 2.0,
+        "speed": 1.0,
+        "reverse": False,
+        "volume": 1.0,
+        "timeline_start": 0.0,
+        "repeat": 1,
+        "pingpong": False,
+        "flip_h": False,
+        "flip_v": False,
+        "mute": False,
+        "mosh_after": False,
+        "bloom": 0.75,
+        "effective_dur": 2.0,
+    }
+
+
+class TestTimeline(unittest.TestCase):
+    """Verify expand_segments_spec and build_nle_ffmpeg_command."""
+
+    def test_expand_segments_spec(self) -> None:
+        presets = {
+            "vhs": {
+                "use_hooks": True,
+                "hooks": {
+                    "CORRU_CHROMA_SHIFT": 0.8,
+                    "CORRU_SCANLINE_TEAR": 0.4,
+                },
+            },
+            "clean": {
+                "use_hooks": False,
+                "hooks": {"CORRU_CHROMA_SHIFT": 1.0},
+            },
+        }
+        spec = "0-2:preset=vhs; 2-4:none; 4-6:preset=clean; 6-8:luma_quant=0.5,preset=vhs"
+        expanded = expand_segments_spec(spec, presets)
+        self.assertEqual(
+            expanded,
+            "0-2:chroma_shift=0.8,scanline_tear=0.4;"
+            "2-4:none;"
+            "4-6:none;"
+            "6-8:luma_quant=0.5,chroma_shift=0.8,scanline_tear=0.4",
+        )
+
+    def test_expand_segments_spec_unknown_preset_raises(self) -> None:
+        with self.assertRaises(ValueError):
+            expand_segments_spec("0-1:preset=does_not_exist", {})
+
+    def test_build_nle_ffmpeg_command_nut_pipe_true(self) -> None:
+        v1 = [_make_v1_clip()]
+        cmd, cut_specs, total_dur, err = build_nle_ffmpeg_command(
+            v1, [], [], [], [], nut_pipe=True
+        )
+        self.assertIsNone(err)
+        self.assertIsNone(cut_specs)
+        self.assertAlmostEqual(total_dur, 2.0)
+        self.assertIn("-filter_complex", cmd)
+        self.assertEqual(
+            cmd[-9:],
+            ["-c:v", "rawvideo", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-f", "nut", "pipe:1"],
+        )
+
+    def test_build_nle_ffmpeg_command_nut_pipe_false(self) -> None:
+        v1 = [_make_v1_clip()]
+        out_path = Path("/tmp/nle_out.mp4")
+        cmd, cut_specs, total_dur, err = build_nle_ffmpeg_command(
+            v1, [], [], [], [], out_path=out_path, nut_pipe=False
+        )
+        self.assertIsNone(err)
+        self.assertIsNone(cut_specs)
+        self.assertAlmostEqual(total_dur, 2.0)
+        self.assertIn("-filter_complex", cmd)
+        self.assertNotIn("pipe:1", cmd)
+        self.assertNotIn("nut", cmd)
+        self.assertEqual(cmd[-1], str(out_path))
+
+    def test_build_nle_ffmpeg_command_empty_timeline(self) -> None:
+        cmd, cut_specs, total_dur, err = build_nle_ffmpeg_command([], [], [], [], [], nut_pipe=True)
+        self.assertEqual(cmd, [])
+        self.assertIsNone(cut_specs)
+        self.assertEqual(total_dur, 0.0)
+        self.assertEqual(err, "Timeline has zero duration")
+
+    def test_parse_base_clip_preserves_volume_up_to_12(self) -> None:
+        details = {
+            "width": 640,
+            "height": 360,
+            "dur": 2.0,
+            "has_video": True,
+            "has_audio": True,
+            "fps": 30.0,
+            "pix_fmt": "yuv420p",
+        }
+        with tempfile.NamedTemporaryFile(suffix=".mp4") as tmp:
+            tmp_path = Path(tmp.name)
+            with (
+                patch("corru_web.timeline.resolve_sample_path", return_value=tmp_path),
+                patch("corru_web.timeline.extract_media_details", return_value=details),
+            ):
+                clip_12 = parse_base_clip("V1 clip 0", {"path": tmp.name, "volume": 12.0})
+                self.assertEqual(clip_12["volume"], 12.0)
+
+                clip_over = parse_base_clip("V1 clip 0", {"path": tmp.name, "volume": 15.0})
+                self.assertEqual(clip_over["volume"], 12.0)
+
+                clip_neg = parse_base_clip("V1 clip 0", {"path": tmp.name, "volume": -1.0})
+                self.assertEqual(clip_neg["volume"], 0.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

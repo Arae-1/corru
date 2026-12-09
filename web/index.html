@@ -5,6 +5,66 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>corru</title>
   <link rel="stylesheet" href="/style.css" />
+  <link rel="modulepreload" href="/js/main.js" />
+  <link rel="modulepreload" href="/js/bus.js" />
+  <link rel="modulepreload" href="/js/dom.js" />
+  <link rel="modulepreload" href="/js/state.js" />
+  <link rel="modulepreload" href="/js/theme.js" />
+  <link rel="modulepreload" href="/js/hooks.js" />
+  <link rel="modulepreload" href="/js/projects.js" />
+  <link rel="modulepreload" href="/js/jobs.js" />
+  <link rel="modulepreload" href="/js/playback.js" />
+  <link rel="modulepreload" href="/js/webglFx.js" />
+  <link rel="modulepreload" href="/js/keybinds.js" />
+  <link rel="modulepreload" href="/js/inspector/inspector.js" />
+  <link rel="modulepreload" href="/js/inspector/clipInspector.js" />
+  <link rel="modulepreload" href="/js/inspector/transformInspector.js" />
+  <link rel="modulepreload" href="/js/inspector/segmentInspector.js" />
+  <link rel="modulepreload" href="/js/timeline/render.js" />
+  <link rel="modulepreload" href="/js/timeline/interactions.js" />
+  <link rel="modulepreload" href="/js/timeline/drag.js" />
+  <link rel="modulepreload" href="/js/timeline/contextMenu.js" />
+  <link rel="modulepreload" href="/js/timeline/ytpActions.js" />
+  <script>
+    (function () {
+      try {
+        var d = document.documentElement;
+        var p = localStorage.getItem("corru_theme_preset_v1");
+        if (p && p !== "default" && /^(oled|slate|light|phosphor)$/.test(p)) {
+          d.dataset.theme = p;
+        }
+        var ca = localStorage.getItem("corru_custom_accent_v1");
+        var css = localStorage.getItem("corru_custom_css_v1") || "";
+        var out = "";
+        if (ca && /^#[0-9a-fA-F]{6}$/.test(ca)) {
+          d.dataset.accent = "custom";
+          var r = parseInt(ca.slice(1, 3), 16), g = parseInt(ca.slice(3, 5), 16), b = parseInt(ca.slice(5, 7), 16);
+          var lin = function (c) { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+          var L = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+          var fg = (L + 0.05) / 0.052431 >= 1.05 / (L + 0.05) ? "#080808" : "#ffffff";
+          var mix = function (a, b2, t) { return Math.round(a * (1 - t) + b2 * t); };
+          var hex = function (x) { return ("0" + x.toString(16)).slice(-2); };
+          var hTarget = L > 0.72 ? 8 : 255;
+          var hAmt = L > 0.72 ? 0.18 : 0.2;
+          var hv = "#" + hex(mix(r, hTarget, hAmt)) + hex(mix(g, hTarget, hAmt)) + hex(mix(b, hTarget, hAmt));
+          var bg = "#" + hex(mix(16, r, 0.18)) + hex(mix(16, g, 0.18)) + hex(mix(16, b, 0.18));
+          out += ':root[data-accent="custom"]{--accent:' + ca + ';--accent-hover:' + hv + ';--accent-bg:' + bg + ';--accent-fg:' + fg + ';}\n';
+        } else {
+          var a = localStorage.getItem("corru_accent");
+          if (a && /^(cyan|amber|crimson|emerald|violet|grey)$/.test(a)) {
+            d.dataset.accent = a;
+          }
+        }
+        if (css) out += css;
+        if (out) {
+          var s = document.createElement("style");
+          s.id = "corru-custom-theme";
+          s.textContent = out;
+          document.head.appendChild(s);
+        }
+      } catch (e) {}
+    })();
+  </script>
 </head>
 <body>
   <header class="menubar" id="menubar">
@@ -86,6 +146,7 @@
             </button>
             <button type="button" class="menu-action" data-action="toggle-log" role="menuitem">Toggle FFmpeg Log</button>
             <button type="button" class="menu-action" id="menu-keybinds-btn" data-action="open-keybinds" role="menuitem">Keybinds...</button>
+            <button type="button" class="menu-action" id="menu-theme-btn" data-action="open-theme" role="menuitem">Custom CSS Theme...</button>
             <div class="menu-sep"></div>
             <div class="accent-row" role="group" aria-label="Accent Color">
               <span class="accent-label">Accent</span>
@@ -111,7 +172,7 @@
       <span class="menubar-sep" aria-hidden="true"></span>
       <div class="menubar-tabs" role="tablist" aria-label="Workspace View">
         <button type="button" class="tab active" data-tab="transcode">Editor</button>
-        <button type="button" class="tab" data-tab="output">Output <span id="output-ready-dot" class="output-ready-dot hidden" aria-hidden="true"></span></button>
+        <button type="button" class="tab" data-tab="output">Output <span id="output-ready-badge" class="output-ready-badge hidden">READY</span></button>
         <button type="button" class="tab" data-tab="projects">Projects</button>
         <button type="button" class="tab" data-tab="help">Help</button>
       </div>
@@ -144,6 +205,16 @@
               </div>
               <div class="player-wrap">
                 <canvas id="sequence-canvas" width="640" height="360"></canvas>
+                <div id="ab-compare-overlay" class="ab-compare-overlay hidden">
+                  <div id="ab-output-clip" class="ab-output-clip">
+                    <video id="ab-output-video" muted preload="auto" playsinline></video>
+                  </div>
+                  <div id="ab-divider" class="ab-divider" role="slider" aria-label="A/B comparison wipe" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" tabindex="0">
+                    <div class="ab-divider-handle"></div>
+                  </div>
+                  <span class="ab-tag ab-tag-a">SOURCE</span>
+                  <span class="ab-tag ab-tag-b">OUTPUT</span>
+                </div>
                 <video id="source-video" preload="metadata"></video>
                 <video id="v2-preview-video" muted preload="auto"></video>
                 <audio id="a1-preview-audio" preload="auto"></audio>
@@ -208,7 +279,7 @@
                   <button type="button" id="v1-qa-half" class="btn btn-sm" title="Set speed to 0.5x">0.5&times;</button>
                   <button type="button" id="v1-qa-double" class="btn btn-sm" title="Set speed to 2x">2&times;</button>
                   <button type="button" id="v1-qa-stutter" class="btn btn-sm" title="Set repeat to 3x">Stutter 3&times;</button>
-                  <button type="button" id="v1-qa-earrape" class="btn btn-sm" title="Set volume to 300%">Earrape 3&times;</button>
+                  <button type="button" id="v1-qa-earrape" class="btn btn-sm" title="Toggle Earrape 3.0x (300% volume)">Earrape 3.0&times;</button>
                   <button type="button" id="v1-qa-fliph" class="btn btn-sm" title="Toggle horizontal flip">Flip H</button>
                   <button type="button" id="v1-qa-chop" class="btn btn-sm btn-amber" title="Slice into rapid YTP sequence">YTP Chop</button>
                 </div>
@@ -231,7 +302,7 @@
                   </label>
                   <label class="nle-insp-field">
                     <span>Volume</span>
-                    <input type="number" id="v1-volume-input" min="0" max="4.0" step="0.05" />
+                    <input type="number" id="v1-volume-input" min="0" max="12.0" step="0.05" />
                   </label>
                 </div>
                 <div class="insp-checks">
@@ -253,7 +324,7 @@
                   <button type="button" id="v2-qa-rev" class="btn btn-sm" title="Toggle reverse (R)">Reverse [R]</button>
                   <button type="button" id="v2-qa-half" class="btn btn-sm" title="Set speed to 0.5x">0.5&times;</button>
                   <button type="button" id="v2-qa-double" class="btn btn-sm" title="Set speed to 2x">2&times;</button>
-                  <button type="button" id="v2-qa-earrape" class="btn btn-sm" title="Set volume to 300%">Earrape 3&times;</button>
+                  <button type="button" id="v2-qa-earrape" class="btn btn-sm" title="Toggle Earrape 3.0x (300% volume)">Earrape 3.0&times;</button>
                   <button type="button" id="v2-qa-fliph" class="btn btn-sm" title="Toggle horizontal flip">Flip H</button>
                 </div>
                 <div class="screen-snap-bar" id="v2-snap-bar">
@@ -313,7 +384,7 @@
                   </label>
                   <label class="nle-insp-field">
                     <span>Volume</span>
-                    <input type="number" id="v2-volume-input" min="0" max="4.0" step="0.05" />
+                    <input type="number" id="v2-volume-input" min="0" max="12.0" step="0.05" />
                   </label>
                 </div>
                 <div class="v2-kf-bar">
@@ -348,7 +419,7 @@
                   <button type="button" id="a1-qa-rev" class="btn btn-sm" title="Toggle reverse (R)">Reverse [R]</button>
                   <button type="button" id="a1-qa-half" class="btn btn-sm" title="Set speed to 0.5x">0.5&times;</button>
                   <button type="button" id="a1-qa-double" class="btn btn-sm" title="Set speed to 2x">2&times;</button>
-                  <button type="button" id="a1-qa-earrape" class="btn btn-sm" title="Set volume to 300%">Earrape 3&times;</button>
+                  <button type="button" id="a1-qa-earrape" class="btn btn-sm" title="Toggle Earrape 3.0x (300% volume)">Earrape 3.0&times;</button>
                 </div>
                 <div class="insp-grid">
                   <label class="nle-insp-field">
@@ -369,7 +440,7 @@
                   </label>
                   <label class="nle-insp-field">
                     <span>Volume</span>
-                    <input type="number" id="a1-volume-input" min="0" max="4.0" step="0.05" />
+                    <input type="number" id="a1-volume-input" min="0" max="12.0" step="0.05" />
                   </label>
                 </div>
                 <div class="insp-checks">
@@ -593,7 +664,7 @@
                   <button type="button" id="ytp-stutter4-btn" class="btn btn-sm">Stutter &times;4</button>
                   <button type="button" id="ytp-pingpong-btn" class="btn btn-sm">Ping-Pong</button>
                   <button type="button" id="ytp-reverse-btn" class="btn btn-sm">Reverse</button>
-                  <button type="button" id="ytp-earrape-btn" class="btn btn-sm">Earrape 3&times;</button>
+                  <button type="button" id="ytp-earrape-btn" class="btn btn-sm" title="Toggle Earrape 3.0x (300% volume)">Earrape 3.0&times;</button>
                   <button type="button" id="ytp-half-btn" class="btn btn-sm">0.5&times; Slow</button>
                   <button type="button" id="ytp-fast-btn" class="btn btn-sm">2.0&times; Fast</button>
                   <button type="button" id="ytp-fliph-btn" class="btn btn-sm">Flip H</button>
@@ -601,6 +672,10 @@
                   <button type="button" id="ytp-split-btn" class="btn btn-sm">Split at Playhead</button>
                   <button type="button" id="ytp-expand-btn" class="btn btn-sm" title="Split repeats/ping-pong into individual editable clips">Expand Repeats</button>
                 </div>
+                <label class="ytp-slider-field" title="Double-click slider to reset to 3.0x">
+                  <span class="ytp-slider-head"><span>Earrape Gain</span><output id="ytp-earrape-gain-val">3.0&times;</output></span>
+                  <input type="range" id="ytp-earrape-gain" min="1.5" max="12.0" step="0.5" value="3.0" />
+                </label>
               </div>
 
               <div class="ytp-dock-section">
@@ -637,7 +712,7 @@
                   </label>
                   <label class="nle-insp-field">
                     <span>Volume</span>
-                    <input type="number" id="ytp-clip-volume" min="0" max="4.0" step="0.05" />
+                    <input type="number" id="ytp-clip-volume" min="0" max="12.0" step="0.05" />
                   </label>
                 </div>
                 <div class="insp-checks">
@@ -718,6 +793,7 @@
             <span>Output</span>
           </div>
           <div class="player-wrap">
+            <div id="output-empty" class="output-empty">No output rendered</div>
             <video id="output-video" controls preload="metadata"></video>
           </div>
         </div>
@@ -767,71 +843,153 @@
     </div>
 
     <div id="tab-help" class="tab-content">
+      <div class="help-toolbar">
+        <nav class="help-jump-pills" aria-label="Help sections">
+          <button type="button" class="help-pill active" data-help-target="help-sec-shortcuts">Shortcuts</button>
+          <button type="button" class="help-pill" data-help-target="help-sec-workflow">Workflow</button>
+          <button type="button" class="help-pill" data-help-target="help-sec-preview">Preview &amp; Themes</button>
+          <button type="button" class="help-pill" data-help-target="help-sec-timeline">Timeline &amp; YTP</button>
+          <button type="button" class="help-pill" data-help-target="help-sec-elf">ELF &amp; CLI</button>
+          <button type="button" class="help-pill" data-help-target="help-sec-hooks">Hooks (34)</button>
+        </nav>
+        <div class="help-search-wrap">
+          <input type="search" id="help-search-input" class="help-search-input" placeholder="Search shortcuts, features, ELF modes, hooks..." aria-label="Search Help" />
+          <button type="button" id="help-search-clear" class="btn btn-sm hidden" title="Clear search (Esc)">Clear</button>
+        </div>
+      </div>
+
       <div class="help-grid">
-        <section class="panel help-card">
+        <section id="help-sec-shortcuts" class="panel help-card">
           <div class="help-card-header">
             <h3 class="help-heading">Shortcuts</h3>
             <button type="button" id="reset-keybinds-btn" class="btn btn-sm">Reset Defaults</button>
           </div>
           <div id="keybinds-editor" class="keybinds-editor"></div>
-        </section>
-
-        <section class="panel help-card">
-          <h3 class="help-heading">Tracks &amp; Projects</h3>
+          <h4 class="help-subheading">Mouse &amp; Modifiers</h4>
           <div class="help-table-wrap">
             <table class="help-table">
               <tbody>
-                <tr><td><strong>Media Bin</strong></td><td>Video (<code>.mp4 .mkv .webm .mov .avi</code>) &amp; audio (<code>.mp3 .wav .ogg .flac .m4a .aac .opus</code>)</td></tr>
-                <tr><td><strong>Zoom</strong></td><td><code>1.0&times;</code> &ndash; <code>10.0&times;</code></td></tr>
-                <tr><td><strong>Preview</strong></td><td>Left monitor previews V1 + V2 + A1&ndash;A3 live; drag V2 directly on the preview</td></tr>
-                <tr><td><strong>V2</strong></td><td>Overlay &middot; blend (<code>difference</code>, <code>screen</code>, <code>multiply</code>, <code>addition</code>, <code>overlay</code>, <code>exclusion</code>), opacity, scale, X/Y, transform keyframes (<code>X</code>/<code>Y</code>/<code>Opacity</code> + easing)</td></tr>
-                <tr><td><strong>V1</strong></td><td>Main video &middot; in/out, speed, repeat, reverse, ping-pong, flip H/V, mute, volume, cut/mosh seams</td></tr>
-                <tr><td><strong>A1&ndash;A3</strong></td><td>Multi-track audio &middot; start, speed, reverse, mute, volume</td></tr>
-                <tr><td><strong>Cross-Track Drag</strong></td><td>Drag clips vertically between <code>V1</code>, <code>V2</code>, and <code>A1&ndash;A3</code></td></tr>
-                <tr><td><strong>Track Mute / FX Bypass</strong></td><td>Header icons on V2, V1, A1&ndash;A3 mute track audio; FX header icon bypasses FX</td></tr>
-                <tr><td><strong>FX</strong></td><td>34 hook segments with Fade In / Fade Out ramps &middot; unsegmented regions pass clean</td></tr>
-                <tr><td><strong>G-FX Keyframes</strong></td><td>Dedicated <code>G-FX</code> track for Global keyframes (<code>K</code> add, <code>Shift+K</code> / <code>Del</code> delete), ramp envelope, easing, and right-click menu</td></tr>
-                <tr><td><strong>Live FX</strong></td><td>Preview-canvas approximation for hooks marked with a green dot (<code>Live FX</code> toggle in Transport Bar)</td></tr>
-                <tr><td><strong>Snap</strong></td><td>Magnetic playhead &amp; edge snapping (<code>Alt</code> bypasses while dragging)</td></tr>
+                <tr><td><code>Double-click slider</code></td><td>Reset hook or parameter slider to default</td></tr>
+                <tr><td><code>Alt + drag</code></td><td>Bypass magnetic timeline snap while dragging</td></tr>
+                <tr><td><code>Drag Sync A/B</code> / <code>ArrowLeft</code> / <code>ArrowRight</code></td><td>Scrub split wipe between <code>SOURCE</code> and <code>OUTPUT</code></td></tr>
+                <tr><td><code>Right-click</code></td><td>Open context menu on clips, seams, FX segments, keyframes, or empty tracks</td></tr>
+                <tr><td><code>Escape</code></td><td>Close active modal, context menu, or topbar menu</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="help-sec-workflow" class="panel help-card">
+          <h3 class="help-heading">Workflow</h3>
+          <div class="help-table-wrap">
+            <table class="help-table">
+              <tbody>
+                <tr><td><strong>Media Bin</strong></td><td>Import video (<code>.mp4 .mkv .webm .mov .avi</code>) and audio (<code>.mp3 .wav .ogg .flac .m4a .aac .opus</code>); drag onto tracks or double-click to preview</td></tr>
+                <tr><td><strong>Zoom</strong></td><td>Timeline zoom <code>1.0&times;</code> to <code>10.0&times;</code> via <code>=</code> / <code>-</code> or toolbar slider</td></tr>
+                <tr><td><strong>Snap</strong></td><td>Magnetic playhead and clip edge snapping (<code>N</code> toggles, <code>Alt</code> bypasses while dragging)</td></tr>
+                <tr><td><strong>Track Mute / FX Bypass</strong></td><td>Header icons on <code>V2</code>, <code>V1</code>, <code>A1-A3</code> mute track audio; <code>FX</code> header icon bypasses FX segments</td></tr>
                 <tr><td><strong>Context Menu</strong></td><td>Right-click clips, seams, FX segments, keyframes, or empty track space</td></tr>
-                <tr><td><strong>Add FX</strong></td><td><code>+ FX</code> / <code>F</code> opens duration picker (<code>0.5s</code>–<code>5s</code>, clip/gap fills, and keyframe-range fills)</td></tr>
-                <tr><td><strong>Auto-YTP Chop</strong></td><td>5&ndash;7 randomized V1 slices (speed, reverse, repeat, flip, datamosh)</td></tr>
                 <tr><td><strong>Autosave</strong></td><td>Automatic per-browser server autosave (<code>corru_sid</code> cookie)</td></tr>
-                <tr><td><strong>Projects</strong></td><td>Server save / load / delete &middot; JSON import / export</td></tr>
-                <tr><td><strong>Output</strong></td><td>Top-bar tab for full-size rendered player, download, metrics, and FFmpeg log</td></tr>
-                <tr><td><strong>Sanitize Re-encode</strong></td><td>Clean H.264/AAC MP4 re-encode in <code>ELF &amp; Codec</code> or via <code>Sanitize</code> in Output</td></tr>
+                <tr><td><strong>Projects</strong></td><td>Server save, load, and delete plus JSON import and export</td></tr>
+                <tr><td><strong>Output</strong></td><td>Full-size rendered player, download, PSNR/SSIM metrics, FFmpeg log, and <code>Sanitize</code></td></tr>
               </tbody>
             </table>
           </div>
         </section>
 
-        <section class="panel help-card help-card-wide">
-          <h3 class="help-heading">ELF Modes</h3>
+        <section id="help-sec-preview" class="panel help-card">
+          <h3 class="help-heading">Preview &amp; Themes</h3>
           <div class="help-table-wrap">
             <table class="help-table">
-              <thead>
-                <tr>
-                  <th>Mode</th>
-                  <th>Target</th>
-                  <th>Effect</th>
-                </tr>
-              </thead>
               <tbody>
-                <tr><td><code>quant-skew</code></td><td><code>.rodata</code></td><td>Quantizer matrices &amp; QP scaling</td></tr>
-                <tr><td><code>zigzag-swap</code></td><td><code>.rodata</code></td><td>DCT zigzag scan order</td></tr>
-                <tr><td><code>float-drift</code></td><td><code>.rodata</code></td><td>Filter &amp; color float constants</td></tr>
-                <tr><td><code>rodata-nudge</code></td><td><code>.rodata</code></td><td>Integer coefficient tables</td></tr>
-                <tr><td><code>raw-rodata</code></td><td><code>.rodata</code></td><td>Raw <code>.rodata</code> byte mutation</td></tr>
-                <tr><td><code>text-nudge</code></td><td><code>.text</code></td><td>Instruction immediates</td></tr>
-                <tr><td><code>simd-warp</code></td><td><code>.text</code></td><td>SIMD vector arithmetic &amp; shuffle</td></tr>
-                <tr><td><code>all</code></td><td><code>.rodata + .text</code></td><td>All <code>.rodata</code> + <code>.text</code> modes</td></tr>
+                <tr><td><strong>Sync A/B</strong></td><td>In-monitor split wipe comparing <code>SOURCE</code> vs <code>OUTPUT</code>; toggle in Transport Bar or <code>View</code> menu</td></tr>
+                <tr><td><strong>Live FX</strong></td><td>GPU WebGL shader preview for hooks tagged <code>LIVE</code> (<code>Shift+F</code> or Transport Bar toggle)</td></tr>
+                <tr><td><strong>V2 Overlay</strong></td><td>Drag <code>V2</code> directly on the preview canvas; blend modes: <code>difference</code>, <code>screen</code>, <code>multiply</code>, <code>addition</code>, <code>overlay</code>, <code>exclusion</code></td></tr>
+                <tr><td><strong>V2 Transform Keyframes</strong></td><td>Animate <code>X</code>, <code>Y</code>, <code>Scale</code>, <code>Rotation</code>, and <code>Opacity</code> with <code>Linear</code>, <code>Ease In</code>, <code>Ease Out</code>, or <code>Hold</code> easing</td></tr>
+                <tr><td><strong>Custom CSS Theme</strong></td><td><code>View -&gt; Custom CSS Theme...</code> with 5 presets (<code>Default</code>, <code>OLED</code>, <code>Slate</code>, <code>Light</code>, <code>Phosphor</code>), accent picker/hex, live CSS editor, and <code>.css</code> import/export</td></tr>
               </tbody>
             </table>
           </div>
         </section>
 
-        <section class="panel help-card help-card-wide">
-          <h3 class="help-heading">Runtime Hooks (34)</h3>
+        <section id="help-sec-timeline" class="panel help-card">
+          <h3 class="help-heading">Timeline, YTP &amp; Mosh</h3>
+          <div class="help-table-wrap">
+            <table class="help-table">
+              <tbody>
+                <tr><td><strong>7 Tracks</strong></td><td><code>V2</code> (overlay), <code>V1</code> (main video), <code>A1</code>, <code>A2</code>, <code>A3</code> (audio), <code>FX</code> (34-hook segments with Fade In/Out), <code>G-FX</code> (global keyframes)</td></tr>
+                <tr><td><strong>Cross-Track Drag</strong></td><td>Drag clips vertically between <code>V1</code>, <code>V2</code>, and <code>A1-A3</code></td></tr>
+                <tr><td><strong>Add FX</strong></td><td><code>+ FX</code> / <code>F</code> opens duration picker (<code>0.5s</code> to <code>5s</code>, clip/gap fills, and keyframe-range fills)</td></tr>
+                <tr><td><strong>G-FX Keyframes</strong></td><td><code>K</code> adds or updates keyframe, <code>Shift+K</code> / <code>Del</code> deletes; supports ramp envelope and easing</td></tr>
+                <tr><td><strong>Mosh Seams</strong></td><td>Press <code>M</code> on a <code>V1</code> seam to toggle bloom/datamosh transition</td></tr>
+                <tr><td><strong>YTP Markers</strong></td><td><code>Y</code> adds <code>kA -&gt; kB</code> marker, <code>Shift+Y</code> deletes, <code>Alt+[</code> / <code>Alt+]</code> jumps between markers</td></tr>
+                <tr><td><strong>Snippet Window</strong></td><td>Applies YTP actions across <code>kA -&gt; kB</code> or a <code>0.05s</code> to <code>5.0s</code> window around the playhead</td></tr>
+                <tr><td><strong>11 Playhead Actions</strong></td><td><code>Stutter &times;3</code>, <code>Stutter &times;4</code>, <code>Ping-Pong</code>, <code>Reverse</code>, <code>Earrape</code>, <code>0.5&times; Slow</code>, <code>2.0&times; Fast</code>, <code>Flip H</code>, <code>Mute</code>, <code>Split at Playhead</code>, <code>Expand Repeats</code></td></tr>
+                <tr><td><strong>Sentence-Mix</strong></td><td>Chop and permute speech/beats with configurable <code>Reverse %</code>, <code>Stutter %</code>, and <code>Shuffle</code></td></tr>
+                <tr><td><strong>Auto-YTP Chop</strong></td><td>5 to 7 randomized <code>V1</code> slices (speed, reverse, repeat, flip, datamosh)</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="help-sec-elf" class="panel help-card help-card-wide">
+          <h3 class="help-heading">ELF Modes &amp; Pipeline</h3>
+          <div class="help-split-grid">
+            <div class="help-table-wrap">
+              <table class="help-table">
+                <thead>
+                  <tr>
+                    <th>ELF Mode</th>
+                    <th>Target</th>
+                    <th>Effect</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>quant-skew</code></td><td><code>.rodata</code></td><td>Quantizer matrices &amp; QP scaling</td></tr>
+                  <tr><td><code>zigzag-swap</code></td><td><code>.rodata</code></td><td>DCT zigzag scan order</td></tr>
+                  <tr><td><code>float-drift</code></td><td><code>.rodata</code></td><td>Filter &amp; color float constants</td></tr>
+                  <tr><td><code>rodata-nudge</code></td><td><code>.rodata</code></td><td>Integer coefficient tables</td></tr>
+                  <tr><td><code>raw-rodata</code></td><td><code>.rodata</code></td><td>Raw <code>.rodata</code> byte mutation</td></tr>
+                  <tr><td><code>text-nudge</code></td><td><code>.text</code></td><td>Instruction immediates</td></tr>
+                  <tr><td><code>simd-warp</code></td><td><code>.text</code></td><td>SIMD vector arithmetic &amp; shuffle</td></tr>
+                  <tr><td><code>all</code></td><td><code>.rodata + .text</code></td><td>All <code>.rodata</code> + <code>.text</code> modes</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="help-table-wrap">
+              <table class="help-table">
+                <thead>
+                  <tr>
+                    <th>Pipeline / CLI</th>
+                    <th>Details</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><td><strong>Single-Pass nut Pipe</strong></td><td>Streams NLE filtergraph into <code>nut</code> pipe for single-pass transcode without intermediate files</td></tr>
+                  <tr><td><strong>Packet-Hook Pre-Mux</strong></td><td>Runs bitstream/packet hooks prior to final muxing when <code>nut</code> pipe is disabled</td></tr>
+                  <tr><td><strong>Sanitize Re-encode</strong></td><td>Clean second-pass H.264/AAC MP4 re-encode in <code>ELF &amp; Codec</code> or <code>Output -&gt; Sanitize</code></td></tr>
+                  <tr><td><code>./corru demo</code></td><td>Generate synthetic sample, transcode 3 presets, and measure PSNR/SSIM</td></tr>
+                  <tr><td><code>./corru run</code></td><td>Run FFmpeg with a preset or custom ELF/hook flags</td></tr>
+                  <tr><td><code>./corru ui</code></td><td>Launch the local Web UI server</td></tr>
+                  <tr><td><code>./corru list</code></td><td>List all presets and their ELF/hook settings</td></tr>
+                  <tr><td><code>./corru scan</code> / <code>reset</code></td><td>Scan baseline ELF sections or restore <code>work/patched/</code> from <code>work/baseline/</code></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section id="help-sec-hooks" class="panel help-card help-card-wide">
+          <div class="help-card-header help-hooks-header">
+            <h3 class="help-heading">Runtime Hooks (34)</h3>
+            <div class="help-hook-pills" role="group" aria-label="Filter runtime hooks">
+              <button type="button" class="help-hook-pill active" data-help-hook-filter="all">All</button>
+              <button type="button" class="help-hook-pill" data-help-hook-filter="video">Video</button>
+              <button type="button" class="help-hook-pill" data-help-hook-filter="audio">Audio</button>
+              <button type="button" class="help-hook-pill" data-help-hook-filter="stream">Stream</button>
+              <button type="button" class="help-hook-pill" data-help-hook-filter="live">LIVE</button>
+            </div>
+          </div>
           <div id="help-hooks-list" class="help-hooks-list"></div>
         </section>
       </div>
@@ -851,7 +1009,7 @@
         </label>
         <div class="fx-dur-preview">
           <span class="modal-label">Range</span>
-          <span id="fx-dur-range" class="modal-hint">0.00s – 2.00s</span>
+          <span id="fx-dur-range" class="modal-hint">0.00s - 2.00s</span>
         </div>
         <div class="fx-dur-chips fx-chips-row" role="group" aria-label="Quick durations">
           <button type="button" class="btn btn-sm fx-dur-chip" data-dur="0.5">0.5s</button>
@@ -890,6 +1048,61 @@
         <button type="button" id="media-preview-add-v1" class="btn btn-sm">+ V1</button>
         <button type="button" id="media-preview-add-v2" class="btn btn-sm">+ V2</button>
         <button type="button" id="media-preview-add-a1" class="btn btn-sm">+ A1</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="theme-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="theme-modal-title">
+    <div class="modal-card theme-modal-card">
+      <div class="modal-header">
+        <h3 id="theme-modal-title" class="modal-title">Custom CSS Theme</h3>
+        <button type="button" id="theme-close-btn" class="modal-close-btn" title="Close theme editor" aria-label="Close theme editor">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="theme-controls-grid">
+          <label class="theme-field" for="theme-preset-select">
+            <span class="modal-label">Preset</span>
+            <select id="theme-preset-select" class="theme-select">
+              <option value="default">Default (Studio Dark)</option>
+              <option value="oled">OLED (Pure Black)</option>
+              <option value="slate">Slate (Cool Studio)</option>
+              <option value="light">Light (Studio Light)</option>
+              <option value="phosphor">Phosphor (Terminal)</option>
+            </select>
+          </label>
+          <div class="theme-field">
+            <span class="modal-label">Accent</span>
+            <div class="theme-accent-controls">
+              <div class="accent-swatches" role="group" aria-label="Preset accent colors">
+                <button type="button" class="accent-swatch" data-accent="cyan" title="Cyan" aria-label="Cyan accent" aria-pressed="false"></button>
+                <button type="button" class="accent-swatch" data-accent="amber" title="Amber" aria-label="Amber accent" aria-pressed="false"></button>
+                <button type="button" class="accent-swatch" data-accent="crimson" title="Crimson" aria-label="Crimson accent" aria-pressed="false"></button>
+                <button type="button" class="accent-swatch" data-accent="emerald" title="Emerald" aria-label="Emerald accent" aria-pressed="false"></button>
+                <button type="button" class="accent-swatch" data-accent="violet" title="Violet" aria-label="Violet accent" aria-pressed="false"></button>
+                <button type="button" class="accent-swatch" data-accent="grey" title="Grey" aria-label="Grey accent" aria-pressed="false"></button>
+              </div>
+              <input type="color" id="theme-accent-picker" class="theme-color-picker" value="#38bdf8" aria-label="Custom accent color picker" />
+              <input type="text" id="theme-accent-hex" class="theme-hex-input" maxlength="7" placeholder="#38bdf8" aria-label="Custom accent hex" />
+            </div>
+          </div>
+        </div>
+        <textarea id="custom-css-editor" class="theme-css-editor" spellcheck="false" aria-label="Custom CSS"></textarea>
+        <div class="theme-toolbar-row">
+          <label class="theme-live-label" for="theme-live-preview">
+            <input type="checkbox" id="theme-live-preview" checked />
+            <span>Live Preview</span>
+          </label>
+          <div class="theme-io-actions">
+            <input type="file" id="theme-import-input" accept=".css,text/css" hidden />
+            <button type="button" id="theme-import-btn" class="btn btn-sm">Import .css</button>
+            <button type="button" id="theme-export-btn" class="btn btn-sm">Export .css</button>
+            <button type="button" id="theme-reset-btn" class="btn btn-sm btn-danger">Reset</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="theme-cancel-btn" class="btn btn-sm">Cancel</button>
+        <button type="button" id="theme-apply-btn" class="btn btn-sm btn-primary">Apply</button>
       </div>
     </div>
   </div>

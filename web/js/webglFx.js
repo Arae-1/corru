@@ -71,11 +71,30 @@ out vec4 outColor;
 
 uniform sampler2D u_sourceTex;
 uniform sampler2D u_prevTex;
+uniform sampler2D u_v1Tex;
+uniform sampler2D u_v2Tex;
 
 uniform vec2 u_resolution;
 uniform float u_frameSeed;
 uniform int u_hasPrev;
 uniform int u_freeze;
+uniform int u_compositeMode;
+
+// V1 + V2 GPU compositing uniforms
+uniform int u_hasV1;
+uniform vec4 u_v1Rect;       // normalized top-down: x, y, w, h
+uniform vec2 u_v1Flip;       // flipH, flipV
+
+uniform int u_hasV2;
+uniform vec4 u_v2Rect;       // normalized top-down: x, y, w, h
+uniform vec2 u_v2Flip;       // flipH, flipV
+uniform float u_v2Rotation;  // radians
+uniform float u_v2Opacity;
+uniform int u_v2Blend;       // 0=normal,1=diff,2=screen,3=mult,4=add,5=overlay,6=excl
+
+uniform int u_showV2Sel;
+uniform vec4 u_v2SelRect;    // pixel top-down: x, y, w, h
+uniform vec2 u_snapGuides;   // xGuide, yGuide
 
 // Effective hook strengths (0..1)
 uniform float u_eColor;
@@ -176,9 +195,88 @@ vec2 warpUV(vec2 uv) {
   return vec2((px + 0.5) / w, 1.0 - (pyTop + 0.5) / h);
 }
 
+vec3 blendV2(vec3 base, vec3 top, int mode) {
+  if (mode == 1) return abs(base - top);
+  if (mode == 2) return 1.0 - (1.0 - base) * (1.0 - top);
+  if (mode == 3) return base * top;
+  if (mode == 4) return min(base + top, 1.0);
+  if (mode == 5) {
+    return mix(
+      2.0 * base * top,
+      1.0 - 2.0 * (1.0 - base) * (1.0 - top),
+      step(0.5, base)
+    );
+  }
+  if (mode == 6) return base + top - 2.0 * base * top;
+  return top;
+}
+
+vec3 sampleComposite(vec2 uv) {
+  if (u_compositeMode == 0) {
+    return texture(u_sourceTex, uv).rgb;
+  }
+
+  vec3 col = vec3(0.0);
+  float topY = 1.0 - uv.y;
+
+  if (u_hasV1 == 1 && u_v1Rect.z > 0.0 && u_v1Rect.w > 0.0) {
+    float lx = (uv.x - u_v1Rect.x) / u_v1Rect.z;
+    float ly = (topY - u_v1Rect.y) / u_v1Rect.w;
+    if (lx >= 0.0 && lx <= 1.0 && ly >= 0.0 && ly <= 1.0) {
+      if (u_v1Flip.x > 0.5) lx = 1.0 - lx;
+      if (u_v1Flip.y > 0.5) ly = 1.0 - ly;
+      col = texture(u_v1Tex, vec2(lx, 1.0 - ly)).rgb;
+    }
+  }
+
+  if (u_hasV2 == 1 && u_v2Rect.z > 0.0 && u_v2Rect.w > 0.0 && u_v2Opacity > 0.0) {
+    float lx = (uv.x - u_v2Rect.x) / u_v2Rect.z;
+    float ly = (topY - u_v2Rect.y) / u_v2Rect.w;
+    if (abs(u_v2Rotation) > 0.0001) {
+      float aspect = (u_v2Rect.z * u_resolution.x) / max(1.0, u_v2Rect.w * u_resolution.y);
+      vec2 p = vec2((lx - 0.5) * aspect, ly - 0.5);
+      float c = cos(-u_v2Rotation);
+      float s = sin(-u_v2Rotation);
+      vec2 rp = vec2(p.x * c - p.y * s, p.x * s + p.y * c);
+      lx = rp.x / aspect + 0.5;
+      ly = rp.y + 0.5;
+    }
+    if (lx >= 0.0 && lx <= 1.0 && ly >= 0.0 && ly <= 1.0) {
+      if (u_v2Flip.x > 0.5) lx = 1.0 - lx;
+      if (u_v2Flip.y > 0.5) ly = 1.0 - ly;
+      vec4 v2Sample = texture(u_v2Tex, vec2(lx, 1.0 - ly));
+      float alpha = clamp(u_v2Opacity, 0.0, 1.0) * v2Sample.a;
+      vec3 blended = blendV2(col, v2Sample.rgb, u_v2Blend);
+      col = mix(col, blended, alpha);
+    }
+  }
+
+  if (u_showV2Sel == 1) {
+    float px = uv.x * u_resolution.x;
+    float py = topY * u_resolution.y;
+    float x0 = u_v2SelRect.x;
+    float y0 = u_v2SelRect.y;
+    float x1 = x0 + u_v2SelRect.z;
+    float y1 = y0 + u_v2SelRect.w;
+    bool onH = (abs(py - y0) <= 1.0 || abs(py - y1) <= 1.0) && px >= x0 && px <= x1 && mod(floor(px), 9.0) < 5.0;
+    bool onV = (abs(px - x0) <= 1.0 || abs(px - x1) <= 1.0) && py >= y0 && py <= y1 && mod(floor(py), 9.0) < 5.0;
+    if (onH || onV) {
+      col = mix(col, vec3(0.22, 0.74, 0.97), 0.85);
+    }
+    if (u_snapGuides.x > 0.5 && abs(px - u_resolution.x * 0.5) <= 0.75 && mod(floor(py), 6.0) < 3.0) {
+      col = mix(col, vec3(0.98, 0.80, 0.08), 0.65);
+    }
+    if (u_snapGuides.y > 0.5 && abs(py - u_resolution.y * 0.5) <= 0.75 && mod(floor(px), 6.0) < 3.0) {
+      col = mix(col, vec3(0.98, 0.80, 0.08), 0.65);
+    }
+  }
+
+  return col;
+}
+
 vec3 sampleBase(vec2 uv) {
   vec2 wuv = warpUV(uv);
-  vec3 rgb = texture(u_sourceTex, wuv).rgb;
+  vec3 rgb = sampleComposite(wuv);
 
   // 4. Gravity pixel melt (luma-driven downward drip)
   if (u_eMelt > 0.0) {
@@ -191,7 +289,7 @@ vec3 sampleBase(vec2 uv) {
         if (float(d) > maxDrip) break;
         vec2 aboveUv = vec2(uv.x, uv.y + float(d) * dyStep);
         if (aboveUv.y > 1.0) break;
-        vec3 aboveRgb = texture(u_sourceTex, warpUV(aboveUv)).rgb;
+        vec3 aboveRgb = sampleComposite(warpUV(aboveUv));
         float luma = dot(aboveRgb, vec3(0.299, 0.587, 0.114));
         if (luma > 0.549) {
           float dripLen = floor(((luma - 0.549) / 0.451) * maxDrip);
@@ -370,6 +468,10 @@ export class LiveFxRenderer {
     this._vao = null;
     this._vbo = null;
     this._sourceTex = null;
+    this._v1Tex = null;
+    this._v2Tex = null;
+    this._hasV1Tex = false;
+    this._hasV2Tex = false;
     this._fboTex = [null, null];
     this._fbos = [null, null];
     this._uniforms = {};
@@ -381,10 +483,14 @@ export class LiveFxRenderer {
     // 2D fallback buffers
     this._prev2dData = null;
     this._scratch2dData = null;
+    this._fallbackCompositeCanvas = null;
+    this._fallbackCompositeCtx = null;
 
     this._onContextLost = (e) => {
       e.preventDefault();
       this._hasPrev = false;
+      this._hasV1Tex = false;
+      this._hasV2Tex = false;
     };
     this._onContextRestored = () => {
       if (this.isWebGL) {
@@ -452,8 +558,26 @@ export class LiveFxRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 
+    this._v1Tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this._v1Tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+    this._v2Tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this._v2Tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
     const uniformNames = [
-      "u_sourceTex", "u_prevTex", "u_resolution", "u_frameSeed", "u_hasPrev", "u_freeze",
+      "u_sourceTex", "u_prevTex", "u_v1Tex", "u_v2Tex",
+      "u_resolution", "u_frameSeed", "u_hasPrev", "u_freeze", "u_compositeMode",
+      "u_hasV1", "u_v1Rect", "u_v1Flip",
+      "u_hasV2", "u_v2Rect", "u_v2Flip", "u_v2Rotation", "u_v2Opacity", "u_v2Blend",
+      "u_showV2Sel", "u_v2SelRect", "u_snapGuides",
       "u_eColor", "u_eSwap", "u_eShift", "u_eQuant", "u_eBit", "u_eTear",
       "u_eSlice", "u_eBlock", "u_eMelt", "u_eEdge", "u_eEcho", "u_eTrail",
       "u_eInterlace", "u_ePoison",
@@ -469,6 +593,8 @@ export class LiveFxRenderer {
     this._fboWidth = 0;
     this._fboHeight = 0;
     this._hasPrev = false;
+    this._hasV1Tex = false;
+    this._hasV2Tex = false;
   }
 
   _ensurePingPongFBOs(w, h) {
@@ -508,6 +634,8 @@ export class LiveFxRenderer {
     if (this._vao) gl.deleteVertexArray(this._vao);
     if (this._vbo) gl.deleteBuffer(this._vbo);
     if (this._sourceTex) gl.deleteTexture(this._sourceTex);
+    if (this._v1Tex) gl.deleteTexture(this._v1Tex);
+    if (this._v2Tex) gl.deleteTexture(this._v2Tex);
     for (let i = 0; i < 2; i++) {
       if (this._fbos[i]) gl.deleteFramebuffer(this._fbos[i]);
       if (this._fboTex[i]) gl.deleteTexture(this._fboTex[i]);
@@ -518,6 +646,10 @@ export class LiveFxRenderer {
     this._vao = null;
     this._vbo = null;
     this._sourceTex = null;
+    this._v1Tex = null;
+    this._v2Tex = null;
+    this._hasV1Tex = false;
+    this._hasV2Tex = false;
   }
 
   renderFrame(sourceCanvasOrVideo, width, height, hooks = {}, timeSec = 0, opts = {}) {
@@ -541,7 +673,55 @@ export class LiveFxRenderer {
     }
   }
 
-  _renderWebGL(source, w, h, hooks, intensity, timeSec, seed) {
+  renderCompositeFrame(layers, width, height, hooks = {}, timeSec = 0, opts = {}) {
+    const w = Math.max(0, Math.floor(width));
+    const h = Math.max(0, Math.floor(height));
+    if (w <= 0 || h <= 0) return;
+
+    if (this.canvas.width !== w) this.canvas.width = w;
+    if (this.canvas.height !== h) this.canvas.height = h;
+
+    const intensity = Number(opts.intensity ?? hooks?.intensity ?? 1.0);
+    const seed = Number.isFinite(opts.seed) ? opts.seed : this.baseSeed;
+
+    if (this.isWebGL) {
+      this._renderWebGL(null, w, h, hooks, intensity, timeSec, seed, layers || {});
+    } else {
+      if (!this._fallbackCompositeCanvas) {
+        this._fallbackCompositeCanvas = document.createElement("canvas");
+        this._fallbackCompositeCtx = this._fallbackCompositeCanvas.getContext("2d");
+      }
+      if (this._fallbackCompositeCanvas.width !== w) this._fallbackCompositeCanvas.width = w;
+      if (this._fallbackCompositeCanvas.height !== h) this._fallbackCompositeCanvas.height = h;
+      const ctx = this._fallbackCompositeCtx;
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, w, h);
+      const v1 = layers?.v1;
+      if (v1?.source && v1.rect) {
+        const { dx, dy, dw, dh } = v1.rect;
+        ctx.save();
+        ctx.translate(dx + dw / 2, dy + dh / 2);
+        ctx.scale(v1.flipH ? -1 : 1, v1.flipV ? -1 : 1);
+        ctx.drawImage(v1.source, -dw / 2, -dh / 2, dw, dh);
+        ctx.restore();
+      }
+      const v2 = layers?.v2;
+      if (v2?.source && v2.rect) {
+        const { dx, dy, dw, dh } = v2.rect;
+        ctx.save();
+        ctx.globalAlpha = clamp(Number(v2.opacity ?? 1), 0, 1);
+        ctx.globalCompositeOperation = v2.blendComposite || "source-over";
+        ctx.translate(dx + dw / 2, dy + dh / 2);
+        if (v2.rotation) ctx.rotate(v2.rotation);
+        ctx.scale(v2.flipH ? -1 : 1, v2.flipV ? -1 : 1);
+        ctx.drawImage(v2.source, -dw / 2, -dh / 2, dw, dh);
+        ctx.restore();
+      }
+      this._render2D(this._fallbackCompositeCanvas, w, h, hooks, intensity, timeSec, seed);
+    }
+  }
+
+  _renderWebGL(source, w, h, hooks, intensity, timeSec, seed, layers = null) {
     const gl = this.gl;
     if (!gl || gl.isContextLost()) return;
 
@@ -567,11 +747,36 @@ export class LiveFxRenderer {
     const rand = makeFramePrng(timeSec, seed);
     const freezeFrame = eChaos > 0 && this._hasPrev && rand() < eChaos * 0.72 ? 1 : 0;
 
+    const compositeMode = layers ? 1 : 0;
+    const isVideoReady = (src) =>
+      src && (typeof HTMLVideoElement === "undefined" || !(src instanceof HTMLVideoElement) || (src.readyState >= 2 && !src.seeking));
+
     if (!freezeFrame) {
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, this._sourceTex);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+      if (compositeMode) {
+        const v1 = layers.v1;
+        if (v1 && isVideoReady(v1.source)) {
+          gl.activeTexture(gl.TEXTURE2);
+          gl.bindTexture(gl.TEXTURE_2D, this._v1Tex);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v1.source);
+          this._hasV1Tex = true;
+        } else if (!v1 || !v1.holdLast) {
+          this._hasV1Tex = false;
+        }
+        const v2 = layers.v2;
+        if (v2 && isVideoReady(v2.source)) {
+          gl.activeTexture(gl.TEXTURE3);
+          gl.bindTexture(gl.TEXTURE_2D, this._v2Tex);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v2.source);
+          this._hasV2Tex = true;
+        } else if (!v2 || !v2.holdLast) {
+          this._hasV2Tex = false;
+        }
+      } else if (source) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this._sourceTex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+      }
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     }
 
@@ -589,6 +794,60 @@ export class LiveFxRenderer {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this._fboTex[this._readIdx]);
     gl.uniform1i(this._uniforms.u_prevTex, 1);
+
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, this._v1Tex);
+    gl.uniform1i(this._uniforms.u_v1Tex, 2);
+
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, this._v2Tex);
+    gl.uniform1i(this._uniforms.u_v2Tex, 3);
+
+    gl.uniform1i(this._uniforms.u_compositeMode, compositeMode);
+    if (compositeMode) {
+      const v1 = layers.v1;
+      const hasV1 = Boolean(v1 && this._hasV1Tex && v1.rect);
+      gl.uniform1i(this._uniforms.u_hasV1, hasV1 ? 1 : 0);
+      if (hasV1) {
+        gl.uniform4f(this._uniforms.u_v1Rect, v1.rect.dx / w, v1.rect.dy / h, v1.rect.dw / w, v1.rect.dh / h);
+        gl.uniform2f(this._uniforms.u_v1Flip, v1.flipH ? 1 : 0, v1.flipV ? 1 : 0);
+      }
+
+      const v2 = layers.v2;
+      const hasV2 = Boolean(v2 && this._hasV2Tex && v2.rect);
+      gl.uniform1i(this._uniforms.u_hasV2, hasV2 ? 1 : 0);
+      if (hasV2) {
+        const BLEND_INDEX = {
+          normal: 0,
+          difference: 1,
+          screen: 2,
+          multiply: 3,
+          addition: 4,
+          overlay: 5,
+          exclusion: 6,
+        };
+        gl.uniform4f(this._uniforms.u_v2Rect, v2.rect.dx / w, v2.rect.dy / h, v2.rect.dw / w, v2.rect.dh / h);
+        gl.uniform2f(this._uniforms.u_v2Flip, v2.flipH ? 1 : 0, v2.flipV ? 1 : 0);
+        gl.uniform1f(this._uniforms.u_v2Rotation, Number(v2.rotation) || 0);
+        gl.uniform1f(this._uniforms.u_v2Opacity, clamp(Number(v2.opacity ?? 1), 0, 1));
+        gl.uniform1i(this._uniforms.u_v2Blend, BLEND_INDEX[v2.blend] ?? 0);
+      }
+
+      const sel = layers.selectionBox;
+      gl.uniform1i(this._uniforms.u_showV2Sel, sel ? 1 : 0);
+      if (sel) {
+        gl.uniform4f(this._uniforms.u_v2SelRect, sel.dx, sel.dy, sel.dw, sel.dh);
+        gl.uniform2f(
+          this._uniforms.u_snapGuides,
+          layers.snapGuides?.x ? 1 : 0,
+          layers.snapGuides?.y ? 1 : 0
+        );
+      }
+    } else {
+      gl.uniform1i(this._uniforms.u_hasV1, 0);
+      gl.uniform1i(this._uniforms.u_hasV2, 0);
+      gl.uniform1i(this._uniforms.u_showV2Sel, 0);
+    }
 
     gl.uniform2f(this._uniforms.u_resolution, w, h);
     gl.uniform1f(this._uniforms.u_frameSeed, ((Math.floor(timeSec * 30) + seed) & 0xffff) * 0.01);

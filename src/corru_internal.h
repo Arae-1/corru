@@ -99,6 +99,7 @@ typedef struct {
 typedef struct {
     double start_sec;
     double end_sec;
+    double inv_dur;
     int is_none;
     int ease_mode;
     int has_ramp;

@@ -183,6 +183,228 @@ export function showToast(message, kind = "", durationMs = 2400) {
   }, durationMs);
 }
 
+let activeModalCleanup = null;
+
+function closeActiveDialog() {
+  if (typeof activeModalCleanup === "function") {
+    const fn = activeModalCleanup;
+    activeModalCleanup = null;
+    fn();
+  }
+}
+
+/**
+ * Show an in-app confirmation modal.
+ * @param {object} opts
+ * @returns {Promise<boolean>}
+ */
+export function showConfirm({
+  title = "Confirm",
+  message = "",
+  confirmText = "Confirm",
+  cancelText = "Cancel",
+  danger = false,
+} = {}) {
+  closeActiveDialog();
+  return new Promise((resolve) => {
+    let modal = el("corru-confirm-modal");
+    if (!modal) {
+      modal = document.createElement("div");
+      modal.id = "corru-confirm-modal";
+      modal.className = "modal-backdrop hidden";
+      modal.setAttribute("role", "dialog");
+      modal.setAttribute("aria-modal", "true");
+      modal.setAttribute("aria-labelledby", "corru-confirm-title");
+      modal.innerHTML = `
+        <div class="modal-card corru-dialog-card">
+          <div class="modal-header">
+            <h3 id="corru-confirm-title" class="modal-title"></h3>
+          </div>
+          <div class="modal-body">
+            <p id="corru-confirm-message" class="corru-dialog-message"></p>
+          </div>
+          <div class="modal-footer">
+            <button type="button" id="corru-confirm-cancel" class="btn btn-sm"></button>
+            <button type="button" id="corru-confirm-ok" class="btn btn-sm"></button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(modal);
+      domCache.set("corru-confirm-modal", modal);
+    }
+
+    const titleEl = el("corru-confirm-title");
+    const msgEl = el("corru-confirm-message");
+    const cancelBtn = el("corru-confirm-cancel");
+    const okBtn = el("corru-confirm-ok");
+
+    if (titleEl) titleEl.textContent = title;
+    if (msgEl) msgEl.textContent = message;
+    if (cancelBtn) cancelBtn.textContent = cancelText;
+    if (okBtn) {
+      okBtn.textContent = confirmText;
+      okBtn.className = `btn btn-sm ${danger ? "btn-danger" : "btn-primary"}`.trim();
+    }
+
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      modal.classList.add("hidden");
+      modal.removeEventListener("click", onBackdrop);
+      okBtn?.removeEventListener("click", onOk);
+      cancelBtn?.removeEventListener("click", onCancel);
+      window.removeEventListener("keydown", onKey, true);
+      if (activeModalCleanup === cleanup) activeModalCleanup = null;
+      resolve(result);
+    };
+
+    const cleanup = () => finish(false);
+    const onOk = () => finish(true);
+    const onCancel = () => finish(false);
+    const onBackdrop = (e) => {
+      if (e.target === modal) finish(false);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        finish(false);
+      } else if (e.key === "Enter" && document.activeElement !== cancelBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        finish(true);
+      }
+    };
+
+    activeModalCleanup = cleanup;
+    modal.addEventListener("click", onBackdrop);
+    okBtn?.addEventListener("click", onOk);
+    cancelBtn?.addEventListener("click", onCancel);
+    window.addEventListener("keydown", onKey, true);
+
+    modal.classList.remove("hidden");
+    requestAnimationFrame(() => {
+      if (danger) cancelBtn?.focus();
+      else okBtn?.focus();
+    });
+  });
+}
+
+/**
+ * Show an in-app text prompt modal.
+ * @param {object} opts
+ * @returns {Promise<string | null>}
+ */
+export function showPrompt({
+  title = "Input",
+  label = "",
+  defaultValue = "",
+  placeholder = "",
+  confirmText = "Save",
+  cancelText = "Cancel",
+} = {}) {
+  closeActiveDialog();
+  return new Promise((resolve) => {
+    let modal = el("corru-prompt-modal");
+    if (!modal) {
+      modal = document.createElement("div");
+      modal.id = "corru-prompt-modal";
+      modal.className = "modal-backdrop hidden";
+      modal.setAttribute("role", "dialog");
+      modal.setAttribute("aria-modal", "true");
+      modal.setAttribute("aria-labelledby", "corru-prompt-title");
+      modal.innerHTML = `
+        <div class="modal-card corru-dialog-card">
+          <div class="modal-header">
+            <h3 id="corru-prompt-title" class="modal-title"></h3>
+          </div>
+          <div class="modal-body">
+            <label class="corru-prompt-field" for="corru-prompt-input">
+              <span id="corru-prompt-label" class="modal-label"></span>
+              <input type="text" id="corru-prompt-input" class="corru-prompt-input" />
+            </label>
+          </div>
+          <div class="modal-footer">
+            <button type="button" id="corru-prompt-cancel" class="btn btn-sm"></button>
+            <button type="button" id="corru-prompt-ok" class="btn btn-sm btn-primary"></button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(modal);
+      domCache.set("corru-prompt-modal", modal);
+    }
+
+    const titleEl = el("corru-prompt-title");
+    const labelEl = el("corru-prompt-label");
+    const inputEl = el("corru-prompt-input");
+    const cancelBtn = el("corru-prompt-cancel");
+    const okBtn = el("corru-prompt-ok");
+
+    if (titleEl) titleEl.textContent = title;
+    if (labelEl) {
+      labelEl.textContent = label;
+      labelEl.classList.toggle("hidden", !label);
+    }
+    if (inputEl) {
+      inputEl.value = defaultValue;
+      inputEl.placeholder = placeholder;
+    }
+    if (cancelBtn) cancelBtn.textContent = cancelText;
+    if (okBtn) okBtn.textContent = confirmText;
+
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      modal.classList.add("hidden");
+      modal.removeEventListener("click", onBackdrop);
+      okBtn?.removeEventListener("click", onOk);
+      cancelBtn?.removeEventListener("click", onCancel);
+      inputEl?.removeEventListener("keydown", onInputKey);
+      window.removeEventListener("keydown", onKey, true);
+      if (activeModalCleanup === cleanup) activeModalCleanup = null;
+      resolve(result);
+    };
+
+    const cleanup = () => finish(null);
+    const onOk = () => finish(inputEl ? inputEl.value : "");
+    const onCancel = () => finish(null);
+    const onBackdrop = (e) => {
+      if (e.target === modal) finish(null);
+    };
+    const onInputKey = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        onOk();
+      }
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        finish(null);
+      }
+    };
+
+    activeModalCleanup = cleanup;
+    modal.addEventListener("click", onBackdrop);
+    okBtn?.addEventListener("click", onOk);
+    cancelBtn?.addEventListener("click", onCancel);
+    inputEl?.addEventListener("keydown", onInputKey);
+    window.addEventListener("keydown", onKey, true);
+
+    modal.classList.remove("hidden");
+    requestAnimationFrame(() => {
+      if (inputEl) {
+        inputEl.focus();
+        inputEl.select();
+      }
+    });
+  });
+}
+
 export function basename(path) {
   const s = String(path || "");
   if (!s) return "";

@@ -1,17 +1,22 @@
 # corru
 
+> **THIS IS VIBECODED SOFTWARE. ALL DIRECTION WAS CHOSEN BY ME BUT ALL IMPLEMENTATION WAS WRITTEN BY AI. IF YOU DO NOT LIKE THIS, DO NOT USE THIS SOFTWARE.**
+
 `corru` is a toolkit for controlled corruption of video and audio during FFmpeg transcoding.
-The toolkit combines two mechanisms:
-- Binary table mutations in FFmpeg and x264 shared libraries.
-- Runtime hooks in `build/libcorru.so` loaded with `LD_PRELOAD`.
+It combines two mechanisms:
+- Binary table and instruction mutations in FFmpeg and x264 shared libraries (`tools/elf_lab.py`).
+- Runtime hooks in `build/libcorru.so` loaded via `LD_PRELOAD`.
 
 ## Prerequisites
 
-Install these tools on your Linux system before you run `corru`:
-- `gcc` and `make`
+Install these tools on a Linux x86_64 system before building or running `corru`:
+- `gcc`, `make`, and `pkg-config`
 - `python3`
 - `ffmpeg` and `ffprobe`
-- FFmpeg development headers in `/usr/include/ffmpeg`
+- `binutils` (`/usr/bin/objdump`, used by `text-nudge` ELF mutation indexing)
+- FFmpeg development headers (`libavcodec`, `libswscale`, `libswresample`, `libavformat`, `libavutil`, resolved via `pkg-config` with `-I/usr/include/ffmpeg` fallback in `Makefile`)
+
+See [BUILDING.md](BUILDING.md) for Fedora, Arch Linux, and Debian/Ubuntu package commands and custom FFmpeg header instructions.
 
 ## Setup
 
@@ -67,14 +72,17 @@ Pass `--` before all FFmpeg arguments.
 
 Available options for `run`:
 - `--preset <name>`: Load a preset from `presets/presets.json`.
-- `--seed <int>`: Set the random seed for ELF mutations and runtime hooks.
+- `--seed <int>`: Set the random seed for ELF mutations and runtime hooks (default: `42`).
 - `--intensity <float>`: Set `CORRU_INTENSITY` between `0.0` and `4.0`.
 - `--elf-mode <mode>`: Set the ELF mutation mode (`quant-skew`, `zigzag-swap`, `rodata-nudge`, `float-drift`, `raw-rodata`, `text-nudge`, `simd-warp`, `all`, or a comma-separated list).
 - `--elf-intensity <float>`: Set the ELF mutation intensity between `0.0` and `1.0`.
+- `--elf-libs <libs>`: Comma-separated target libraries for ELF mutations.
 - `--no-elf`: Disable ELF table mutations.
 - `--no-hooks`: Disable runtime hooks.
 - `--segments <str>`: Set a time-segment schedule for `CORRU_SEGMENTS`.
-- `--mosh-cut <float>`: Set the A-to-B datamosh cut timestamp in seconds (`CORRU_MOSH_CUT`).
+- `--mosh-cut <float>`: Set a single A-to-B datamosh cut timestamp in seconds (`CORRU_MOSH_CUT`).
+- `--mosh-cuts <str>`: Set a multi-cut datamosh schedule `'t1:bloom1,t2:bloom2,...'` (`CORRU_MOSH_CUTS`).
+- `--work-dir <dir>`: Use an isolated patched binary/library directory (default: `work/patched`).
 - `--verbose`: Print the resolved configuration and enable `CORRU_VERBOSE`.
 - `--hook-chroma-shift <float>`: Override `CORRU_CHROMA_SHIFT`.
 - `--hook-luma-quant <float>`: Override `CORRU_LUMA_QUANT`.
@@ -111,35 +119,28 @@ Available options for `run`:
 - `--hook-mem-poison <float>`: Override `CORRU_MEM_POISON`.
 - `--hook-datamosh <float>`: Override `CORRU_DATAMOSH`.
 
+#### Time-Segment Schedules (`--segments`)
+
 Use `--segments` to apply different hook settings across time ranges in seconds:
 
 ```bash
 ./corru run --segments "0-1.5:none;1.5-3.0:preset=bitstream-rot" -- -i input.mp4 -c:v libx264 -c:a aac output.mp4
 ```
 
-Separate segments with `;`.
-Write each segment as `<start>-<end>:<spec>`.
+Separate segments with `;`, formatted as `<start>-<end>:<spec>`.
 Set `<spec>` to `none`, `preset=<name>`, or comma-separated `key=val` pairs.
-The `corru` command expands `preset=<name>` into `key=val` pairs before it runs FFmpeg.
+`corru` expands `preset=<name>` into `key=val` pairs before running FFmpeg.
 
-#### 2-Track NLE and Datamosh Cuts
+#### Datamosh Cuts (`--mosh-cut` and `--mosh-cuts`)
 
 Use `--mosh-cut` with `--hook-datamosh` to bloom Clip A motion vectors into Clip B at a scene cut.
-First, concatenate Clip A and Clip B into one input file with `ffmpeg`.
-Then pass the duration of Clip A in seconds to `--mosh-cut`:
+Concatenate Clip A and Clip B into one input file with `ffmpeg`, then pass the duration of Clip A in seconds to `--mosh-cut`:
 
 ```bash
 ./corru run --mosh-cut 3.0 --hook-datamosh 0.85 -- -i concat_ab.mp4 -c:v libx264 -c:a aac output.mp4
 ```
 
-In the Web UI, use the 2-track NLE timeline:
-- Use the `Clips` track to build a sequence of clips.
-- Click `+ Add Clip` or drop a video file onto the `Clips` track to append a clip.
-- Click a clip to trim `In (s)` and `Out (s)`, reorder the clip, duplicate the clip, or remove the clip.
-- Click a cut seam between two adjacent clips to toggle between a clean cut (`✂`) and a datamosh cut (`⚡`).
-- Set the `Bloom` slider between `0.00` and `1.00` for each datamosh cut seam.
-- Use the `FX` track to place non-overlapping hook segments across the sequence.
-- Leave `FX` track space empty for clean pass-through.
+For multiple cuts with individual bloom strengths, pass `--mosh-cuts "3.0:0.85,6.5:0.60"`.
 
 ### `demo`
 
@@ -163,19 +164,20 @@ Available options for `ui`:
 
 Open `http://127.0.0.1:8765` in a browser to use the interface.
 Click `Randomize` to set random hook sliders, ELF modes, ELF intensity, and seed values.
+Toggle `Live FX` in the transport bar to preview spatial and pixel hooks in real time on the WebGL canvas.
 
 #### Media Bin and Audio Uploads
 
 Click `+ Upload` to upload video or audio files into `samples/uploads/`.
 Supported formats include `.mp4`, `.mkv`, `.webm`, `.mov`, `.avi`, `.mp3`, `.wav`, `.ogg`, `.flac`, `.m4a`, `.aac`, and `.opus`.
-Audio files show a `♪` badge in the Media Bin.
+Audio files display a `♪` badge in the Media Bin.
 
-#### 6-Track NLE Timeline and Zoom
+#### 6-Track NLE Timeline
 
-- `V2`: Place overlay clips with blend mode, opacity, scale, and X/Y position controls.
-- `V1`: Place sequential video clips and set clean cuts or datamosh seams.
-- `A1` to `A3`: Place audio clips on three tracks with start, speed, reverse, mute, and volume controls.
-- `FX`: Place non-overlapping runtime hook segments across the sequence.
+- `V2`: Overlay video clips with blend mode (`normal`, `difference`, `screen`, `multiply`, `addition`, `overlay`, `exclusion`), opacity, scale, X/Y position, and transform keyframes (`Linear`, `Ease In`, `Ease Out`, `Hold`).
+- `V1`: Sequential video clips with trim, speed, reverse, horizontal/vertical flip, repeat, ping-pong, and Auto-YTP Chop. Click a cut seam between two adjacent `V1` clips to toggle between a clean cut (`✂`) and a datamosh cut (`⚡`), and adjust `Bloom` (`0.00` to `1.00`).
+- `A1` to `A3`: Three audio tracks with start offset, trim, speed, reverse, mute, and volume controls.
+- `FX`: Non-overlapping runtime hook segments with fade-in/fade-out ramps, plus global `G-FX` keyframe automation across the sequence.
 - Click a track header icon to mute track audio on `V2`, `V1`, and `A1` to `A3`, or to bypass `FX`.
 - Use `-`, `+`, `Fit`, or `Ctrl+Wheel` / `Alt+Wheel` to zoom the timeline between `1.0×` and `10.0×`.
 
@@ -187,6 +189,15 @@ Open the `Projects` tab or use the `File` menu to manage NLE projects:
 - Click `Import .json` to load a project JSON file from disk.
 - Click `Export` to download a project JSON file.
 - Click `Delete` to remove a saved project from `projects/`.
+
+## Testing
+
+Build `build/libcorru.so` first, then run the unit test suite:
+
+```bash
+make
+python3 -m unittest discover -s tests -v
+```
 
 ## Presets
 
@@ -248,6 +259,11 @@ Open the `Projects` tab or use the `File` menu to manage NLE projects:
 - `CORRU_BITSTREAM_CHOP`: Compressed bitstream packet truncation and bitflip strength from `0.0` to `1.0`.
 - `CORRU_MEM_POISON`: Decoded frame buffer memory poison strength from `0.0` to `1.0`.
 - `CORRU_DATAMOSH`: Keyframe removal and P-frame bloom strength from `0.0` to `1.0`.
-- `CORRU_MOSH_CUT`: Timestamp in seconds for the A-to-B datamosh cut bloom.
+- `CORRU_MOSH_CUT`: Timestamp in seconds for a single A-to-B datamosh cut bloom.
+- `CORRU_MOSH_CUTS`: Multi-cut datamosh schedule formatted as `t1:bloom1,t2:bloom2,...`.
 - `CORRU_SEGMENTS`: Time-segment schedule formatted as `<start>-<end>:<spec>` items separated by `;`.
 - `CORRU_VERBOSE`: Set to `1` to print hook initialization details to `stderr`.
+
+## License
+
+`corru` is licensed under the GNU General Public License v3.0. See [LICENSE](LICENSE) for the full text.

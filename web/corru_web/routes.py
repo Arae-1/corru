@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
@@ -24,9 +25,10 @@ import uuid
 from .config import (
     AUDIO_EXTS,
     AUTOSAVE_DIR,
-    CORRU_CLI,
+    BASELINE_DIR,
     ELF_MODES,
     HOOK_FIELDS,
+    HOOK_SCHEMA,
     PRESETS_PATH,
     PROJECTS_DIR,
     REPO_ROOT,
@@ -44,6 +46,7 @@ from .config import (
 from .jobs import (
     INIT_LOCK,
     JOBS,
+    JOBS_COND,
     JOBS_LOCK,
     prune_jobs_locked,
     run_sanitize_job,
@@ -63,6 +66,14 @@ _PROJECT_CACHE: dict[str, tuple[int, int, dict[str, Any]]] = {}
 _BOUNDARY_RE = re.compile(r'boundary=(?:"([^"]+)"|([^;\s]+))', re.IGNORECASE)
 _FILENAME_RE = re.compile(rb'filename="([^"]*)"', re.IGNORECASE)
 _DISP_NAME_RE = re.compile(rb'name="([^"]*)"', re.IGNORECASE)
+_STATIC_ETAG_EXTS = {".html", ".css", ".js", ".json"}
+_GZIP_MIN_BYTES = 1024
+_GZIP_MAX_STATIC_BYTES = 8 * 1024 * 1024
+
+
+def _is_compressible_type(ctype: str) -> bool:
+    base = ctype.split(";", 1)[0].strip().lower()
+    return base.startswith("text/") or base in ("application/javascript", "application/json")
 
 
 def _resolve_project_path(raw_name: str) -> tuple[str, Path] | tuple[None, None]:
@@ -280,6 +291,16 @@ class CorruHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         return
 
+    def _accepts_gzip(self) -> bool:
+        accept_enc = self.headers.get("Accept-Encoding", "")
+        if not accept_enc:
+            return False
+        for part in accept_enc.split(","):
+            token = part.split(";", 1)[0].strip().lower()
+            if token == "gzip":
+                return True
+        return False
+
     def _send_json(
         self,
         status: int,
@@ -287,10 +308,16 @@ class CorruHandler(BaseHTTPRequestHandler):
         extra_headers: dict[str, str] | None = None,
     ) -> None:
         body = json.dumps(payload).encode("utf-8")
+        use_gzip = len(body) > _GZIP_MIN_BYTES and self._accepts_gzip()
+        if use_gzip:
+            body = gzip.compress(body, compresslevel=6)
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         if extra_headers:
             for k, v in extra_headers.items():
                 self.send_header(k, v)
@@ -307,12 +334,28 @@ class CorruHandler(BaseHTTPRequestHandler):
             self.send_error(HTTPStatus.NOT_FOUND, "File not found")
             return
 
-        file_size = path.stat().st_size
+        st = path.stat()
+        file_size = st.st_size
         ctype, _ = mimetypes.guess_type(str(path))
         if not ctype:
             ctype = "application/octet-stream"
 
+        is_static_asset = path.suffix.lower() in _STATIC_ETAG_EXTS
+        etag = f'W/"{file_size}-{st.st_mtime_ns}"' if is_static_asset else None
+
         range_header = self.headers.get("Range")
+        if etag and not range_header:
+            inm = self.headers.get("If-None-Match", "")
+            if inm:
+                tags = {t.strip() for t in inm.split(",")}
+                if "*" in tags or etag in tags:
+                    self.send_response(HTTPStatus.NOT_MODIFIED)
+                    self.send_header("ETag", etag)
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+
         start = 0
         end = file_size - 1
         status = HTTPStatus.OK
@@ -353,15 +396,40 @@ class CorruHandler(BaseHTTPRequestHandler):
             status = HTTPStatus.PARTIAL_CONTENT
 
         content_len = (end - start + 1) if file_size > 0 else 0
+        use_gzip = (
+            status == HTTPStatus.OK
+            and not range_header
+            and _GZIP_MIN_BYTES < file_size <= _GZIP_MAX_STATIC_BYTES
+            and _is_compressible_type(ctype)
+            and self._accepts_gzip()
+        )
+        compressed_body: bytes | None = None
+        if use_gzip:
+            compressed_body = gzip.compress(path.read_bytes(), compresslevel=6)
+            content_len = len(compressed_body)
+
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(content_len))
+        if etag:
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         if status == HTTPStatus.PARTIAL_CONTENT:
             self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
         self.end_headers()
 
         if head_only or content_len == 0:
+            return
+
+        if compressed_body is not None:
+            try:
+                self.wfile.write(compressed_body)
+            except BrokenPipeError:
+                pass
             return
 
         with path.open("rb") as fh:
@@ -414,6 +482,7 @@ class CorruHandler(BaseHTTPRequestHandler):
                     "elf_modes": ELF_MODES,
                     "libs": resolve_target_libs(),
                     "hooks": HOOK_FIELDS,
+                    "hook_schema": HOOK_SCHEMA,
                 },
             )
             return
@@ -451,7 +520,12 @@ class CorruHandler(BaseHTTPRequestHandler):
             return
 
         if req_path.startswith("/api/jobs/"):
-            job_id = req_path.removeprefix("/api/jobs/").strip("/")
+            rest = req_path.removeprefix("/api/jobs/").strip("/")
+            if rest.endswith("/events"):
+                job_id = rest.removesuffix("/events").strip("/")
+                self._handle_job_events(job_id)
+                return
+            job_id = rest
             with JOBS_LOCK:
                 job = JOBS.get(job_id)
                 snapshot = dict(job) if job is not None else None
@@ -768,7 +842,9 @@ class CorruHandler(BaseHTTPRequestHandler):
                 "progress": 0.0,
                 "result": None,
                 "created_at": time.time(),
+                "_seq": 0,
             }
+            JOBS_COND.notify_all()
 
         params = {
             "nle_tracks": nle_tracks,
@@ -822,7 +898,9 @@ class CorruHandler(BaseHTTPRequestHandler):
                 "progress": 0.0,
                 "result": None,
                 "created_at": time.time(),
+                "_seq": 0,
             }
+            JOBS_COND.notify_all()
 
         worker = threading.Thread(target=run_sanitize_job, args=(job_id, src_path), daemon=True)
         worker.start()
@@ -912,28 +990,110 @@ class CorruHandler(BaseHTTPRequestHandler):
             _PROJECT_CACHE.pop(filename, None)
         self._send_json(HTTPStatus.OK, {"ok": True, "filename": filename})
 
+    def _handle_job_events(self, job_id: str) -> None:
+        with JOBS_COND:
+            if job_id not in JOBS:
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Job not found: {job_id}"})
+                return
+
+        self.close_connection = True
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        last_seq = -1
+        while True:
+            with JOBS_COND:
+                job = JOBS.get(job_id)
+                if job is None:
+                    break
+                seq = int(job.get("_seq", 0))
+                if seq == last_seq and job.get("status") not in ("done", "error"):
+                    JOBS_COND.wait(timeout=15.0)
+                    job = JOBS.get(job_id)
+                    if job is None:
+                        break
+                    seq = int(job.get("_seq", 0))
+                snapshot = {
+                    "ok": True,
+                    "job_id": job["job_id"],
+                    "status": job["status"],
+                    "progress": job["progress"],
+                    "stage": job["stage"],
+                    "result": job["result"],
+                }
+
+            try:
+                if seq != last_seq:
+                    last_seq = seq
+                    payload = f"data: {json.dumps(snapshot)}\n\n".encode("utf-8")
+                    self.wfile.write(payload)
+                    self.wfile.flush()
+                else:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                break
+
+            if snapshot["status"] in ("done", "error"):
+                break
+
     def _handle_reset(self) -> None:
+        tools_dir = str(REPO_ROOT / "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import elf_lab  # type: ignore[import-not-found]
+
         with INIT_LOCK:
-            proc = subprocess.run(
-                [sys.executable, str(CORRU_CLI), "reset"],
-                cwd=REPO_ROOT,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-        self._send_json(
-            HTTPStatus.OK,
-            {
-                "ok": proc.returncode == 0,
-                "stdout": proc.stdout or "",
-                "stderr": proc.stderr or "",
-            },
-        )
+            try:
+                restored = elf_lab.reset_libraries()
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "stdout": f"Restored {restored} file(s) from {BASELINE_DIR} to {elf_lab.PATCHED_DIR}.\n",
+                        "stderr": "",
+                    },
+                )
+            except (FileNotFoundError, OSError) as exc:
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": False,
+                        "stdout": "",
+                        "stderr": str(exc),
+                    },
+                )
+
+
+def _warm_caches() -> None:
+    """Warm media input list and elf_lab scan caches in the background."""
+    try:
+        list_inputs()
+    except Exception:
+        pass
+    try:
+        tools_dir = str(REPO_ROOT / "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import elf_lab  # type: ignore[import-not-found]
+
+        libs = resolve_target_libs()
+        if elf_lab.BASELINE_DIR.is_dir():
+            elf_lab.scan_directory(elf_lab.BASELINE_DIR, libs)
+            for lib_name in libs:
+                elf_lab.load_text_candidates(lib_name)
+    except Exception:
+        pass
 
 
 def run_server(host: str = "127.0.0.1", port: int = 8765) -> int:
     """Start the ThreadingHTTPServer for the corru Web UI."""
     server = ThreadingHTTPServer((host, port), CorruHandler)
+    threading.Thread(target=_warm_caches, name="corru-cache-warmup", daemon=True).start()
     print(f"[corru] Web UI listening on http://{host}:{port}", flush=True)
     try:
         server.serve_forever()

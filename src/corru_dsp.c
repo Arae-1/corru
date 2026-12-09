@@ -6,90 +6,138 @@
 /* Precomputed Q15 sine table for scanline tear */
 static int16_t g_sin_q15[1024];
 
-/* Temporal echo state (protected by g_echo_mutex) */
-static pthread_mutex_t g_echo_mutex = PTHREAD_MUTEX_INITIALIZER;
-static uint8_t *g_echo_buf = NULL;
-static size_t g_echo_cap = 0;
-static size_t g_echo_valid_len = 0;
+/* Per-thread video state (lock-free, cleaned up on thread exit) */
+typedef struct {
+    uint8_t *echo_buf;
+    size_t echo_cap;
+    size_t echo_valid_len;
+    uint8_t *trail_buf;
+    size_t trail_cap;
+    size_t trail_valid_len;
+    uint8_t *interlace_buf;
+    size_t interlace_cap;
+    size_t interlace_valid_len;
+} CorruTlsVideoState;
 
-/* Feedback trail state (protected by g_trail_mutex) */
-static pthread_mutex_t g_trail_mutex = PTHREAD_MUTEX_INITIALIZER;
-static uint8_t *g_trail_buf = NULL;
-static size_t g_trail_cap = 0;
-static size_t g_trail_valid_len = 0;
+/* Per-thread audio DSP state (lock-free, heap-allocated on first use per thread) */
+typedef struct {
+    uint64_t rng;
+    float audio_ring[AUDIO_RING_CAP];
+    size_t audio_ring_pos;
+    double audio_phase;
+    float audio_hold[AUDIO_MAX_CH];
+    int audio_hold_pos;
 
-/* Interlace hell state (protected by g_interlace_mutex) */
-static pthread_mutex_t g_interlace_mutex = PTHREAD_MUTEX_INITIALIZER;
-static uint8_t *g_interlace_buf = NULL;
-static size_t g_interlace_cap = 0;
-static size_t g_interlace_valid_len = 0;
+    float pitch_buf[AUDIO_MAX_CH][AUDIO_RING_CAP];
+    size_t pitch_write;
+    double pitch_lag;
+    double pitch_lfo;
+    float pitch_noise;
+    int pitch_noise_cnt;
 
-/* Audio DSP state (protected by g_audio_mutex) */
-static pthread_mutex_t g_audio_mutex = PTHREAD_MUTEX_INITIALIZER;
-static uint64_t g_audio_rng = 0x434f525255ULL;
-static float g_audio_ring[AUDIO_RING_CAP];
-static size_t g_audio_ring_pos = 0;
-static double g_audio_phase = 0.0;
-static float g_audio_hold[AUDIO_MAX_CH];
-static int g_audio_hold_pos = 0;
+    float stutter_buf[AUDIO_MAX_CH][AUDIO_STUTTER_CAP];
+    size_t stutter_write;
+    int stutter_mode;
+    int stutter_rem;
+    int stutter_grain_len;
+    int stutter_grain_pos;
+    size_t stutter_origin;
+    int stutter_cooldown;
 
-/* Pitch / varispeed state */
-static float g_pitch_buf[AUDIO_MAX_CH][AUDIO_RING_CAP];
-static size_t g_pitch_write = 0;
-static double g_pitch_lag = 1.0;
-static double g_pitch_lfo = 0.0;
-static float g_pitch_noise = 0.0f;
-static int g_pitch_noise_cnt = 0;
+    float fb_buf[AUDIO_MAX_CH][AUDIO_FB_CAP];
+    size_t fb_pos;
 
-/* Granular stutter state */
-static float g_stutter_buf[AUDIO_MAX_CH][AUDIO_STUTTER_CAP];
-static size_t g_stutter_write = 0;
-static int g_stutter_mode = 0;
-static int g_stutter_rem = 0;
-static int g_stutter_grain_len = 512;
-static int g_stutter_grain_pos = 0;
-static size_t g_stutter_origin = 0;
-static int g_stutter_cooldown = 0;
+    float stereo_buf[AUDIO_MAX_CH][AUDIO_STEREO_CAP];
+    size_t stereo_pos;
+    double stereo_phase;
 
-/* Comb feedback state */
-static float g_fb_buf[AUDIO_MAX_CH][AUDIO_FB_CAP];
-static size_t g_fb_pos = 0;
+    double robot_phase;
 
-/* Stereo skew / phase wobble state */
-static float g_stereo_buf[AUDIO_MAX_CH][AUDIO_STEREO_CAP];
-static size_t g_stereo_pos = 0;
-static double g_stereo_phase = 0.0;
+    float rev_buf[AUDIO_MAX_CH][AUDIO_REV_CAP];
+    size_t rev_write;
+    int rev_rem;
+    int rev_len;
+    int rev_pos;
+    size_t rev_origin;
+    int rev_cooldown;
 
-/* Robot ring-mod state */
-static double g_robot_phase = 0.0;
+    int clip_prev_pos[AUDIO_MAX_CH];
+    float clip_sub_sign[AUDIO_MAX_CH];
+} CorruTlsAudioState;
 
-/* Reverse tape & ping-pong state */
-static float g_rev_buf[AUDIO_MAX_CH][AUDIO_REV_CAP];
-static size_t g_rev_write = 0;
-static int g_rev_rem = 0;
-static int g_rev_len = 0;
-static int g_rev_pos = 0;
-static size_t g_rev_origin = 0;
-static int g_rev_cooldown = 0;
+static pthread_once_t g_dsp_keys_once = PTHREAD_ONCE_INIT;
+static pthread_key_t g_tls_video_key;
+static pthread_key_t g_tls_audio_key;
+static atomic_uint_fast64_t g_audio_seed_base = 0x434f525255ULL ^ 0x9e3779b97f4a7c15ULL;
 
-/* Sub-harmonic rectifier state */
-static int g_clip_prev_pos[AUDIO_MAX_CH];
-static float g_clip_sub_sign[AUDIO_MAX_CH];
+static _Thread_local CorruTlsVideoState tls_video = {0};
+static _Thread_local int tls_video_registered = 0;
+static _Thread_local CorruTlsAudioState *tls_audio = NULL;
+
+static void corru_tls_video_destroy(void *ptr) {
+    CorruTlsVideoState *st = (CorruTlsVideoState *)ptr;
+    if (!st) return;
+    free(st->echo_buf);
+    free(st->trail_buf);
+    free(st->interlace_buf);
+    memset(st, 0, sizeof(*st));
+}
+
+static void corru_tls_audio_destroy(void *ptr) {
+    free(ptr);
+}
+
+static void corru_dsp_create_keys(void) {
+    pthread_key_create(&g_tls_video_key, corru_tls_video_destroy);
+    pthread_key_create(&g_tls_audio_key, corru_tls_audio_destroy);
+}
+
+static inline void corru_dsp_ensure_keys(void) {
+    pthread_once(&g_dsp_keys_once, corru_dsp_create_keys);
+}
+
+static inline CorruTlsVideoState *get_tls_video(void) {
+    if (__builtin_expect(!tls_video_registered, 0)) {
+        corru_dsp_ensure_keys();
+        pthread_setspecific(g_tls_video_key, &tls_video);
+        tls_video_registered = 1;
+    }
+    return &tls_video;
+}
+
+static inline CorruTlsAudioState *get_tls_audio(void) {
+    if (__builtin_expect(tls_audio == NULL, 0)) {
+        CorruTlsAudioState *st = calloc(1, sizeof(CorruTlsAudioState));
+        if (!st) return NULL;
+        st->rng = atomic_load_explicit(&g_audio_seed_base, memory_order_relaxed);
+        st->pitch_lag = 1.0;
+        st->stutter_grain_len = 512;
+        for (size_t i = 0; i < AUDIO_MAX_CH; i++) {
+            st->clip_sub_sign[i] = 1.0f;
+        }
+        corru_dsp_ensure_keys();
+        pthread_setspecific(g_tls_audio_key, st);
+        tls_audio = st;
+    }
+    return tls_audio;
+}
 
 void corru_dsp_init(uint64_t seed) {
+    corru_dsp_ensure_keys();
     for (int i = 0; i < 1024; i++) {
         double s = sin((2.0 * M_PI * (double)i) / 1024.0);
         g_sin_q15[i] = (int16_t)lrint(s * 32767.0);
     }
     corru_dsp_set_audio_rng(seed);
-    for (size_t i = 0; i < AUDIO_MAX_CH; i++) {
-        g_clip_sub_sign[i] = 1.0f;
-    }
 }
 
 void corru_dsp_set_audio_rng(uint64_t seed) {
-    g_audio_rng = seed ^ 0x9e3779b97f4a7c15ULL;
-    if (g_audio_rng == 0) g_audio_rng = 0x434f525255ULL;
+    uint64_t s = seed ^ 0x9e3779b97f4a7c15ULL;
+    if (s == 0) s = 0x434f525255ULL;
+    atomic_store_explicit(&g_audio_seed_base, s, memory_order_relaxed);
+    if (tls_audio) {
+        tls_audio->rng = s;
+    }
 }
 
 void corru_rotate_row(uint8_t *row, int w, int shift, uint8_t *tmp, int tmp_cap) {
@@ -267,15 +315,27 @@ static void apply_luma_quant_plane(uint8_t *plane, int stride, int w, int h,
     }
 
     uint32_t dither_span = (uint32_t)(2 * dither_amp + 1);
+    int32_t dither_lut[512];
+    for (int i = 0; i < 256; i++) {
+        int n = (int)rng_bound_u32(rng, dither_span) - dither_amp;
+        int32_t val = mix_q16 * n;
+        dither_lut[i] = val;
+        dither_lut[256 + i] = val;
+    }
+
     for (int y = 0; y < h; y++) {
         uint8_t *row = plane + (size_t)y * (size_t)stride;
-        for (int x = 0; x < w; x++) {
-            int val = row[x];
-            int q = (val & mask) + half_step;
-            int n = (int)rng_bound_u32(rng, dither_span) - dither_amp;
-            q += n;
-            int blended = (inv_q16 * val + mix_q16 * q + 32768) >> 16;
-            row[x] = clamp_u8(blended);
+        uint32_t off = (uint32_t)(xorshift64(rng) & 255u);
+        const int32_t *dlut = &dither_lut[off];
+        for (int x0 = 0; x0 < w; x0 += 256) {
+            int chunk = (w - x0 < 256) ? (w - x0) : 256;
+            uint8_t *r = row + x0;
+            for (int x = 0; x < chunk; x++) {
+                int val = r[x];
+                int q_base = (val & mask) + half_step;
+                int32_t blended = (inv_q16 * val + mix_q16 * q_base + dlut[x] + 32768) >> 16;
+                r[x] = clamp_u8(blended);
+            }
         }
     }
 }
@@ -332,22 +392,20 @@ static void apply_temporal_echo_plane(uint8_t *plane, int stride, int w, int h,
     int32_t alpha_q16 = (int32_t)lrint(alpha * 65536.0);
     int32_t inv_alpha_q16 = 65536 - alpha_q16;
 
-    pthread_mutex_lock(&g_echo_mutex);
-    if (needed > g_echo_cap) {
-        uint8_t *nb = realloc(g_echo_buf, needed);
-        if (!nb) {
-            pthread_mutex_unlock(&g_echo_mutex);
-            return;
-        }
-        g_echo_buf = nb;
-        g_echo_cap = needed;
-        g_echo_valid_len = 0;
+    CorruTlsVideoState *tv = get_tls_video();
+    if (needed > tv->echo_cap) {
+        uint8_t *nb = malloc(needed);
+        if (!nb) return;
+        free(tv->echo_buf);
+        tv->echo_buf = nb;
+        tv->echo_cap = needed;
+        tv->echo_valid_len = 0;
     }
 
-    if (g_echo_valid_len == needed) {
+    if (tv->echo_valid_len == needed) {
         for (int y = 0; y < h; y++) {
             uint8_t *row = plane + (size_t)y * (size_t)stride;
-            uint8_t *erow = g_echo_buf + (size_t)y * (size_t)w;
+            uint8_t *erow = tv->echo_buf + (size_t)y * (size_t)w;
             int x_lim = (w < 2) ? w : 2;
             for (int x = 0; x < x_lim; x++) {
                 uint8_t cv = (uint8_t)((inv_alpha_q16 * row[x] + alpha_q16 * erow[x] + 32768) >> 16);
@@ -362,12 +420,11 @@ static void apply_temporal_echo_plane(uint8_t *plane, int stride, int w, int h,
         }
     } else {
         for (int y = 0; y < h; y++) {
-            memcpy(g_echo_buf + (size_t)y * (size_t)w,
+            memcpy(tv->echo_buf + (size_t)y * (size_t)w,
                    plane + (size_t)y * (size_t)stride, (size_t)w);
         }
-        g_echo_valid_len = needed;
+        tv->echo_valid_len = needed;
     }
-    pthread_mutex_unlock(&g_echo_mutex);
 }
 
 static void apply_bitplane_rot_plane(uint8_t *plane, int stride, int w, int h,
@@ -375,8 +432,7 @@ static void apply_bitplane_rot_plane(uint8_t *plane, int stride, int w, int h,
                                      uint64_t *rng) {
     if (!plane || w <= 0 || h <= 0 || stride < w || strength <= 0.0) return;
 
-    int solar_thresh = 256 - (int)(strength * 180.0);
-    if (solar_thresh < 64) solar_thresh = 64;
+    uint8_t solar_thresh = (uint8_t)((256 - (int)(strength * 180.0)) < 64 ? 64 : (256 - (int)(strength * 180.0)));
     uint8_t solar_xor = (uint8_t)(0x80u | ((frame_id & 1u) ? 0x40u : 0x20u));
     static const uint8_t rot_masks[4] = {0x15u, 0x2Au, 0x0Fu, 0x33u};
     uint8_t keep_mask = (strength > 0.7) ? 0xF3u : 0xFFu;
@@ -386,6 +442,20 @@ static void apply_bitplane_rot_plane(uint8_t *plane, int stride, int w, int h,
 
     uint32_t band_thresh = (uint32_t)clamp_d(strength * 0.65 * 4294967296.0, 0.0, 4294967295.0);
     uint32_t pix_thresh = (uint32_t)clamp_d(strength * 0.18 * 4294967296.0, 0.0, 4294967295.0);
+
+    uint8_t pix_xor_lut[512];
+    if (pix_thresh > 0) {
+        for (int i = 0; i < 256; i++) {
+            uint64_t rp = xorshift64(rng);
+            uint8_t px = 0;
+            if ((uint32_t)(rp >> 32) < pix_thresh) {
+                uint32_t bit = (uint32_t)(((uint64_t)(uint32_t)rp * 7u) >> 32);
+                px = (uint8_t)(1u << bit);
+            }
+            pix_xor_lut[i] = px;
+            pix_xor_lut[256 + i] = px;
+        }
+    }
 
     for (int y = 0; y < h; y++) {
         if (band_rem <= 0) {
@@ -402,24 +472,38 @@ static void apply_bitplane_rot_plane(uint8_t *plane, int stride, int w, int h,
         band_rem--;
 
         uint8_t *row = plane + (size_t)y * (size_t)stride;
-        for (int x = 0; x < w; x++) {
-            uint8_t v = row[x];
-            if (v >= solar_thresh) {
-                v ^= solar_xor;
+        if (band_mode == 0) {
+            for (int x = 0; x < w; x++) {
+                uint8_t v = row[x];
+                row[x] = (v >= solar_thresh) ? (uint8_t)(v ^ solar_xor) : v;
             }
-            if (band_mode == 1) {
-                v = (uint8_t)((v & keep_mask) ^ band_mask);
-            } else if (band_mode == 2 && ((x + y) & 3) == 0) {
-                v ^= (uint8_t)(band_mask << 1);
+        } else if (band_mode == 1) {
+            for (int x = 0; x < w; x++) {
+                uint8_t v = row[x];
+                if (v >= solar_thresh) v ^= solar_xor;
+                row[x] = (uint8_t)((v & keep_mask) ^ band_mask);
             }
-            if (pix_thresh > 0) {
-                uint64_t rp = xorshift64(rng);
-                if ((uint32_t)(rp >> 32) < pix_thresh) {
-                    uint32_t bit = (uint32_t)(((uint64_t)(uint32_t)rp * 7u) >> 32);
-                    v ^= (uint8_t)(1u << bit);
+        } else {
+            uint8_t b2 = (uint8_t)(band_mask << 1);
+            uint8_t pat[4] = {0, 0, 0, 0};
+            pat[(4 - (y & 3)) & 3] = b2;
+            for (int x = 0; x < w; x++) {
+                uint8_t v = row[x];
+                if (v >= solar_thresh) v ^= solar_xor;
+                row[x] = (uint8_t)(v ^ pat[x & 3]);
+            }
+        }
+
+        if (pix_thresh > 0) {
+            uint32_t off = (uint32_t)(xorshift64(rng) & 255u);
+            const uint8_t *pxlut = &pix_xor_lut[off];
+            for (int x0 = 0; x0 < w; x0 += 256) {
+                int chunk = (w - x0 < 256) ? (w - x0) : 256;
+                uint8_t *r = row + x0;
+                for (int x = 0; x < chunk; x++) {
+                    r[x] ^= pxlut[x];
                 }
             }
-            row[x] = v;
         }
     }
 }
@@ -543,34 +627,54 @@ static void apply_chroma_swap_planes(uint8_t *u_plane, int u_stride,
     int32_t lb_v_q16 = (int32_t)lrint(-luma_bleed * sa * 65536.0);
     uint32_t sx_step = (luma_bleed > 0.0) ? (uint32_t)(((uint64_t)yw << 16) * (uint64_t)step / (uint64_t)w) : 0u;
 
-    for (int y = 0; y < h; y++) {
-        uint8_t *ur = u_plane + (size_t)y * (size_t)u_stride;
-        uint8_t *vr = v_plane + (size_t)y * (size_t)v_stride;
-        const uint8_t *yr = NULL;
-        if (luma_bleed > 0.0) {
+    if (luma_bleed > 0.0) {
+        for (int y = 0; y < h; y++) {
+            uint8_t *ur = u_plane + (size_t)y * (size_t)u_stride;
+            uint8_t *vr = v_plane + (size_t)y * (size_t)v_stride;
             int sy = (y * yh) / h;
             if (sy >= yh) sy = yh - 1;
-            yr = y_plane + (size_t)sy * (size_t)y_stride;
-        }
-        uint32_t sx_q16 = 0;
-        for (int x = 0; x + (step - 1) < w; x += step) {
-            int32_t u = (int32_t)ur[x] - 128;
-            int32_t v = (int32_t)vr[x] - 128;
-
-            int32_t u_out = u * m00 + v * m01;
-            int32_t v_out = u * m10 + v * m11;
-
-            if (yr) {
+            const uint8_t *yr = y_plane + (size_t)sy * (size_t)y_stride;
+            uint32_t sx_q16 = 0;
+            for (int x = 0; x + (step - 1) < w; x += step) {
+                int32_t u = (int32_t)ur[x] - 128;
+                int32_t v = (int32_t)vr[x] - 128;
                 int sx = (int)(sx_q16 >> 16);
                 if (sx >= yw) sx = yw - 1;
                 sx_q16 += sx_step;
                 int32_t ln = (int32_t)yr[sx] - 128;
-                u_out += ln * lb_u_q16;
-                v_out += ln * lb_v_q16;
-            }
 
-            ur[x] = clamp_u8(128 + ((u_out + 32768) >> 16));
-            vr[x] = clamp_u8(128 + ((v_out + 32768) >> 16));
+                int32_t u_out = u * m00 + v * m01 + ln * lb_u_q16;
+                int32_t v_out = u * m10 + v * m11 + ln * lb_v_q16;
+
+                ur[x] = clamp_u8(128 + ((u_out + 32768) >> 16));
+                vr[x] = clamp_u8(128 + ((v_out + 32768) >> 16));
+            }
+        }
+    } else if (step == 1) {
+        for (int y = 0; y < h; y++) {
+            uint8_t *ur = u_plane + (size_t)y * (size_t)u_stride;
+            uint8_t *vr = v_plane + (size_t)y * (size_t)v_stride;
+            for (int x = 0; x < w; x++) {
+                int32_t u = (int32_t)ur[x] - 128;
+                int32_t v = (int32_t)vr[x] - 128;
+                int32_t u_out = u * m00 + v * m01;
+                int32_t v_out = u * m10 + v * m11;
+                ur[x] = clamp_u8(128 + ((u_out + 32768) >> 16));
+                vr[x] = clamp_u8(128 + ((v_out + 32768) >> 16));
+            }
+        }
+    } else {
+        for (int y = 0; y < h; y++) {
+            uint8_t *ur = u_plane + (size_t)y * (size_t)u_stride;
+            uint8_t *vr = v_plane + (size_t)y * (size_t)v_stride;
+            for (int x = 0; x + (step - 1) < w; x += step) {
+                int32_t u = (int32_t)ur[x] - 128;
+                int32_t v = (int32_t)vr[x] - 128;
+                int32_t u_out = u * m00 + v * m01;
+                int32_t v_out = u * m10 + v * m11;
+                ur[x] = clamp_u8(128 + ((u_out + 32768) >> 16));
+                vr[x] = clamp_u8(128 + ((v_out + 32768) >> 16));
+            }
         }
     }
 }
@@ -596,19 +700,17 @@ static void apply_feedback_trail_plane(uint8_t *plane, int stride, int w, int h,
         persisted_lut[p] = clamp_u8((int)lrint(persisted));
     }
 
-    pthread_mutex_lock(&g_trail_mutex);
-    if (needed > g_trail_cap) {
-        uint8_t *nb = realloc(g_trail_buf, needed);
-        if (!nb) {
-            pthread_mutex_unlock(&g_trail_mutex);
-            return;
-        }
-        g_trail_buf = nb;
-        g_trail_cap = needed;
-        g_trail_valid_len = 0;
+    CorruTlsVideoState *tv = get_tls_video();
+    if (needed > tv->trail_cap) {
+        uint8_t *nb = malloc(needed);
+        if (!nb) return;
+        free(tv->trail_buf);
+        tv->trail_buf = nb;
+        tv->trail_cap = needed;
+        tv->trail_valid_len = 0;
     }
 
-    if (g_trail_valid_len == needed) {
+    if (tv->trail_valid_len == needed) {
         int y_start = (dy >= 0) ? (h - 1) : 0;
         int y_end = (dy >= 0) ? -1 : h;
         int y_step = (dy >= 0) ? -1 : 1;
@@ -621,8 +723,8 @@ static void apply_feedback_trail_plane(uint8_t *plane, int stride, int w, int h,
             if (py < 0) py = 0;
             if (py >= h) py = h - 1;
             uint8_t *row = plane + (size_t)y * (size_t)stride;
-            uint8_t *trow_dst = g_trail_buf + (size_t)y * (size_t)w;
-            const uint8_t *trow_src = g_trail_buf + (size_t)py * (size_t)w;
+            uint8_t *trow_dst = tv->trail_buf + (size_t)y * (size_t)w;
+            const uint8_t *trow_src = tv->trail_buf + (size_t)py * (size_t)w;
 
             for (int x = x_start; x != x_end; x += x_step) {
                 int px = x - dx;
@@ -638,12 +740,11 @@ static void apply_feedback_trail_plane(uint8_t *plane, int stride, int w, int h,
         }
     } else {
         for (int y = 0; y < h; y++) {
-            memcpy(g_trail_buf + (size_t)y * (size_t)w,
+            memcpy(tv->trail_buf + (size_t)y * (size_t)w,
                    plane + (size_t)y * (size_t)stride, (size_t)w);
         }
-        g_trail_valid_len = needed;
+        tv->trail_valid_len = needed;
     }
-    pthread_mutex_unlock(&g_trail_mutex);
 }
 
 static void apply_edge_ring_plane(uint8_t *plane, int stride, int w, int h,
@@ -719,15 +820,31 @@ static void apply_pixel_melt_plane(uint8_t *plane, int stride, int w, int h,
                 x_shift = (r & 1u) ? 1 : -1;
             }
         }
-        for (int x = 0; x < w; x++) {
-            int sx = x + x_shift;
-            if (sx < 0) sx = 0;
-            if (sx >= w) sx = w - 1;
-            uint8_t p = prev[sx];
+        int x_beg = 0, x_end = w;
+        if (x_shift < 0) {
+            uint8_t p = prev[0];
+            if ((int)p > thresh && p > cur[0]) {
+                uint32_t a = alpha_q16_lut[p];
+                cur[0] = (uint8_t)(((65536u - a) * cur[0] + a * p + 32768u) >> 16);
+            }
+            x_beg = 1;
+        } else if (x_shift > 0 && w > 0) {
+            x_end = w - 1;
+        }
+        const uint8_t *psrc = prev + x_shift;
+        for (int x = x_beg; x < x_end; x++) {
+            uint8_t p = psrc[x];
             if ((int)p > thresh && p > cur[x]) {
                 uint32_t a = alpha_q16_lut[p];
                 uint32_t v = ((65536u - a) * cur[x] + a * p + 32768u) >> 16;
                 cur[x] = (uint8_t)v;
+            }
+        }
+        if (x_shift > 0 && w > 0) {
+            uint8_t p = prev[w - 1];
+            if ((int)p > thresh && p > cur[w - 1]) {
+                uint32_t a = alpha_q16_lut[p];
+                cur[w - 1] = (uint8_t)(((65536u - a) * cur[w - 1] + a * p + 32768u) >> 16);
             }
         }
     }
@@ -745,26 +862,24 @@ static void apply_interlace_hell_plane(uint8_t *plane, int stride, int w, int h,
     if (max_jit >= w) max_jit = w - 1;
     uint8_t tmp[8192];
 
-    pthread_mutex_lock(&g_interlace_mutex);
-    if (needed > g_interlace_cap) {
-        uint8_t *nb = realloc(g_interlace_buf, needed);
-        if (!nb) {
-            pthread_mutex_unlock(&g_interlace_mutex);
-            return;
-        }
-        g_interlace_buf = nb;
-        g_interlace_cap = needed;
-        g_interlace_valid_len = 0;
+    CorruTlsVideoState *tv = get_tls_video();
+    if (needed > tv->interlace_cap) {
+        uint8_t *nb = malloc(needed);
+        if (!nb) return;
+        free(tv->interlace_buf);
+        tv->interlace_buf = nb;
+        tv->interlace_cap = needed;
+        tv->interlace_valid_len = 0;
     }
 
-    int have_prev = (g_interlace_valid_len == needed);
+    int have_prev = (tv->interlace_valid_len == needed);
     int32_t comb_q16 = (int32_t)lrint(clamp_d(strength, 0.0, 1.0) * 65536.0);
     int32_t inv_comb_q16 = 65536 - comb_q16;
     int target_parity = (int)(frame_id & 1u);
 
     for (int y = 0; y < h; y++) {
         uint8_t *row = plane + (size_t)y * (size_t)stride;
-        uint8_t *prow = g_interlace_buf + (size_t)y * (size_t)w;
+        uint8_t *prow = tv->interlace_buf + (size_t)y * (size_t)w;
 
         if (have_prev && (y & 1) == target_parity) {
             memcpy(tmp, row, (size_t)w);
@@ -782,8 +897,7 @@ static void apply_interlace_hell_plane(uint8_t *plane, int stride, int w, int h,
             corru_rotate_row(row, w, jit, tmp, (int)sizeof(tmp));
         }
     }
-    g_interlace_valid_len = needed;
-    pthread_mutex_unlock(&g_interlace_mutex);
+    tv->interlace_valid_len = needed;
 }
 
 void apply_mem_poison_planes(uint8_t *const planes[], const int strides[],
@@ -982,162 +1096,7 @@ static int audio_format_supported(enum AVSampleFormat fmt) {
            fmt == AV_SAMPLE_FMT_S32P || fmt == AV_SAMPLE_FMT_S32;
 }
 
-static inline float audio_step_pitch(int c, float x, double lag) {
-    if (c >= (int)AUDIO_MAX_CH) return x;
-    g_pitch_buf[c][g_pitch_write] = x;
-    double read_pos = (double)g_pitch_write - lag;
-    if (read_pos < 0.0) read_pos += (double)AUDIO_RING_CAP;
-    size_t idx0 = ((size_t)read_pos) & (AUDIO_RING_CAP - 1u);
-    size_t idx1 = (idx0 + 1u) & (AUDIO_RING_CAP - 1u);
-    float frac = (float)(read_pos - (double)(size_t)read_pos);
-    return g_pitch_buf[c][idx0] * (1.0f - frac) + g_pitch_buf[c][idx1] * frac;
-}
-
-static void audio_update_stutter_state(double stutter_strength) {
-    if (g_stutter_rem > 0) {
-        g_stutter_rem--;
-        g_stutter_grain_pos++;
-        if (g_stutter_grain_pos >= g_stutter_grain_len) {
-            g_stutter_grain_pos = 0;
-        }
-        return;
-    }
-
-    if (g_stutter_cooldown > 0) {
-        g_stutter_cooldown--;
-        g_stutter_mode = 0;
-        return;
-    }
-
-    uint64_t r = xorshift64(&g_audio_rng);
-    double prob = (double)(r & 0xFFFFu) / 65536.0;
-    if (prob < stutter_strength * 0.45) {
-        uint64_t r2 = xorshift64(&g_audio_rng);
-        int max_span = 512 + (int)(stutter_strength * 2048.0);
-        int glen = 192 + (int)(r2 % (uint64_t)max_span);
-        if (glen > (int)(AUDIO_STUTTER_CAP / 2u)) {
-            glen = (int)(AUDIO_STUTTER_CAP / 2u);
-        }
-        int repeats = 1 + (int)((r2 >> 16) % 3u);
-        int pick = (int)((r2 >> 24) % 100u);
-        g_stutter_grain_len = glen;
-        g_stutter_grain_pos = 0;
-        g_stutter_rem = glen * repeats;
-
-        if (pick < 45) {
-            g_stutter_mode = 1;
-            g_stutter_origin = (g_stutter_write + AUDIO_STUTTER_CAP - (size_t)glen) & (AUDIO_STUTTER_CAP - 1u);
-        } else if (pick < 80) {
-            g_stutter_mode = 2;
-            g_stutter_origin = (g_stutter_write + AUDIO_STUTTER_CAP - 1u) & (AUDIO_STUTTER_CAP - 1u);
-        } else {
-            size_t jump = 256u + (size_t)((r2 >> 32) % 3072u);
-            g_stutter_mode = 3;
-            g_stutter_origin = (g_stutter_write + AUDIO_STUTTER_CAP - jump) & (AUDIO_STUTTER_CAP - 1u);
-        }
-    } else {
-        g_stutter_mode = 0;
-        g_stutter_cooldown = 256 + (int)((r >> 16) & 511u);
-    }
-}
-
-static inline float audio_step_stutter(int c, float y) {
-    if (c >= (int)AUDIO_MAX_CH) return y;
-    g_stutter_buf[c][g_stutter_write] = y;
-    if (g_stutter_rem <= 0 || g_stutter_mode == 0) return y;
-
-    size_t idx;
-    if (g_stutter_mode == 2) {
-        idx = (g_stutter_origin + AUDIO_STUTTER_CAP - (size_t)g_stutter_grain_pos) & (AUDIO_STUTTER_CAP - 1u);
-    } else {
-        idx = (g_stutter_origin + (size_t)g_stutter_grain_pos) & (AUDIO_STUTTER_CAP - 1u);
-    }
-    return g_stutter_buf[c][idx];
-}
-
-static inline float audio_step_feedback(int c, float y, size_t tap1, size_t tap2,
-                                        float fb_gain, float wet_mix, float dry_w) {
-    if (c >= (int)AUDIO_MAX_CH) return y;
-    float delayed = g_fb_buf[c][tap1] * 0.72f + g_fb_buf[c][tap2] * 0.28f;
-    float fb_in = y + delayed * fb_gain;
-    g_fb_buf[c][g_fb_pos] = fast_tanhf(fb_in);
-    return y * dry_w + delayed * wet_mix;
-}
-
-static inline float audio_apply_fold(float y, float fs, float drive, float bias,
-                                     float fold_gain_pi2, uint16_t xor_mask) {
-    float driven = y * drive + bias;
-    float asym = (driven >= 0.0f) ? fast_tanhf(driven) : fast_tanhf(driven * 1.25f) * 0.85f;
-    float folded = fast_sinf(asym * fold_gain_pi2);
-
-    int16_t q = (int16_t)lrintf(clamp_f(folded, -1.0f, 1.0f) * 32767.0f);
-    int16_t q_xor = (int16_t)(((uint16_t)q) ^ xor_mask);
-    float fx = (float)q_xor * (1.0f / 32768.0f);
-    return y * (1.0f - fs) + fx * fs;
-}
-
-static void audio_update_reverse_state(double rev_strength) {
-    if (g_rev_rem > 0) {
-        g_rev_rem--;
-        g_rev_pos++;
-        return;
-    }
-    if (g_rev_cooldown > 0) {
-        g_rev_cooldown--;
-        return;
-    }
-    uint64_t r = xorshift64(&g_audio_rng);
-    double prob = (double)(r & 0xFFFFu) / 65536.0;
-    if (prob < rev_strength * 0.018) {
-        int len = 2048 + (int)((r >> 16) % (uint64_t)(2048 + (int)(rev_strength * 6144.0)));
-        if (len > (int)(AUDIO_REV_CAP / 2u)) len = (int)(AUDIO_REV_CAP / 2u);
-        g_rev_len = len;
-        g_rev_rem = len;
-        g_rev_pos = 0;
-        g_rev_origin = (g_rev_write + AUDIO_REV_CAP - 1u) & (AUDIO_REV_CAP - 1u);
-        g_rev_cooldown = 256 + (int)((1.0 - rev_strength) * 2048.0);
-    }
-}
-
-static inline float audio_step_reverse(int c, float y, int channels,
-                                       float rev_mix, float rev_pp_w) {
-    if (c >= (int)AUDIO_MAX_CH) return y;
-    g_rev_buf[c][g_rev_write] = y;
-    float out_v = y;
-
-    if (g_rev_rem > 0 && g_rev_len > 0) {
-        size_t rev_idx = (g_rev_origin + AUDIO_REV_CAP - (size_t)g_rev_pos) & (AUDIO_REV_CAP - 1u);
-        float rev_s = g_rev_buf[c][rev_idx];
-        out_v = y * (1.0f - rev_mix) + rev_s * rev_mix;
-    }
-
-    if (channels >= 2) {
-        int other = (c ^ 1) % channels;
-        size_t pp_delay = (c & 1) ? 5120u : 3072u;
-        size_t pp_idx = (g_rev_write + AUDIO_REV_CAP - pp_delay) & (AUDIO_REV_CAP - 1u);
-        out_v += g_rev_buf[other][pp_idx] * rev_pp_w;
-    }
-    return clamp_f(out_v, -1.0f, 1.0f);
-}
-
-static inline float audio_apply_clip(int c, float y, float drive, float bias,
-                                     float neg_lim, float bias_tanh_half,
-                                     float dry_w, float sub_w) {
-    float d = y * drive + bias;
-    float clipped = (d >= 0.0f) ? fast_tanhf(d) : ((d < neg_lim) ? neg_lim : d);
-    clipped -= bias_tanh_half;
-
-    if (c < (int)AUDIO_MAX_CH) {
-        int is_pos = (y >= 0.0f);
-        if (is_pos && !g_clip_prev_pos[c]) {
-            g_clip_sub_sign[c] = -g_clip_sub_sign[c];
-        }
-        g_clip_prev_pos[c] = is_pos;
-        float sub = fabsf(y) * g_clip_sub_sign[c];
-        clipped = clipped * dry_w + sub * sub_w;
-    }
-    return clamp_f(clipped, -1.0f, 1.0f);
-}
+#define CORRU_AUDIO_CHUNK 1024
 
 typedef struct {
     double drift_strength;
@@ -1190,188 +1149,548 @@ typedef struct {
     float stereo_bleed;
 } AudioPrecomp;
 
-static inline void audio_step_sample_state(const AudioPrecomp *p,
-                                           float *out_robot_mod,
-                                           float *out_lfo,
-                                           float *out_delayed,
-                                           int *out_hold_update) {
-    if (p->pitch_strength > 0.0) {
-        if (g_pitch_noise_cnt <= 0) {
-            uint64_t rn = xorshift64(&g_audio_rng);
-            float target_n = ((float)(rn & 0xFFFFu) * (1.0f / 32768.0f)) - 1.0f;
-            g_pitch_noise = g_pitch_noise * 0.65f + target_n * 0.35f;
-            g_pitch_noise_cnt = 128;
-        } else {
-            g_pitch_noise_cnt--;
-        }
-        double mod = 0.7 * (double)fast_sinf((float)g_pitch_lfo) + 0.3 * (double)g_pitch_noise;
-        g_pitch_lfo += p->pitch_lfo_step;
-        double rate_delta = p->pitch_strength * 0.18 * mod;
-        g_pitch_lag = g_pitch_lag - rate_delta + (256.0 - g_pitch_lag) * 0.002;
-        g_pitch_lag = clamp_d(g_pitch_lag, 1.0, (double)(AUDIO_RING_CAP - 4u));
-    }
-
-    if (p->stutter_strength > 0.0) {
-        audio_update_stutter_state(p->stutter_strength);
-    }
-    if (p->reverse_strength > 0.0) {
-        audio_update_reverse_state(p->reverse_strength);
-    }
-
-    float robot_mod = 1.0f;
-    if (p->robot_strength > 0.0) {
-        float car = fast_sinf((float)g_robot_phase);
-        float gate = (fast_sinf((float)(g_robot_phase * 0.25)) >= 0.0f)
-                         ? 1.0f
-                         : (1.0f - 0.85f * (float)p->robot_strength);
-        robot_mod = car * gate;
-        g_robot_phase += p->robot_step;
-    }
-
-    float lfo = 0.0f;
-    float delayed = 0.0f;
-    if (p->drift_strength > 0.0) {
-        lfo = fast_sinf((float)g_audio_phase);
-        g_audio_phase += p->phase_step;
-        size_t tap = (g_audio_ring_pos + AUDIO_RING_CAP - 1024u) & (AUDIO_RING_CAP - 1u);
-        delayed = g_audio_ring[tap];
-    }
-
-    *out_robot_mod = robot_mod;
-    *out_lfo = lfo;
-    *out_delayed = delayed;
-    *out_hold_update = (p->hold_n <= 1) || (g_audio_hold_pos == 0);
-}
-
-static inline float audio_process_channel(const AudioPrecomp *p, int c, int channels,
-                                          float x, float robot_mod, float lfo,
-                                          float delayed, int hold_update,
-                                          size_t fb_tap1, size_t fb_tap2) {
-    float y = x;
-
-    if (p->pitch_strength > 0.0) {
-        y = audio_step_pitch(c, y, g_pitch_lag);
-    }
-    if (p->stutter_strength > 0.0) {
-        y = audio_step_stutter(c, y);
-    }
-    if (p->reverse_strength > 0.0) {
-        y = audio_step_reverse(c, y, channels, p->rev_mix, p->rev_pp_w);
-    }
-    if (p->robot_strength > 0.0) {
-        y = y * (1.0f - p->robot_rmix) + (y * robot_mod) * p->robot_rmix;
-    }
-    if (p->drift_strength > 0.0) {
-        if (c == 0) {
-            g_audio_ring[g_audio_ring_pos] = x;
-        }
-        y = y * (1.0f - p->mod_depth + p->mod_depth * lfo) + p->echo_mix * delayed;
-        if (p->drift_crush_levels > 1.0f) {
-            y = roundf(y * p->drift_crush_levels) * p->inv_drift_crush;
-        }
-    }
-    if (p->feedback_strength > 0.0) {
-        y = audio_step_feedback(c, y, fb_tap1, fb_tap2, p->fb_gain, p->fb_wet, p->fb_dry_w);
-    }
-    if (p->fold_strength > 0.0) {
-        y = audio_apply_fold(y, p->fold_fs, p->fold_drive, p->fold_bias,
-                             p->fold_gain_pi2, p->fold_xor_mask);
-    }
-    if (p->clip_strength > 0.0) {
-        y = audio_apply_clip(c, y, p->clip_drive, p->clip_bias, p->clip_neg_lim,
-                             p->clip_bias_tanh_half, p->clip_dry_w, p->clip_sub_w);
-    }
-    if (p->crush_strength > 0.0) {
-        if (c < (int)AUDIO_MAX_CH) {
-            if (hold_update) {
-                g_audio_hold[c] = y;
-            } else if (p->hold_n > 1) {
-                y = g_audio_hold[c];
+static void audio_unpack_chunk(uint8_t *const *out, int offset, int n,
+                               enum AVSampleFormat fmt, int channels, int n_ch,
+                               float work[][CORRU_AUDIO_CHUNK]) {
+    switch (fmt) {
+    case AV_SAMPLE_FMT_FLTP:
+        for (int c = 0; c < n_ch; c++) {
+            const float *src = out[c] ? ((const float *)out[c]) + offset : NULL;
+            if (src) {
+                memcpy(work[c], src, (size_t)n * sizeof(float));
+            } else {
+                memset(work[c], 0, (size_t)n * sizeof(float));
             }
         }
-        if (p->crush_q_levels > 1.0f) {
-            y = roundf(y * p->crush_q_levels) * p->inv_crush_q_levels;
+        break;
+    case AV_SAMPLE_FMT_FLT: {
+        const float *src = out[0] ? ((const float *)out[0]) + (size_t)offset * (size_t)channels : NULL;
+        if (!src) {
+            for (int c = 0; c < n_ch; c++) memset(work[c], 0, (size_t)n * sizeof(float));
+            break;
         }
+        for (int s = 0; s < n; s++) {
+            const float *row = src + (size_t)s * (size_t)channels;
+            for (int c = 0; c < n_ch; c++) {
+                work[c][s] = row[c];
+            }
+        }
+        break;
     }
-    return y;
+    case AV_SAMPLE_FMT_S16P:
+        for (int c = 0; c < n_ch; c++) {
+            const int16_t *src = out[c] ? ((const int16_t *)out[c]) + offset : NULL;
+            if (!src) {
+                memset(work[c], 0, (size_t)n * sizeof(float));
+                continue;
+            }
+            for (int s = 0; s < n; s++) {
+                work[c][s] = (float)src[s] * (1.0f / 32768.0f);
+            }
+        }
+        break;
+    case AV_SAMPLE_FMT_S16: {
+        const int16_t *src = out[0] ? ((const int16_t *)out[0]) + (size_t)offset * (size_t)channels : NULL;
+        if (!src) {
+            for (int c = 0; c < n_ch; c++) memset(work[c], 0, (size_t)n * sizeof(float));
+            break;
+        }
+        for (int s = 0; s < n; s++) {
+            const int16_t *row = src + (size_t)s * (size_t)channels;
+            for (int c = 0; c < n_ch; c++) {
+                work[c][s] = (float)row[c] * (1.0f / 32768.0f);
+            }
+        }
+        break;
+    }
+    case AV_SAMPLE_FMT_S32P:
+        for (int c = 0; c < n_ch; c++) {
+            const int32_t *src = out[c] ? ((const int32_t *)out[c]) + offset : NULL;
+            if (!src) {
+                memset(work[c], 0, (size_t)n * sizeof(float));
+                continue;
+            }
+            for (int s = 0; s < n; s++) {
+                work[c][s] = (float)((double)src[s] * (1.0 / 2147483648.0));
+            }
+        }
+        break;
+    case AV_SAMPLE_FMT_S32: {
+        const int32_t *src = out[0] ? ((const int32_t *)out[0]) + (size_t)offset * (size_t)channels : NULL;
+        if (!src) {
+            for (int c = 0; c < n_ch; c++) memset(work[c], 0, (size_t)n * sizeof(float));
+            break;
+        }
+        for (int s = 0; s < n; s++) {
+            const int32_t *row = src + (size_t)s * (size_t)channels;
+            for (int c = 0; c < n_ch; c++) {
+                work[c][s] = (float)((double)row[c] * (1.0 / 2147483648.0));
+            }
+        }
+        break;
+    }
+    default:
+        break;
+    }
 }
 
-static inline void audio_advance_sample_state(const AudioPrecomp *p,
-                                              float *ch_buf, int channels) {
-    if (p->stereo_strength > 0.0 && channels >= 2) {
-        int n_ch = (channels < (int)AUDIO_MAX_CH) ? channels : (int)AUDIO_MAX_CH;
+static void audio_pack_chunk(uint8_t *const *out, int offset, int n,
+                             enum AVSampleFormat fmt, int channels, int n_ch,
+                             float work[][CORRU_AUDIO_CHUNK]) {
+    switch (fmt) {
+    case AV_SAMPLE_FMT_FLTP:
         for (int c = 0; c < n_ch; c++) {
-            g_stereo_buf[c][g_stereo_pos] = ch_buf[c];
+            float *dst = out[c] ? ((float *)out[c]) + offset : NULL;
+            if (!dst) continue;
+            for (int s = 0; s < n; s++) {
+                dst[s] = clamp_f(work[c][s], -1.0f, 1.0f);
+            }
         }
-        float lfo_s = 0.5f + 0.5f * fast_sinf((float)g_stereo_phase);
-        size_t skew = (size_t)(lfo_s * (float)p->stereo_strength * 180.0f);
+        break;
+    case AV_SAMPLE_FMT_FLT: {
+        float *dst = out[0] ? ((float *)out[0]) + (size_t)offset * (size_t)channels : NULL;
+        if (!dst) break;
+        for (int s = 0; s < n; s++) {
+            float *row = dst + (size_t)s * (size_t)channels;
+            for (int c = 0; c < n_ch; c++) {
+                row[c] = clamp_f(work[c][s], -1.0f, 1.0f);
+            }
+        }
+        break;
+    }
+    case AV_SAMPLE_FMT_S16P:
+        for (int c = 0; c < n_ch; c++) {
+            int16_t *dst = out[c] ? ((int16_t *)out[c]) + offset : NULL;
+            if (!dst) continue;
+            for (int s = 0; s < n; s++) {
+                dst[s] = (int16_t)lrintf(clamp_f(work[c][s], -1.0f, 1.0f) * 32767.0f);
+            }
+        }
+        break;
+    case AV_SAMPLE_FMT_S16: {
+        int16_t *dst = out[0] ? ((int16_t *)out[0]) + (size_t)offset * (size_t)channels : NULL;
+        if (!dst) break;
+        for (int s = 0; s < n; s++) {
+            int16_t *row = dst + (size_t)s * (size_t)channels;
+            for (int c = 0; c < n_ch; c++) {
+                row[c] = (int16_t)lrintf(clamp_f(work[c][s], -1.0f, 1.0f) * 32767.0f);
+            }
+        }
+        break;
+    }
+    case AV_SAMPLE_FMT_S32P:
+        for (int c = 0; c < n_ch; c++) {
+            int32_t *dst = out[c] ? ((int32_t *)out[c]) + offset : NULL;
+            if (!dst) continue;
+            for (int s = 0; s < n; s++) {
+                dst[s] = (int32_t)llrint((double)clamp_f(work[c][s], -1.0f, 1.0f) * 2147483647.0);
+            }
+        }
+        break;
+    case AV_SAMPLE_FMT_S32: {
+        int32_t *dst = out[0] ? ((int32_t *)out[0]) + (size_t)offset * (size_t)channels : NULL;
+        if (!dst) break;
+        for (int s = 0; s < n; s++) {
+            int32_t *row = dst + (size_t)s * (size_t)channels;
+            for (int c = 0; c < n_ch; c++) {
+                row[c] = (int32_t)llrint((double)clamp_f(work[c][s], -1.0f, 1.0f) * 2147483647.0);
+            }
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+static void audio_pass_pitch(CorruTlsAudioState *st, const AudioPrecomp *p,
+                             float work[][CORRU_AUDIO_CHUNK], int n_ch, int n) {
+    size_t idx0_arr[CORRU_AUDIO_CHUNK];
+    size_t idx1_arr[CORRU_AUDIO_CHUNK];
+    float frac_arr[CORRU_AUDIO_CHUNK];
+    size_t write_arr[CORRU_AUDIO_CHUNK];
+
+    size_t wpos = st->pitch_write;
+    for (int s = 0; s < n; s++) {
+        if (st->pitch_noise_cnt <= 0) {
+            uint64_t rn = xorshift64(&st->rng);
+            float target_n = ((float)(rn & 0xFFFFu) * (1.0f / 32768.0f)) - 1.0f;
+            st->pitch_noise = st->pitch_noise * 0.65f + target_n * 0.35f;
+            st->pitch_noise_cnt = 128;
+        } else {
+            st->pitch_noise_cnt--;
+        }
+        double mod = 0.7 * (double)fast_sinf((float)st->pitch_lfo) + 0.3 * (double)st->pitch_noise;
+        st->pitch_lfo += p->pitch_lfo_step;
+        double rate_delta = p->pitch_strength * 0.18 * mod;
+        st->pitch_lag = st->pitch_lag - rate_delta + (256.0 - st->pitch_lag) * 0.002;
+        st->pitch_lag = clamp_d(st->pitch_lag, 1.0, (double)(AUDIO_RING_CAP - 4u));
+
+        double read_pos = (double)wpos - st->pitch_lag;
+        if (read_pos < 0.0) read_pos += (double)AUDIO_RING_CAP;
+        size_t i0 = ((size_t)read_pos) & (AUDIO_RING_CAP - 1u);
+        write_arr[s] = wpos;
+        idx0_arr[s] = i0;
+        idx1_arr[s] = (i0 + 1u) & (AUDIO_RING_CAP - 1u);
+        frac_arr[s] = (float)(read_pos - (double)(size_t)read_pos);
+        wpos = (wpos + 1u) & (AUDIO_RING_CAP - 1u);
+    }
+    st->pitch_write = wpos;
+
+    for (int c = 0; c < n_ch; c++) {
+        float *pbuf = st->pitch_buf[c];
+        float *w = work[c];
+        for (int s = 0; s < n; s++) {
+            pbuf[write_arr[s]] = w[s];
+            float f = frac_arr[s];
+            w[s] = pbuf[idx0_arr[s]] * (1.0f - f) + pbuf[idx1_arr[s]] * f;
+        }
+    }
+}
+
+static void audio_update_stutter_state(CorruTlsAudioState *st, double stutter_strength) {
+    if (st->stutter_rem > 0) {
+        st->stutter_rem--;
+        st->stutter_grain_pos++;
+        if (st->stutter_grain_pos >= st->stutter_grain_len) {
+            st->stutter_grain_pos = 0;
+        }
+        return;
+    }
+
+    if (st->stutter_cooldown > 0) {
+        st->stutter_cooldown--;
+        st->stutter_mode = 0;
+        return;
+    }
+
+    uint64_t r = xorshift64(&st->rng);
+    double prob = (double)(r & 0xFFFFu) / 65536.0;
+    if (prob < stutter_strength * 0.45) {
+        uint64_t r2 = xorshift64(&st->rng);
+        int max_span = 512 + (int)(stutter_strength * 2048.0);
+        int glen = 192 + (int)(r2 % (uint64_t)max_span);
+        if (glen > (int)(AUDIO_STUTTER_CAP / 2u)) {
+            glen = (int)(AUDIO_STUTTER_CAP / 2u);
+        }
+        int repeats = 1 + (int)((r2 >> 16) % 3u);
+        int pick = (int)((r2 >> 24) % 100u);
+        st->stutter_grain_len = glen;
+        st->stutter_grain_pos = 0;
+        st->stutter_rem = glen * repeats;
+
+        if (pick < 45) {
+            st->stutter_mode = 1;
+            st->stutter_origin = (st->stutter_write + AUDIO_STUTTER_CAP - (size_t)glen) & (AUDIO_STUTTER_CAP - 1u);
+        } else if (pick < 80) {
+            st->stutter_mode = 2;
+            st->stutter_origin = (st->stutter_write + AUDIO_STUTTER_CAP - 1u) & (AUDIO_STUTTER_CAP - 1u);
+        } else {
+            size_t jump = 256u + (size_t)((r2 >> 32) % 3072u);
+            st->stutter_mode = 3;
+            st->stutter_origin = (st->stutter_write + AUDIO_STUTTER_CAP - jump) & (AUDIO_STUTTER_CAP - 1u);
+        }
+    } else {
+        st->stutter_mode = 0;
+        st->stutter_cooldown = 256 + (int)((r >> 16) & 511u);
+    }
+}
+
+static void audio_pass_stutter(CorruTlsAudioState *st, const AudioPrecomp *p,
+                               float work[][CORRU_AUDIO_CHUNK], int n_ch, int n) {
+    for (int s = 0; s < n; s++) {
+        audio_update_stutter_state(st, p->stutter_strength);
+        size_t wpos = st->stutter_write;
+        for (int c = 0; c < n_ch; c++) {
+            st->stutter_buf[c][wpos] = work[c][s];
+        }
+        if (st->stutter_rem > 0 && st->stutter_mode != 0) {
+            size_t idx = (st->stutter_mode == 2)
+                ? ((st->stutter_origin + AUDIO_STUTTER_CAP - (size_t)st->stutter_grain_pos) & (AUDIO_STUTTER_CAP - 1u))
+                : ((st->stutter_origin + (size_t)st->stutter_grain_pos) & (AUDIO_STUTTER_CAP - 1u));
+            for (int c = 0; c < n_ch; c++) {
+                work[c][s] = st->stutter_buf[c][idx];
+            }
+        }
+        st->stutter_write = (wpos + 1u) & (AUDIO_STUTTER_CAP - 1u);
+    }
+}
+
+static void audio_update_reverse_state(CorruTlsAudioState *st, double rev_strength) {
+    if (st->rev_rem > 0) {
+        st->rev_rem--;
+        st->rev_pos++;
+        return;
+    }
+    if (st->rev_cooldown > 0) {
+        st->rev_cooldown--;
+        return;
+    }
+    uint64_t r = xorshift64(&st->rng);
+    double prob = (double)(r & 0xFFFFu) / 65536.0;
+    if (prob < rev_strength * 0.018) {
+        int len = 2048 + (int)((r >> 16) % (uint64_t)(2048 + (int)(rev_strength * 6144.0)));
+        if (len > (int)(AUDIO_REV_CAP / 2u)) len = (int)(AUDIO_REV_CAP / 2u);
+        st->rev_len = len;
+        st->rev_rem = len;
+        st->rev_pos = 0;
+        st->rev_origin = (st->rev_write + AUDIO_REV_CAP - 1u) & (AUDIO_REV_CAP - 1u);
+        st->rev_cooldown = 256 + (int)((1.0 - rev_strength) * 2048.0);
+    }
+}
+
+static void audio_pass_reverse(CorruTlsAudioState *st, const AudioPrecomp *p,
+                               float work[][CORRU_AUDIO_CHUNK], int n_ch, int channels, int n) {
+    float rev_mix = p->rev_mix;
+    float inv_rev_mix = 1.0f - rev_mix;
+    float rev_pp_w = p->rev_pp_w;
+
+    for (int s = 0; s < n; s++) {
+        audio_update_reverse_state(st, p->reverse_strength);
+        size_t wpos = st->rev_write;
+        for (int c = 0; c < n_ch; c++) {
+            st->rev_buf[c][wpos] = work[c][s];
+        }
+        int active = (st->rev_rem > 0 && st->rev_len > 0);
+        size_t rev_idx = active
+            ? ((st->rev_origin + AUDIO_REV_CAP - (size_t)st->rev_pos) & (AUDIO_REV_CAP - 1u))
+            : 0u;
+        for (int c = 0; c < n_ch; c++) {
+            float y = work[c][s];
+            float out_v = active ? (y * inv_rev_mix + st->rev_buf[c][rev_idx] * rev_mix) : y;
+            if (channels >= 2) {
+                int other = (c ^ 1) % channels;
+                if (other < n_ch) {
+                    size_t pp_delay = (c & 1) ? 5120u : 3072u;
+                    size_t pp_idx = (wpos + AUDIO_REV_CAP - pp_delay) & (AUDIO_REV_CAP - 1u);
+                    out_v += st->rev_buf[other][pp_idx] * rev_pp_w;
+                }
+            }
+            work[c][s] = clamp_f(out_v, -1.0f, 1.0f);
+        }
+        st->rev_write = (wpos + 1u) & (AUDIO_REV_CAP - 1u);
+    }
+}
+
+static void audio_pass_robot(CorruTlsAudioState *st, const AudioPrecomp *p,
+                             float work[][CORRU_AUDIO_CHUNK], int n_ch, int n) {
+    float gain_arr[CORRU_AUDIO_CHUNK];
+    float rmix = p->robot_rmix;
+    float one_m = 1.0f - rmix;
+    float gate_low = 1.0f - 0.85f * (float)p->robot_strength;
+    double phase = st->robot_phase;
+    double step = p->robot_step;
+
+    for (int s = 0; s < n; s++) {
+        float car = fast_sinf((float)phase);
+        float gate = (fast_sinf((float)(phase * 0.25)) >= 0.0f) ? 1.0f : gate_low;
+        gain_arr[s] = one_m + (car * gate) * rmix;
+        phase += step;
+    }
+    st->robot_phase = phase;
+
+    for (int c = 0; c < n_ch; c++) {
+        float *w = work[c];
+        for (int s = 0; s < n; s++) {
+            w[s] *= gain_arr[s];
+        }
+    }
+}
+
+static void audio_pass_drift(CorruTlsAudioState *st, const AudioPrecomp *p,
+                             float work[][CORRU_AUDIO_CHUNK], const float *ch0_in,
+                             int n_ch, int n) {
+    float gain_arr[CORRU_AUDIO_CHUNK];
+    float add_arr[CORRU_AUDIO_CHUNK];
+    float base_m = 1.0f - p->mod_depth;
+    float mod_d = p->mod_depth;
+    float echo_m = p->echo_mix;
+    double phase = st->audio_phase;
+    double step = p->phase_step;
+    size_t rpos = st->audio_ring_pos;
+
+    for (int s = 0; s < n; s++) {
+        float lfo = fast_sinf((float)phase);
+        phase += step;
+        size_t tap = (rpos + AUDIO_RING_CAP - 1024u) & (AUDIO_RING_CAP - 1u);
+        float delayed = st->audio_ring[tap];
+        st->audio_ring[rpos] = ch0_in[s];
+        rpos = (rpos + 1u) & (AUDIO_RING_CAP - 1u);
+        gain_arr[s] = base_m + mod_d * lfo;
+        add_arr[s] = echo_m * delayed;
+    }
+    st->audio_phase = phase;
+    st->audio_ring_pos = rpos;
+
+    if (p->drift_crush_levels > 1.0f) {
+        float lvl = p->drift_crush_levels;
+        float inv_lvl = p->inv_drift_crush;
+        for (int c = 0; c < n_ch; c++) {
+            float *w = work[c];
+            for (int s = 0; s < n; s++) {
+                float y = w[s] * gain_arr[s] + add_arr[s];
+                w[s] = roundf(y * lvl) * inv_lvl;
+            }
+        }
+    } else {
+        for (int c = 0; c < n_ch; c++) {
+            float *w = work[c];
+            for (int s = 0; s < n; s++) {
+                w[s] = w[s] * gain_arr[s] + add_arr[s];
+            }
+        }
+    }
+}
+
+static void audio_pass_feedback(CorruTlsAudioState *st, const AudioPrecomp *p,
+                                float work[][CORRU_AUDIO_CHUNK], int n_ch, int n) {
+    float fb_gain = p->fb_gain;
+    float wet_mix = p->fb_wet;
+    float dry_w = p->fb_dry_w;
+    size_t d1 = p->fb_delay;
+    size_t d2 = (d1 * 3u) / 2u;
+    size_t pos_init = st->fb_pos;
+
+    for (int c = 0; c < n_ch; c++) {
+        float *fbuf = st->fb_buf[c];
+        float *w = work[c];
+        size_t pos = pos_init;
+        for (int s = 0; s < n; s++) {
+            size_t tap1 = (pos + AUDIO_FB_CAP - d1) & (AUDIO_FB_CAP - 1u);
+            size_t tap2 = (pos + AUDIO_FB_CAP - d2) & (AUDIO_FB_CAP - 1u);
+            float delayed = fbuf[tap1] * 0.72f + fbuf[tap2] * 0.28f;
+            float y = w[s];
+            fbuf[pos] = fast_tanhf(y + delayed * fb_gain);
+            w[s] = y * dry_w + delayed * wet_mix;
+            pos = (pos + 1u) & (AUDIO_FB_CAP - 1u);
+        }
+    }
+    st->fb_pos = (pos_init + (size_t)n) & (AUDIO_FB_CAP - 1u);
+}
+
+static void audio_pass_fold(const AudioPrecomp *p,
+                            float work[][CORRU_AUDIO_CHUNK], int n_ch, int n) {
+    float fs = p->fold_fs;
+    float inv_fs = 1.0f - fs;
+    float drive = p->fold_drive;
+    float bias = p->fold_bias;
+    float gain_pi2 = p->fold_gain_pi2;
+    uint16_t xor_mask = p->fold_xor_mask;
+
+    for (int c = 0; c < n_ch; c++) {
+        float *w = work[c];
+        for (int s = 0; s < n; s++) {
+            float y = w[s];
+            float driven = y * drive + bias;
+            float asym = (driven >= 0.0f) ? fast_tanhf(driven) : fast_tanhf(driven * 1.25f) * 0.85f;
+            float folded = fast_sinf(asym * gain_pi2);
+            int16_t q = (int16_t)lrintf(clamp_f(folded, -1.0f, 1.0f) * 32767.0f);
+            int16_t q_xor = (int16_t)(((uint16_t)q) ^ xor_mask);
+            float fx = (float)q_xor * (1.0f / 32768.0f);
+            w[s] = y * inv_fs + fx * fs;
+        }
+    }
+}
+
+static void audio_pass_clip(CorruTlsAudioState *st, const AudioPrecomp *p,
+                            float work[][CORRU_AUDIO_CHUNK], int n_ch, int n) {
+    float drive = p->clip_drive;
+    float bias = p->clip_bias;
+    float neg_lim = p->clip_neg_lim;
+    float bth = p->clip_bias_tanh_half;
+    float dry_w = p->clip_dry_w;
+    float sub_w = p->clip_sub_w;
+
+    for (int c = 0; c < n_ch; c++) {
+        float *w = work[c];
+        int prev_pos = st->clip_prev_pos[c];
+        float sub_sign = st->clip_sub_sign[c];
+        for (int s = 0; s < n; s++) {
+            float y = w[s];
+            float d = y * drive + bias;
+            float clipped = (d >= 0.0f) ? fast_tanhf(d) : ((d < neg_lim) ? neg_lim : d);
+            clipped -= bth;
+            int is_pos = (y >= 0.0f);
+            if (is_pos && !prev_pos) {
+                sub_sign = -sub_sign;
+            }
+            prev_pos = is_pos;
+            float sub = fabsf(y) * sub_sign;
+            w[s] = clamp_f(clipped * dry_w + sub * sub_w, -1.0f, 1.0f);
+        }
+        st->clip_prev_pos[c] = prev_pos;
+        st->clip_sub_sign[c] = sub_sign;
+    }
+}
+
+static void audio_pass_crush(CorruTlsAudioState *st, const AudioPrecomp *p,
+                             float work[][CORRU_AUDIO_CHUNK], int n_ch, int n) {
+    int hold_n = p->hold_n;
+    if (hold_n > 1) {
+        int hpos = st->audio_hold_pos;
+        for (int s = 0; s < n; s++) {
+            if (hpos == 0) {
+                for (int c = 0; c < n_ch; c++) {
+                    st->audio_hold[c] = work[c][s];
+                }
+            } else {
+                for (int c = 0; c < n_ch; c++) {
+                    work[c][s] = st->audio_hold[c];
+                }
+            }
+            hpos++;
+            if (hpos >= hold_n) hpos = 0;
+        }
+        st->audio_hold_pos = hpos;
+    }
+
+    if (p->crush_q_levels > 1.0f) {
+        float ql = p->crush_q_levels;
+        float inv_ql = p->inv_crush_q_levels;
+        for (int c = 0; c < n_ch; c++) {
+            float *w = work[c];
+            for (int s = 0; s < n; s++) {
+                w[s] = roundf(w[s] * ql) * inv_ql;
+            }
+        }
+    }
+}
+
+static void audio_pass_stereo(CorruTlsAudioState *st, const AudioPrecomp *p,
+                              float work[][CORRU_AUDIO_CHUNK], int n_ch, int n) {
+    float s_str = (float)p->stereo_strength;
+    float bleed = p->stereo_bleed;
+    float inv_bleed = 1.0f - bleed;
+    double phase = st->stereo_phase;
+    double step = p->stereo_step;
+    size_t spos = st->stereo_pos;
+    int inv_check = (p->stereo_strength > 0.35);
+    float inv_thresh = (float)(1.0 - (p->stereo_strength - 0.35) * 1.4);
+
+    for (int s = 0; s < n; s++) {
+        for (int c = 0; c < n_ch; c++) {
+            st->stereo_buf[c][spos] = work[c][s];
+        }
+        float lfo_s = 0.5f + 0.5f * fast_sinf((float)phase);
+        size_t skew = (size_t)(lfo_s * s_str * 180.0f);
         if (skew >= AUDIO_STEREO_CAP) skew = AUDIO_STEREO_CAP - 1u;
-        size_t tap = (g_stereo_pos + AUDIO_STEREO_CAP - skew) & (AUDIO_STEREO_CAP - 1u);
-        float phase_wobble = 1.0f - (float)p->stereo_strength * (1.0f - fast_cosf((float)(g_stereo_phase * 0.37)));
-        float inv = (p->stereo_strength > 0.35 &&
-                     fast_sinf((float)(g_stereo_phase * 0.23)) > (float)(1.0 - (p->stereo_strength - 0.35) * 1.4))
-                        ? -1.0f
-                        : 1.0f;
-        float bleed = p->stereo_bleed;
+        size_t tap = (spos + AUDIO_STEREO_CAP - skew) & (AUDIO_STEREO_CAP - 1u);
+        float phase_wobble = 1.0f - s_str * (1.0f - fast_cosf((float)(phase * 0.37)));
+        float inv = (inv_check && fast_sinf((float)(phase * 0.23)) > inv_thresh) ? -1.0f : 1.0f;
+        float r_scale = phase_wobble * inv;
 
         for (int c = 0; c + 1 < n_ch; c += 2) {
-            float l_in = ch_buf[c];
-            float r_in = g_stereo_buf[c + 1][tap] * phase_wobble * inv;
-            ch_buf[c] = l_in * (1.0f - bleed) + r_in * bleed;
-            ch_buf[c + 1] = r_in * (1.0f - bleed) + l_in * bleed;
+            float l_in = work[c][s];
+            float r_in = st->stereo_buf[c + 1][tap] * r_scale;
+            work[c][s] = l_in * inv_bleed + r_in * bleed;
+            work[c + 1][s] = r_in * inv_bleed + l_in * bleed;
         }
-        g_stereo_pos = (g_stereo_pos + 1u) & (AUDIO_STEREO_CAP - 1u);
-        g_stereo_phase += p->stereo_step;
+        spos = (spos + 1u) & (AUDIO_STEREO_CAP - 1u);
+        phase += step;
     }
-
-    if (p->pitch_strength > 0.0) {
-        g_pitch_write = (g_pitch_write + 1u) & (AUDIO_RING_CAP - 1u);
-    }
-    if (p->stutter_strength > 0.0) {
-        g_stutter_write = (g_stutter_write + 1u) & (AUDIO_STUTTER_CAP - 1u);
-    }
-    if (p->reverse_strength > 0.0) {
-        g_rev_write = (g_rev_write + 1u) & (AUDIO_REV_CAP - 1u);
-    }
-    if (p->drift_strength > 0.0) {
-        g_audio_ring_pos = (g_audio_ring_pos + 1u) & (AUDIO_RING_CAP - 1u);
-    }
-    if (p->feedback_strength > 0.0) {
-        g_fb_pos = (g_fb_pos + 1u) & (AUDIO_FB_CAP - 1u);
-    }
-    if (p->hold_n > 1) {
-        g_audio_hold_pos = (g_audio_hold_pos + 1) % p->hold_n;
-    }
+    st->stereo_pos = spos;
+    st->stereo_phase = phase;
 }
-
-#define CORRU_RUN_AUDIO_FMT(READ_EXPR, WRITE_STMT) \
-    do { \
-        for (int s = 0; s < nb_samples; s++) { \
-            float robot_mod, lfo, delayed; \
-            int hold_update; \
-            audio_step_sample_state(&p, &robot_mod, &lfo, &delayed, &hold_update); \
-            size_t fb_tap1 = (g_fb_pos + AUDIO_FB_CAP - p.fb_delay) & (AUDIO_FB_CAP - 1u); \
-            size_t fb_tap2 = (g_fb_pos + AUDIO_FB_CAP - ((p.fb_delay * 3u) / 2u)) & (AUDIO_FB_CAP - 1u); \
-            float ch_buf[AUDIO_MAX_CH]; \
-            for (int c = 0; c < channels; c++) { \
-                float x = (READ_EXPR); \
-                float y = audio_process_channel(&p, c, channels, x, robot_mod, lfo, \
-                                                delayed, hold_update, fb_tap1, fb_tap2); \
-                if (c < (int)AUDIO_MAX_CH) { \
-                    ch_buf[c] = y; \
-                } else { \
-                    float clamped = clamp_f(y, -1.0f, 1.0f); \
-                    WRITE_STMT; \
-                } \
-            } \
-            audio_advance_sample_state(&p, ch_buf, channels); \
-            int n_write = (channels < (int)AUDIO_MAX_CH) ? channels : (int)AUDIO_MAX_CH; \
-            for (int c = 0; c < n_write; c++) { \
-                float clamped = clamp_f(ch_buf[c], -1.0f, 1.0f); \
-                WRITE_STMT; \
-            } \
-        } \
-    } while (0)
 
 void corru_apply_audio_buffers(const CorruConfig *cfg,
                                uint8_t *const *out, int nb_samples,
@@ -1401,6 +1720,9 @@ void corru_apply_audio_buffers(const CorruConfig *cfg,
         p.reverse_strength <= 0.0 && p.clip_strength <= 0.0) {
         return;
     }
+
+    CorruTlsAudioState *st = get_tls_audio();
+    if (!st) return;
 
     p.mod_depth = (float)clamp_d(p.drift_strength * 0.30, 0.0, 0.5);
     p.echo_mix = (float)clamp_d(p.drift_strength * 0.28, 0.0, 0.45);
@@ -1442,61 +1764,48 @@ void corru_apply_audio_buffers(const CorruConfig *cfg,
 
     p.stereo_bleed = (float)(p.stereo_strength * 0.55);
 
-    pthread_mutex_lock(&g_audio_mutex);
+    int n_ch = (channels < (int)AUDIO_MAX_CH) ? channels : (int)AUDIO_MAX_CH;
+    int need_ch0_save = (p.drift_strength > 0.0) &&
+                        (p.pitch_strength > 0.0 || p.stutter_strength > 0.0 ||
+                         p.reverse_strength > 0.0 || p.robot_strength > 0.0);
 
-    switch (fmt) {
-    case AV_SAMPLE_FMT_FLTP:
-        CORRU_RUN_AUDIO_FMT(
-            out[c] ? ((const float *)out[c])[s] : 0.0f,
-            if (out[c]) ((float *)out[c])[s] = clamped
-        );
-        break;
-    case AV_SAMPLE_FMT_FLT:
-        CORRU_RUN_AUDIO_FMT(
-            out[0] ? ((const float *)out[0])[s * channels + c] : 0.0f,
-            if (out[0]) ((float *)out[0])[s * channels + c] = clamped
-        );
-        break;
-    case AV_SAMPLE_FMT_S16P:
-        CORRU_RUN_AUDIO_FMT(
-            out[c] ? (float)((const int16_t *)out[c])[s] * (1.0f / 32768.0f) : 0.0f,
-            if (out[c]) ((int16_t *)out[c])[s] = (int16_t)lrintf(clamped * 32767.0f)
-        );
-        break;
-    case AV_SAMPLE_FMT_S16:
-        CORRU_RUN_AUDIO_FMT(
-            out[0] ? (float)((const int16_t *)out[0])[s * channels + c] * (1.0f / 32768.0f) : 0.0f,
-            if (out[0]) ((int16_t *)out[0])[s * channels + c] = (int16_t)lrintf(clamped * 32767.0f)
-        );
-        break;
-    case AV_SAMPLE_FMT_S32P:
-        CORRU_RUN_AUDIO_FMT(
-            out[c] ? (float)((double)((const int32_t *)out[c])[s] * (1.0 / 2147483648.0)) : 0.0f,
-            if (out[c]) ((int32_t *)out[c])[s] = (int32_t)llrint((double)clamped * 2147483647.0)
-        );
-        break;
-    case AV_SAMPLE_FMT_S32:
-        CORRU_RUN_AUDIO_FMT(
-            out[0] ? (float)((double)((const int32_t *)out[0])[s * channels + c] * (1.0 / 2147483648.0)) : 0.0f,
-            if (out[0]) ((int32_t *)out[0])[s * channels + c] = (int32_t)llrint((double)clamped * 2147483647.0)
-        );
-        break;
-    default:
-        break;
+    float work[AUDIO_MAX_CH][CORRU_AUDIO_CHUNK];
+    float ch0_orig[CORRU_AUDIO_CHUNK];
+
+    for (int off = 0; off < nb_samples; off += CORRU_AUDIO_CHUNK) {
+        int n = (nb_samples - off < CORRU_AUDIO_CHUNK) ? (nb_samples - off) : CORRU_AUDIO_CHUNK;
+        audio_unpack_chunk(out, off, n, fmt, channels, n_ch, work);
+
+        const float *ch0_for_drift = work[0];
+        if (need_ch0_save) {
+            memcpy(ch0_orig, work[0], (size_t)n * sizeof(float));
+            ch0_for_drift = ch0_orig;
+        }
+
+        if (p.pitch_strength > 0.0)    audio_pass_pitch(st, &p, work, n_ch, n);
+        if (p.stutter_strength > 0.0)  audio_pass_stutter(st, &p, work, n_ch, n);
+        if (p.reverse_strength > 0.0)  audio_pass_reverse(st, &p, work, n_ch, channels, n);
+        if (p.robot_strength > 0.0)    audio_pass_robot(st, &p, work, n_ch, n);
+        if (p.drift_strength > 0.0)    audio_pass_drift(st, &p, work, ch0_for_drift, n_ch, n);
+        if (p.feedback_strength > 0.0) audio_pass_feedback(st, &p, work, n_ch, n);
+        if (p.fold_strength > 0.0)     audio_pass_fold(&p, work, n_ch, n);
+        if (p.clip_strength > 0.0)     audio_pass_clip(st, &p, work, n_ch, n);
+        if (p.crush_strength > 0.0)    audio_pass_crush(st, &p, work, n_ch, n);
+        if (p.stereo_strength > 0.0 && n_ch >= 2) audio_pass_stereo(st, &p, work, n_ch, n);
+
+        audio_pack_chunk(out, off, n, fmt, channels, n_ch, work);
     }
 
-    if (g_audio_phase > 2.0 * M_PI * 1000.0) {
-        g_audio_phase = fmod(g_audio_phase, 2.0 * M_PI);
+    if (st->audio_phase > 2.0 * M_PI * 1000.0) {
+        st->audio_phase = fmod(st->audio_phase, 2.0 * M_PI);
     }
-    if (g_pitch_lfo > 2.0 * M_PI * 1000.0) {
-        g_pitch_lfo = fmod(g_pitch_lfo, 2.0 * M_PI);
+    if (st->pitch_lfo > 2.0 * M_PI * 1000.0) {
+        st->pitch_lfo = fmod(st->pitch_lfo, 2.0 * M_PI);
     }
-    if (g_stereo_phase > 2.0 * M_PI * 1000.0) {
-        g_stereo_phase = fmod(g_stereo_phase, 2.0 * M_PI);
+    if (st->stereo_phase > 2.0 * M_PI * 1000.0) {
+        st->stereo_phase = fmod(st->stereo_phase, 2.0 * M_PI);
     }
-    if (g_robot_phase > 2.0 * M_PI * 1000.0) {
-        g_robot_phase = fmod(g_robot_phase, 2.0 * M_PI);
+    if (st->robot_phase > 2.0 * M_PI * 1000.0) {
+        st->robot_phase = fmod(st->robot_phase, 2.0 * M_PI);
     }
-
-    pthread_mutex_unlock(&g_audio_mutex);
 }

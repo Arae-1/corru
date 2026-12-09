@@ -3,7 +3,8 @@
  * filtering, global keyframe controls, and preset/randomize application.
  */
 
-import { el, clamp, round2 } from "./dom.js";
+import { el, clamp, round2, showToast } from "./dom.js";
+import { emit } from "./bus.js";
 import { LIVE_FX_HOOK_KEYS } from "./webglFx.js";
 import {
   state,
@@ -17,45 +18,10 @@ import {
   totalDuration,
 } from "./state.js";
 
-export const HOOK_DEFS = [
-  { key: "chroma_shift", label: "Chroma Shift", env: "CORRU_CHROMA_SHIFT", max: 2.0, group: "video", desc: "Chroma plane horizontal/vertical offset shift." },
-  { key: "luma_quant", label: "Luma Posterize", env: "CORRU_LUMA_QUANT", max: 1.0, group: "video", desc: "Luma quantization bitcrush." },
-  { key: "color_matrix", label: "Color Matrix Skew", env: "CORRU_COLOR_MATRIX", max: 1.0, group: "video", desc: "YUV color matrix warp and channel skew." },
-  { key: "slice_jitter", label: "Slice Jitter", env: "CORRU_SLICE_JITTER", max: 1.0, group: "video", desc: "Horizontal slice displacement jitter." },
-  { key: "temporal_echo", label: "Temporal Echo", env: "CORRU_TEMPORAL_ECHO", max: 1.0, group: "video", desc: "Previous-frame echo blend." },
-  { key: "bitplane_rot", label: "Bitplane Rot", env: "CORRU_BITPLANE_ROT", max: 1.0, group: "video", desc: "Bitplane XOR and bitmask corruption." },
-  { key: "block_scramble", label: "Macroblock Scramble", env: "CORRU_BLOCK_SCRAMBLE", max: 1.0, group: "video", desc: "Macroblock spatial swap and scramble." },
-  { key: "scanline_tear", label: "VHS Scanline Tear", env: "CORRU_SCANLINE_TEAR", max: 1.0, group: "video", desc: "Horizontal scanline wave and tear." },
-  { key: "frame_chaos", label: "Frame Drop/Freeze", env: "CORRU_FRAME_CHAOS", max: 1.0, group: "video", desc: "Video frame freeze and drop/skip." },
-  { key: "header_pts", label: "Timestamp Jitter", env: "CORRU_HEADER_PTS", max: 1.0, group: "stream", desc: "Packet and frame PTS timestamp jitter." },
-  { key: "header_meta", label: "Header & Color Tags", env: "CORRU_HEADER_META", max: 1.0, group: "stream", desc: "Color metadata, container metadata, and keyframe flag skew." },
-  { key: "audio_drift", label: "Audio Wow/Flutter", env: "CORRU_AUDIO_DRIFT", max: 1.0, group: "audio", desc: "Audio sample timing and phase drift." },
-  { key: "audio_crush", label: "Audio Bitcrush", env: "CORRU_AUDIO_CRUSH", max: 1.0, group: "audio", desc: "Audio sample-hold and bit-depth crush." },
-  { key: "audio_stutter", label: "Tape Stutter", env: "CORRU_AUDIO_STUTTER", max: 1.0, group: "audio", desc: "Micro-buffer stutter, skip, and reverse-grain." },
-  { key: "audio_feedback", label: "Resonant Comb Delay", env: "CORRU_AUDIO_FEEDBACK", max: 1.0, group: "audio", desc: "Comb-filter feedback delay." },
-  { key: "audio_fold", label: "Wavefolder Overdrive", env: "CORRU_AUDIO_FOLD", max: 1.0, group: "audio", desc: "Wavefolder, asymmetric overdrive, and bit-XOR." },
-  { key: "audio_stereo", label: "Stereo Phase Skew", env: "CORRU_AUDIO_STEREO", max: 1.0, group: "audio", desc: "Stereo phase wobble, cross-bleed, and delay skew." },
-  { key: "audio_pitch", label: "Tape Chew Pitch", env: "CORRU_AUDIO_PITCH", max: 1.0, group: "audio", desc: "Varispeed pitch wobble." },
-  { key: "packet_nibble", label: "Packet Byte Nibble", env: "CORRU_PACKET_NIBBLE", max: 1.0, group: "stream", desc: "Encoded packet nibble flip." },
-  { key: "chroma_swap", label: "Chroma Swap", env: "CORRU_CHROMA_SWAP", max: 1.0, group: "video", desc: "Chroma plane swap, rotation, and luma bleed." },
-  { key: "feedback_trail", label: "Feedback Trail", env: "CORRU_FEEDBACK_TRAIL", max: 1.0, group: "video", desc: "Nonlinear bright-pixel feedback persistence and smear." },
-  { key: "edge_ring", label: "DCT Edge Ring", env: "CORRU_EDGE_RING", max: 1.0, group: "video", desc: "8x8 block boundary discontinuity and edge ringing." },
-  { key: "pixel_melt", label: "Gravity Pixel Melt", env: "CORRU_PIXEL_MELT", max: 1.0, group: "video", desc: "Luma-driven pixel gravity drip." },
-  { key: "interlace_hell", label: "Interlace Comb", env: "CORRU_INTERLACE_HELL", max: 1.0, group: "video", desc: "Alternating row temporal mixing and field jitter." },
-  { key: "audio_robot", label: "Robot Vocoder", env: "CORRU_AUDIO_ROBOT", max: 1.0, group: "audio", desc: "Periodic ring modulation and square-wave gating." },
-  { key: "audio_reverse", label: "Backwards Tape", env: "CORRU_AUDIO_REVERSE", max: 1.0, group: "audio", desc: "Intermittent reverse-tape burst and stereo ping-pong echo." },
-  { key: "audio_clip", label: "Sub-Harmonic Clip", env: "CORRU_AUDIO_CLIP", max: 1.0, group: "audio", desc: "Asymmetric clipping and sub-harmonic rectifier." },
-  { key: "demux_rot", label: "Demuxer Datamosh", env: "CORRU_DEMUX_ROT", max: 1.0, group: "stream", desc: "Incoming non-keyframe video packet payload corruption." },
-  { key: "decode_skip", label: "Decoder Slice Skip", env: "CORRU_DECODE_SKIP", max: 1.0, group: "stream", desc: "Decoded video frame slice shift and frame hold." },
-  { key: "nal_smash", label: "NAL Slice Smash", env: "CORRU_NAL_SMASH", max: 1.0, group: "stream", desc: "Encoded NAL unit payload corruption." },
-  { key: "ref_desync", label: "Reference Desync", env: "CORRU_REF_DESYNC", max: 1.0, group: "stream", desc: "Reference frame and packet timestamp desync." },
-  { key: "bitstream_chop", label: "Bitstream Chop", env: "CORRU_BITSTREAM_CHOP", max: 1.0, group: "stream", desc: "Compressed bitstream packet truncation and bitflip." },
-  { key: "mem_poison", label: "Decoder Memory Poison", env: "CORRU_MEM_POISON", max: 1.0, group: "stream", desc: "Decoded frame buffer memory poison." },
-  { key: "datamosh", label: "I-Frame Datamosh", env: "CORRU_DATAMOSH", max: 1.0, group: "stream", desc: "Keyframe removal and P-frame motion bloom." },
-];
-
+/** Populated at startup from `/api/state` (`hook_schema`) or `/hooks_schema.json`. */
+export const HOOK_DEFS = [];
 export const HOOK_CONFIG = HOOK_DEFS;
-export const HOOK_BY_KEY = Object.fromEntries(HOOK_DEFS.map((cfg) => [cfg.key, cfg]));
+export const HOOK_BY_KEY = {};
 
 export const ELF_MODE_LABELS = {
   none: "None (Clean)",
@@ -92,25 +58,69 @@ export const PRESET_LABELS = {
 export const FRIENDLY_NAMES_STORAGE_KEY = "corru_friendly_names";
 
 export const FRIENDLY_NAMES = {
-  hooks: Object.fromEntries(HOOK_DEFS.map((cfg) => [cfg.key, cfg.label])),
+  hooks: {},
   elfModes: ELF_MODE_LABELS,
   presets: PRESET_LABELS,
 };
 
 let sliderDragPushed = false;
 let hooksDirtyWhileHidden = false;
+let helpSearchQuery = "";
+let helpHookCategory = "all";
 
-const callbacks = {
-  renderFxTrack: () => {},
-  renderFxInspector: () => {},
-  renderInspector: () => {},
-  renderPreviewFrame: () => {},
-  seekSequenceTo: () => {},
-  closeAllMenus: () => {},
-};
+function normalizeHookDef(raw) {
+  const category = String(raw?.category || raw?.group || "video");
+  const description = String(raw?.description || raw?.desc || "");
+  return {
+    key: String(raw.key),
+    env: String(raw.env || `CORRU_${String(raw.key).toUpperCase()}`),
+    label: String(raw.label || raw.key),
+    category,
+    group: category,
+    default: Number(raw.default ?? 0.0),
+    min: Number(raw.min ?? 0.0),
+    max: Number(raw.max ?? 1.0),
+    step: Number(raw.step ?? 0.01),
+    live_fx: Boolean(raw.live_fx),
+    description,
+    desc: description,
+  };
+}
 
-export function registerHooksCallbacks(cbs) {
-  Object.assign(callbacks, cbs);
+/**
+ * Populate HOOK_DEFS, HOOK_BY_KEY, and FRIENDLY_NAMES.hooks from a schema array
+ * or `{ hooks: [...] }` object (e.g. `/api/state` `hook_schema` or `/hooks_schema.json`).
+ */
+export function setHookSchema(schema) {
+  const rawList = Array.isArray(schema) ? schema : Array.isArray(schema?.hooks) ? schema.hooks : [];
+  if (rawList.length === 0) return HOOK_DEFS;
+
+  HOOK_DEFS.length = 0;
+  for (const key of Object.keys(HOOK_BY_KEY)) delete HOOK_BY_KEY[key];
+  for (const key of Object.keys(FRIENDLY_NAMES.hooks)) delete FRIENDLY_NAMES.hooks[key];
+
+  for (const raw of rawList) {
+    if (!raw || !raw.key) continue;
+    const cfg = normalizeHookDef(raw);
+    HOOK_DEFS.push(cfg);
+    HOOK_BY_KEY[cfg.key] = cfg;
+    FRIENDLY_NAMES.hooks[cfg.key] = cfg.label;
+    if (state?.globalHooks && !(cfg.key in state.globalHooks)) {
+      state.globalHooks[cfg.key] = cfg.default;
+    }
+  }
+  return HOOK_DEFS;
+}
+
+/**
+ * Fetch `/hooks_schema.json` if `HOOK_DEFS` has not yet been populated.
+ */
+export async function loadHookSchema() {
+  if (HOOK_DEFS.length > 0) return HOOK_DEFS;
+  const res = await fetch("/hooks_schema.json");
+  if (!res.ok) throw new Error(`Failed to load hooks_schema.json (${res.status})`);
+  const data = await res.json();
+  return setHookSchema(data);
 }
 
 export function loadFriendlyNamesPref() {
@@ -165,7 +175,7 @@ export function renderPresetsMenu() {
     btn.setAttribute("role", "menuitem");
     btn.textContent = getPresetLabel(name);
     btn.addEventListener("click", () => {
-      callbacks.closeAllMenus();
+      emit("menus:close");
       const sel = el("preset-select");
       if (sel) sel.value = name;
       applyPreset(name);
@@ -359,8 +369,8 @@ export function applySingleHookEdit(key, value) {
   const seg = getSelectedFxSegment();
   if (seg) {
     seg.hooks[key] = value;
-    callbacks.renderFxTrack();
-    callbacks.renderFxInspector();
+    emit("render:fxTrack");
+    emit("render:fxInspector");
     return;
   }
   state.globalHooks[key] = value;
@@ -378,7 +388,7 @@ export function applySingleHookEdit(key, value) {
       sortKeyframes(state.globalKeyframes);
     }
     kf.hooks[key] = value;
-    callbacks.renderFxTrack();
+    emit("render:fxTrack");
     updateGlobalKeyframeControlsState();
   }
 }
@@ -446,11 +456,11 @@ export function addOrUpdateGlobalKeyframe() {
   if (state.selection.type === "fx") {
     state.selection = { type: null, id: null };
     updateHooksTargetUI();
-    callbacks.renderInspector();
+    emit("render:inspector");
   }
-  callbacks.renderFxTrack();
+  emit("render:fxTrack");
   syncSlidersToPlayhead();
-  callbacks.renderPreviewFrame();
+  emit("render:preview");
   scheduleAutosave();
 }
 
@@ -465,9 +475,9 @@ export function deleteGlobalKeyframeAtPlayhead() {
   } else {
     syncSlidersToPlayhead();
   }
-  callbacks.renderFxTrack();
+  emit("render:fxTrack");
   updateGlobalKeyframeControlsState();
-  callbacks.renderPreviewFrame();
+  emit("render:preview");
   scheduleAutosave();
 }
 
@@ -490,7 +500,7 @@ export function jumpToGlobalKeyframe(dir) {
       }
     }
   }
-  if (target) callbacks.seekSequenceTo(target.t);
+  if (target) emit("playhead:seek", target.t);
 }
 
 export function loadHooksIntoUI(hooks, forceDisable = false) {
@@ -511,18 +521,18 @@ export function loadHooksIntoUI(hooks, forceDisable = false) {
     }
   }
   syncHooksUI(src, { forceDisable });
-  callbacks.renderFxTrack();
-  callbacks.renderFxInspector();
+  emit("render:fxTrack");
+  emit("render:fxInspector");
   updateGlobalKeyframeControlsState();
-  callbacks.renderPreviewFrame();
+  emit("render:preview");
 }
 
 export function markSelectedSegmentCustom() {
   const seg = getSelectedFxSegment();
   if (seg && seg.mode === "none") {
     seg.mode = "custom";
-    callbacks.renderFxInspector();
-    callbacks.renderFxTrack();
+    emit("render:fxInspector");
+    emit("render:fxTrack");
   }
 }
 
@@ -587,14 +597,15 @@ export function renderHookCards() {
       applySingleHookEdit("intensity", v);
       markSelectedSegmentCustom();
       scheduleAutosave();
-      callbacks.renderPreviewFrame();
+      emit("render:preview");
     });
     intensityInput.addEventListener("dblclick", () => {
       pushHistory();
       setHookSliderValue("intensity", 1.0);
       applySingleHookEdit("intensity", 1.0);
       markSelectedSegmentCustom();
-      callbacks.renderPreviewFrame();
+      emit("render:preview");
+      showToast("Global Intensity reset to 1.00");
     });
   }
 
@@ -611,11 +622,12 @@ export function renderHookCards() {
     label.setAttribute("for", `hook-${cfg.key}`);
     label.textContent = getHookLabel(cfg);
     label.title = `${cfg.env}: ${cfg.desc}`;
-    if (LIVE_FX_HOOK_KEYS.has(cfg.key)) {
-      const dot = document.createElement("span");
-      dot.className = "live-fx-dot";
-      dot.title = "Live preview supported";
-      label.appendChild(dot);
+    if (cfg.live_fx || LIVE_FX_HOOK_KEYS.has(cfg.key)) {
+      const tag = document.createElement("span");
+      tag.className = "live-fx-tag";
+      tag.textContent = "LIVE";
+      tag.title = "Live preview supported";
+      label.appendChild(tag);
     }
 
     const out = document.createElement("output");
@@ -651,9 +663,9 @@ export function renderHookCards() {
       markSelectedSegmentCustom();
       updateHookCounts();
       if (state.hookFilter === "active") applyHookFilter();
-      callbacks.renderFxTrack();
+      emit("render:fxTrack");
       scheduleAutosave();
-      callbacks.renderPreviewFrame();
+      emit("render:preview");
     });
 
     input.addEventListener("dblclick", () => {
@@ -663,26 +675,129 @@ export function renderHookCards() {
       markSelectedSegmentCustom();
       updateHookCounts();
       if (state.hookFilter === "active") applyHookFilter();
-      callbacks.renderFxTrack();
+      emit("render:fxTrack");
       scheduleAutosave();
-      callbacks.renderPreviewFrame();
+      emit("render:preview");
+      showToast(`${getHookLabel(cfg)} reset to 0.00`);
     });
 
     item.append(top, input);
     grid.appendChild(item);
 
     if (helpList) {
+      const isLive = Boolean(cfg.live_fx || LIVE_FX_HOOK_KEYS.has(cfg.key));
       const hi = document.createElement("div");
       hi.className = "help-hook-item";
-      const dotHtml = LIVE_FX_HOOK_KEYS.has(cfg.key)
-        ? '<span class="live-fx-dot" title="Live preview supported"></span>'
-        : "";
-      hi.innerHTML = `<div><strong>${cfg.label}</strong>${dotHtml} (<code>${cfg.env}</code>)</div><div class="meta-text">${cfg.desc}</div>`;
+      hi.dataset.category = cfg.category;
+      hi.dataset.live = isLive ? "1" : "0";
+      hi.dataset.search = `${cfg.label} ${cfg.key} ${cfg.env} ${cfg.category} ${cfg.desc} ${isLive ? "live" : ""}`.toLowerCase();
+
+      const topRow = document.createElement("div");
+      topRow.className = "help-hook-top";
+
+      const titleWrap = document.createElement("div");
+      titleWrap.className = "help-hook-title";
+      const strong = document.createElement("strong");
+      strong.textContent = cfg.label;
+      titleWrap.appendChild(strong);
+      if (isLive) {
+        const tag = document.createElement("span");
+        tag.className = "live-fx-tag";
+        tag.title = "Live preview supported";
+        tag.textContent = "LIVE";
+        titleWrap.appendChild(tag);
+      }
+
+      const catBadge = document.createElement("span");
+      catBadge.className = "help-hook-cat";
+      catBadge.textContent = cfg.category;
+
+      topRow.append(titleWrap, catBadge);
+
+      const metaRow = document.createElement("div");
+      metaRow.className = "help-hook-meta";
+      const envCode = document.createElement("code");
+      envCode.textContent = cfg.env;
+      const rangeSpan = document.createElement("span");
+      rangeSpan.textContent = `def ${cfg.default.toFixed(2)} | ${cfg.min.toFixed(2)}..${cfg.max.toFixed(2)}`;
+      metaRow.append(envCode, rangeSpan);
+
+      const descDiv = document.createElement("div");
+      descDiv.className = "meta-text";
+      descDiv.textContent = cfg.desc;
+
+      hi.append(topRow, metaRow, descDiv);
       helpList.appendChild(hi);
     }
   }
 
   updateHookCounts();
+  applyHelpFilter();
+}
+
+export function setHelpSearch(query) {
+  helpSearchQuery = String(query || "");
+  applyHelpFilter();
+}
+
+export function setHelpHookCategory(category) {
+  helpHookCategory = String(category || "all");
+  applyHelpFilter();
+}
+
+export function applyHelpFilter() {
+  const tabHelp = el("tab-help");
+  if (!tabHelp) return;
+
+  const q = helpSearchQuery.trim().toLowerCase();
+  const clearBtn = el("help-search-clear");
+  if (clearBtn) clearBtn.classList.toggle("hidden", !q);
+
+  for (const card of tabHelp.querySelectorAll(".help-card")) {
+    if (card.id === "help-sec-hooks") continue;
+    const headingText = card.querySelector(".help-heading")?.textContent?.toLowerCase() || "";
+    const headingMatches = Boolean(q && headingText.includes(q));
+    const rows = card.querySelectorAll(".kbd-row, tbody tr");
+    let visibleRows = 0;
+
+    for (const row of rows) {
+      const match = !q || headingMatches || (row.textContent || "").toLowerCase().includes(q);
+      row.classList.toggle("hidden", !match);
+      if (match) visibleRows += 1;
+    }
+
+    const showCard = !q || headingMatches || visibleRows > 0;
+    card.classList.toggle("hidden", !showCard);
+  }
+
+  const helpList = el("help-hooks-list");
+  if (helpList) {
+    let visibleHooks = 0;
+    for (const item of helpList.querySelectorAll(".help-hook-item")) {
+      const catOk =
+        helpHookCategory === "all" ||
+        (helpHookCategory === "live"
+          ? item.dataset.live === "1"
+          : item.dataset.category === helpHookCategory);
+      const searchOk = !q || (item.dataset.search || "").includes(q);
+      const show = catOk && searchOk;
+      item.classList.toggle("hidden", !show);
+      if (show) visibleHooks += 1;
+    }
+
+    let emptyEl = helpList.querySelector(".help-empty-state");
+    if (visibleHooks === 0 && helpList.querySelectorAll(".help-hook-item").length > 0) {
+      if (!emptyEl) {
+        emptyEl = document.createElement("div");
+        emptyEl.className = "help-empty-state";
+        emptyEl.textContent = "No matching hooks.";
+        helpList.appendChild(emptyEl);
+      }
+      emptyEl.classList.remove("hidden");
+    } else if (emptyEl) {
+      emptyEl.classList.add("hidden");
+    }
+  }
 }
 
 export const buildHookSliders = renderHookCards;
@@ -786,7 +901,8 @@ export function applyPreset(name) {
   const seg = getSelectedFxSegment();
   if (seg) seg.label = name;
   markSelectedSegmentCustom();
-  if (seg) callbacks.renderFxInspector();
+  if (seg) emit("render:fxInspector");
+  showToast(`Preset applied: ${p.label || name}`, "ok");
 }
 
 export function getEffectiveHooksAtTime(t) {

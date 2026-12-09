@@ -92,6 +92,7 @@ static CorruFreezeState g_decode_state = {
 };
 
 static pthread_once_t g_init_once = PTHREAD_ONCE_INIT;
+static atomic_int g_init_done = 0;
 
 /* Real FFmpeg function pointers resolved via dlsym(RTLD_NEXT, ...) */
 static int (*real_sws_scale)(struct SwsContext *c, const uint8_t *const srcSlice[],
@@ -218,10 +219,13 @@ static void corru_init_impl(void) {
     fn_av_packet_make_writable = dlsym(RTLD_DEFAULT, "av_packet_make_writable");
     fn_av_grow_packet = dlsym(RTLD_DEFAULT, "av_grow_packet");
     fn_av_dict_set = dlsym(RTLD_DEFAULT, "av_dict_set");
+    atomic_store_explicit(&g_init_done, 1, memory_order_release);
 }
 
 static inline void corru_ensure_init(void) {
-    pthread_once(&g_init_once, corru_init_impl);
+    if (__builtin_expect(!atomic_load_explicit(&g_init_done, memory_order_acquire), 0)) {
+        pthread_once(&g_init_once, corru_init_impl);
+    }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -893,18 +897,18 @@ int sws_scale(struct SwsContext *c, const uint8_t *const srcSlice[],
     int out_h = real_sws_scale(c, srcSlice, srcStride, srcSliceY, srcSliceH, dst, dstStride);
     if (out_h <= 0 || !dst || !dstStride) return out_h;
 
-    if (!atomic_load(&g_video_pts_seen)) {
+    if (!atomic_load_explicit(&g_video_pts_seen, memory_order_relaxed)) {
         corru_update_video_time(AV_NOPTS_VALUE, (AVRational){0, 0});
     }
-    const CorruConfig *cfg = corru_active_cfg(atomic_load(&g_cur_video_sec));
+    const CorruConfig *cfg = corru_active_cfg(atomic_load_explicit(&g_cur_video_sec, memory_order_relaxed));
     if (video_hooks_enabled(cfg)) {
-        atomic_store(&g_sws_active, 1);
+        atomic_store_explicit(&g_sws_active, 1, memory_order_relaxed);
         int dst_w = 0, dst_h = 0, dst_fmt = AV_PIX_FMT_NONE;
         if (!lookup_sws(c, &dst_w, &dst_h, &dst_fmt)) {
             dst_w = 0;
             dst_fmt = AV_PIX_FMT_NONE;
         }
-        uint64_t fid = atomic_fetch_add(&g_frame_seq, 1);
+        uint64_t fid = atomic_fetch_add_explicit(&g_frame_seq, 1, memory_order_relaxed);
         corru_apply_video_planes(cfg, dst, dstStride, dst_w, out_h, dst_fmt, fid);
     }
 

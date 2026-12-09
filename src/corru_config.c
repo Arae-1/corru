@@ -89,6 +89,7 @@ static void corru_parse_segments(const char *env_str) {
         memset(seg, 0, sizeof(*seg));
         seg->start_sec = start_s;
         seg->end_sec = end_s;
+        seg->inv_dur = 1.0 / (end_s - start_s);
         seg->cfg.seed = g_cfg.seed;
         seg->cfg.mosh_cut = g_cfg.mosh_cut;
         seg->cfg.verbose = g_cfg.verbose;
@@ -237,35 +238,47 @@ void corru_init_config(void) {
     }
 }
 
+static inline const CorruConfig *eval_segment(const CorruSegment *seg,
+                                                double t_sec,
+                                                CorruConfig *tls_cfg) {
+    if (seg->is_none || !seg->has_ramp || seg->num_overrides == 0) {
+        return &seg->cfg;
+    }
+    *tls_cfg = seg->cfg;
+    double u = clamp_d((t_sec - seg->start_sec) * seg->inv_dur, 0.0, 1.0);
+    if (seg->ease_mode == 1) {
+        u = u * u;
+    } else if (seg->ease_mode == 2) {
+        u = 1.0 - (1.0 - u) * (1.0 - u);
+    } else if (seg->ease_mode == 3) {
+        u = (u >= 0.9999) ? 1.0 : 0.0;
+    }
+    for (int j = 0; j < seg->num_overrides; j++) {
+        const CorruSegField *ov = &seg->overrides[j];
+        double *ptr = (double *)((char *)tls_cfg + ov->offset);
+        *ptr = ov->val_start + (ov->val_end - ov->val_start) * u;
+    }
+    return tls_cfg;
+}
+
 const CorruConfig *corru_active_cfg(double t_sec) {
-    if (g_num_segments == 0) {
+    if (__builtin_expect(g_num_segments == 0, 1)) {
         return &g_cfg;
     }
 
     static _Thread_local CorruConfig tls_cfg;
+    if (g_num_segments == 1) {
+        const CorruSegment *seg = &g_segments[0];
+        if (t_sec >= seg->start_sec && t_sec < seg->end_sec) {
+            return eval_segment(seg, t_sec, &tls_cfg);
+        }
+        return &g_cfg;
+    }
+
     for (int i = 0; i < g_num_segments; i++) {
         const CorruSegment *seg = &g_segments[i];
         if (t_sec >= seg->start_sec && t_sec < seg->end_sec) {
-            if (seg->is_none || !seg->has_ramp || seg->num_overrides == 0) {
-                return &seg->cfg;
-            }
-            tls_cfg = seg->cfg;
-            double u = (seg->end_sec > seg->start_sec)
-                ? clamp_d((t_sec - seg->start_sec) / (seg->end_sec - seg->start_sec), 0.0, 1.0)
-                : 0.0;
-            if (seg->ease_mode == 1) {
-                u = u * u;
-            } else if (seg->ease_mode == 2) {
-                u = 1.0 - (1.0 - u) * (1.0 - u);
-            } else if (seg->ease_mode == 3) {
-                u = (u >= 0.9999) ? 1.0 : 0.0;
-            }
-            for (int j = 0; j < seg->num_overrides; j++) {
-                const CorruSegField *ov = &seg->overrides[j];
-                double *ptr = (double *)((char *)&tls_cfg + ov->offset);
-                *ptr = ov->val_start + (ov->val_end - ov->val_start) * u;
-            }
-            return &tls_cfg;
+            return eval_segment(seg, t_sec, &tls_cfg);
         }
     }
     return &g_cfg;
@@ -275,24 +288,26 @@ double corru_update_video_time(int64_t pts, AVRational tb) {
     if (pts != AV_NOPTS_VALUE && tb.den > 0 && tb.num > 0) {
         double t = (double)pts * (double)tb.num / (double)tb.den;
         if (t >= 0.0) {
-            atomic_store(&g_video_pts_seen, 1);
-            atomic_store(&g_cur_video_sec, t);
+            atomic_store_explicit(&g_video_pts_seen, 1, memory_order_relaxed);
+            atomic_store_explicit(&g_cur_video_sec, t, memory_order_relaxed);
             return t;
         }
     }
-    if (!atomic_load(&g_video_pts_seen)) {
-        uint64_t n = atomic_fetch_add(&g_video_frames_fallback, 1);
+    if (!atomic_load_explicit(&g_video_pts_seen, memory_order_relaxed)) {
+        uint64_t n = atomic_fetch_add_explicit(&g_video_frames_fallback, 1, memory_order_relaxed);
         double t = (double)n / 30.0;
-        atomic_store(&g_cur_video_sec, t);
+        atomic_store_explicit(&g_cur_video_sec, t, memory_order_relaxed);
         return t;
     }
-    return atomic_load(&g_cur_video_sec);
+    return atomic_load_explicit(&g_cur_video_sec, memory_order_relaxed);
 }
 
 double corru_update_audio_time(int nb_samples, int sample_rate) {
     int sr = (sample_rate > 0) ? sample_rate : 48000;
-    uint64_t prev = atomic_fetch_add(&g_audio_samples_total, (uint64_t)(nb_samples > 0 ? nb_samples : 0));
+    uint64_t prev = atomic_fetch_add_explicit(&g_audio_samples_total,
+                                              (uint64_t)(nb_samples > 0 ? nb_samples : 0),
+                                              memory_order_relaxed);
     double t = (double)prev / (double)sr;
-    atomic_store(&g_cur_audio_sec, t);
+    atomic_store_explicit(&g_cur_audio_sec, t, memory_order_relaxed);
     return t;
 }

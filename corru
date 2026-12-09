@@ -7,6 +7,7 @@ from array import array
 import argparse
 import json
 import math
+import operator
 import os
 from pathlib import Path
 import re
@@ -15,6 +16,7 @@ import sys
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent
+HOOKS_SCHEMA_PATH = REPO_ROOT / "web" / "hooks_schema.json"
 PRESETS_PATH = REPO_ROOT / "presets" / "presets.json"
 ELF_LAB_PATH = REPO_ROOT / "tools" / "elf_lab.py"
 WORK_BASELINE = REPO_ROOT / "work" / "baseline"
@@ -24,7 +26,7 @@ SAMPLES_DIR = REPO_ROOT / "samples"
 SYSTEM_FFMPEG = Path("/usr/bin/ffmpeg")
 SYSTEM_FFPROBE = Path("/usr/bin/ffprobe")
 
-HOOK_FIELDS: dict[str, str] = {
+_FALLBACK_HOOK_FIELDS: dict[str, str] = {
     "chroma_shift": "CORRU_CHROMA_SHIFT",
     "luma_quant": "CORRU_LUMA_QUANT",
     "color_matrix": "CORRU_COLOR_MATRIX",
@@ -62,6 +64,26 @@ HOOK_FIELDS: dict[str, str] = {
 }
 
 
+def _load_hook_fields() -> dict[str, str]:
+    if HOOKS_SCHEMA_PATH.is_file():
+        raw = json.loads(HOOKS_SCHEMA_PATH.read_text(encoding="utf-8"))
+        hooks = raw.get("hooks", raw) if isinstance(raw, dict) else raw
+        if isinstance(hooks, list):
+            return {str(entry["key"]): str(entry["env"]) for entry in hooks}
+    return dict(_FALLBACK_HOOK_FIELDS)
+
+
+HOOK_FIELDS: dict[str, str] = _load_hook_fields()
+
+
+def _import_elf_lab():
+    tools_dir = str(REPO_ROOT / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import elf_lab  # type: ignore[import-not-found]
+    return elf_lab
+
+
 def load_presets() -> dict[str, dict[str, Any]]:
     """Load preset definitions from presets/presets.json."""
     if not PRESETS_PATH.exists():
@@ -81,7 +103,7 @@ def ensure_prerequisites(verbose: bool = False) -> None:
     if not (WORK_BASELINE / "ffmpeg").exists():
         if verbose:
             print("[corru] Copying baseline FFmpeg and shared libraries...", file=sys.stderr)
-        run_checked([sys.executable, str(ELF_LAB_PATH), "copy-libs"], quiet=not verbose)
+        _import_elf_lab().copy_baseline_libs(verbose=verbose)
 
     if not LIBCORRU_PATH.exists():
         if verbose:
@@ -109,33 +131,31 @@ def apply_elf_configuration(
     patched_dir: Path | None = None,
 ) -> None:
     """Reset target patched dir from work/baseline/ and apply ELF table mutations if modes are non-empty."""
+    elf_lab = _import_elf_lab()
     target_dir = patched_dir or WORK_PATCHED
-    run_checked(
-        [sys.executable, str(ELF_LAB_PATH), "reset", "--patched-dir", str(target_dir)],
-        quiet=not verbose,
-    )
+    restored = elf_lab.reset_libraries(patched_dir=target_dir)
+    if verbose:
+        print(f"[corru] Reset {restored} file(s) in {target_dir}", file=sys.stderr)
     if not modes or intensity <= 0.0:
         return
 
     for idx, mode in enumerate(modes):
-        cmd = [
-            sys.executable,
-            str(ELF_LAB_PATH),
-            "patch",
-            "--patched-dir",
-            str(target_dir),
-            "--mode",
+        manifest = elf_lab.patch_libraries(
             mode,
-            "--intensity",
-            str(intensity),
-            "--seed",
-            str(seed + idx),
-        ]
-        if idx > 0:
-            cmd.append("--stack")
-        for lib in libs:
-            cmd.extend(["--lib", lib])
-        run_checked(cmd, quiet=not verbose)
+            intensity=intensity,
+            seed=seed + idx,
+            libs=libs or None,
+            stack=(idx > 0),
+            patched_dir=target_dir,
+        )
+        if verbose:
+            touched = manifest.get("touched_libs", [])
+            n_touched = len(touched) if isinstance(touched, list) else 0
+            print(
+                f"[corru] Patched {manifest['mutation_count']} site(s) across {n_touched} lib(s) "
+                f"(mode={mode}, intensity={intensity}, seed={seed + idx}, stack={idx > 0})",
+                file=sys.stderr,
+            )
 
 
 def build_runtime_env(
@@ -339,9 +359,10 @@ def cmd_scan(args: argparse.Namespace) -> int:
 
 
 def cmd_reset(_args: argparse.Namespace) -> int:
-    """Run tools/elf_lab.py reset."""
-    cmd = [sys.executable, str(ELF_LAB_PATH), "reset"]
-    return subprocess.run(cmd, cwd=REPO_ROOT).returncode
+    """Restore work/patched/ from work/baseline/."""
+    restored = _import_elf_lab().reset_libraries()
+    print(f"Restored {restored} file(s) from {WORK_BASELINE} to {WORK_PATCHED}.")
+    return 0
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -429,9 +450,8 @@ def measure_psnr_ssim(distorted: Path, reference: Path) -> tuple[float, float]:
     return psnr_val, ssim_val
 
 
-def _decode_pcm_s16le(path: Path) -> array:
-    """Decode audio stream to mono 48 kHz signed 16-bit PCM samples."""
-    cmd = [
+def _pcm_s16le_cmd(path: Path) -> list[str]:
+    return [
         str(SYSTEM_FFMPEG),
         "-hide_banner",
         "-loglevel",
@@ -449,28 +469,53 @@ def _decode_pcm_s16le(path: Path) -> array:
         "1",
         "pipe:1",
     ]
-    res = subprocess.run(cmd, check=True, capture_output=True)
+
+
+def _decode_pcm_s16le(path: Path) -> array:
+    """Decode audio stream to mono 48 kHz signed 16-bit PCM samples."""
+    res = subprocess.run(_pcm_s16le_cmd(path), check=True, capture_output=True)
     pcm = array("h")
     usable = len(res.stdout) - (len(res.stdout) % 2)
-    pcm.frombytes(res.stdout[:usable])
+    pcm.frombytes(memoryview(res.stdout)[:usable])
     return pcm
 
 
 def measure_audio_diff(distorted: Path, reference: Path) -> tuple[float, float]:
     """Measure normalized PCM s16le RMS and peak difference vs reference."""
-    a = _decode_pcm_s16le(distorted)
-    b = _decode_pcm_s16le(reference)
+    p_a = subprocess.Popen(_pcm_s16le_cmd(distorted), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    p_b = subprocess.Popen(_pcm_s16le_cmd(reference), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    raw_a, err_a = p_a.communicate()
+    raw_b, err_b = p_b.communicate()
+    if p_a.returncode != 0:
+        raise subprocess.CalledProcessError(p_a.returncode, _pcm_s16le_cmd(distorted), output=raw_a, stderr=err_a)
+    if p_b.returncode != 0:
+        raise subprocess.CalledProcessError(p_b.returncode, _pcm_s16le_cmd(reference), output=raw_b, stderr=err_b)
+
+    a = array("h")
+    b = array("h")
+    a.frombytes(memoryview(raw_a)[: len(raw_a) - (len(raw_a) % 2)])
+    b.frombytes(memoryview(raw_b)[: len(raw_b) - (len(raw_b) % 2)])
+
     n = min(len(a), len(b))
     if n == 0:
         return float("nan"), float("nan")
 
+    mv_a = memoryview(a)[:n]
+    mv_b = memoryview(b)[:n]
     sq_sum = 0.0
     peak = 0
-    for i in range(n):
-        diff = abs(a[i] - b[i])
-        sq_sum += diff * diff
-        if diff > peak:
-            peak = diff
+    chunk = 65536
+    sub = operator.sub
+    mul = operator.mul
+    for off in range(0, n, chunk):
+        end = min(n, off + chunk)
+        diffs = list(map(sub, mv_a[off:end], mv_b[off:end]))
+        sq_sum += sum(map(mul, diffs, diffs))
+        lo = min(diffs)
+        hi = max(diffs)
+        chunk_peak = -lo if -lo > hi else hi
+        if chunk_peak > peak:
+            peak = chunk_peak
 
     rms_norm = math.sqrt(sq_sum / n) / 32768.0
     peak_norm = peak / 32768.0

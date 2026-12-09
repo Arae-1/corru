@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -124,6 +125,126 @@ def run_ffmpeg_streaming(
             on_progress(frac)
 
     return returncode, "".join(collected)
+
+
+def run_piped_ffmpeg_streaming(
+    producer_cmd: list[str],
+    consumer_cmd: list[str],
+    *,
+    cwd: Path | None = None,
+    consumer_env: dict[str, str] | None = None,
+    timeout: float = 120.0,
+    expected_duration: float | None = None,
+    on_progress: Callable[[float], None] | None = None,
+) -> tuple[int, str]:
+    """Pipe producer_cmd stdout directly into consumer_cmd stdin and stream consumer progress."""
+    producer = subprocess.Popen(
+        producer_cmd,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert producer.stdout is not None
+    assert producer.stderr is not None
+
+    prod_err_chunks: list[bytes] = []
+
+    def _drain_producer_stderr() -> None:
+        try:
+            while True:
+                chunk = producer.stderr.read(4096)  # type: ignore[union-attr]
+                if not chunk:
+                    break
+                prod_err_chunks.append(chunk)
+        except OSError:
+            pass
+
+    err_thread = threading.Thread(target=_drain_producer_stderr, daemon=True)
+    err_thread.start()
+
+    consumer = subprocess.Popen(
+        consumer_cmd,
+        cwd=cwd,
+        env=consumer_env,
+        stdin=producer.stdout,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    # Close parent's copy of producer stdout so consumer owns the pipe and producer gets SIGPIPE if consumer exits.
+    producer.stdout.close()
+    assert consumer.stdout is not None
+    fd = consumer.stdout.fileno()
+
+    collected: list[str] = []
+    buf = ""
+    deadline = time.monotonic() + timeout
+
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                consumer.kill()
+                producer.kill()
+                consumer.wait()
+                producer.wait()
+                raise subprocess.TimeoutExpired(consumer_cmd, timeout, output="".join(collected))
+
+            ready, _, _ = select.select([fd], [], [], min(0.25, remaining))
+            if not ready:
+                if consumer.poll() is not None:
+                    break
+                continue
+
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+
+            text = chunk.decode("utf-8", errors="replace")
+            collected.append(text)
+            buf += text.replace("\r", "\n")
+            lines = buf.split("\n")
+            buf = lines.pop()
+
+            if on_progress is not None and expected_duration and expected_duration > 0.0:
+                for line in lines:
+                    match = FFMPEG_TIME_RE.search(line)
+                    if match:
+                        h, m, s = match.groups()
+                        secs = int(h) * 3600 + int(m) * 60 + float(s)
+                        frac = min(1.0, max(0.0, secs / expected_duration))
+                        on_progress(frac)
+    finally:
+        consumer.stdout.close()
+
+    consumer_rc = consumer.wait()
+    if producer.poll() is None and consumer_rc != 0:
+        producer.terminate()
+    try:
+        producer_rc = producer.wait(timeout=10.0)
+    except subprocess.TimeoutExpired:
+        producer.kill()
+        producer_rc = producer.wait()
+    err_thread.join(timeout=2.0)
+
+    if on_progress is not None and expected_duration and expected_duration > 0.0 and buf:
+        match = FFMPEG_TIME_RE.search(buf)
+        if match:
+            h, m, s = match.groups()
+            secs = int(h) * 3600 + int(m) * 60 + float(s)
+            frac = min(1.0, max(0.0, secs / expected_duration))
+            on_progress(frac)
+
+    combined = "".join(collected)
+    if producer_rc != 0 and consumer_rc == 0:
+        prod_err = b"".join(prod_err_chunks).decode("utf-8", errors="replace").strip()
+        if prod_err:
+            combined = f"{prod_err}\n{combined}" if combined else prod_err
+        return producer_rc, combined
+    if producer_rc != 0 and consumer_rc != 0:
+        prod_err = b"".join(prod_err_chunks).decode("utf-8", errors="replace").strip()
+        if prod_err:
+            combined = f"{prod_err}\n{combined}" if combined else prod_err
+    return consumer_rc, combined
 
 
 def ensure_sample_source() -> None:
@@ -293,10 +414,27 @@ def list_inputs() -> list[dict[str, Any]]:
                     continue
                 candidates.append(p)
 
+    valid_paths: list[Path] = []
     for path in candidates:
         if not path.is_file() or path.suffix.lower() not in MEDIA_EXTS or path in seen:
             continue
         seen.add(path)
+        valid_paths.append(path)
+
+    uncached: list[Path] = []
+    with _CACHE_LOCK:
+        for path in valid_paths:
+            key = _stat_key(path)
+            if key is not None and key not in _DURATION_CACHE and key not in _PROBE_CACHE:
+                uncached.append(path)
+
+    if len(uncached) == 1:
+        get_media_duration(uncached[0])
+    elif len(uncached) > 1:
+        with ThreadPoolExecutor(max_workers=min(8, len(uncached))) as pool:
+            list(pool.map(get_media_duration, uncached))
+
+    for path in valid_paths:
         rel = path.relative_to(REPO_ROOT).as_posix()
         ext = path.suffix.lower()
         items.append(

@@ -219,6 +219,48 @@ def serialize_segments(
     return ";".join(part for _, part in combined)
 
 
+def expand_segments_spec(segments_str: str, presets: dict[str, dict[str, Any]]) -> str:
+    """Expand preset=<name> tokens in a CORRU_SEGMENTS schedule string."""
+    expanded_segments: list[str] = []
+    for raw_seg in segments_str.split(";"):
+        seg = raw_seg.strip()
+        if not seg:
+            continue
+        if ":" not in seg:
+            expanded_segments.append(seg)
+            continue
+        time_part, spec_part = seg.split(":", 1)
+        time_part = time_part.strip()
+        spec_part = spec_part.strip()
+        if not spec_part or spec_part == "none":
+            expanded_segments.append(f"{time_part}:{spec_part or 'none'}")
+            continue
+
+        items: list[str] = []
+        for raw_kv in spec_part.split(","):
+            kv = raw_kv.strip()
+            if not kv or "=" not in kv:
+                continue
+            key, val = kv.split("=", 1)
+            key = key.strip()
+            val = val.strip()
+            if key == "preset":
+                if val not in presets:
+                    raise ValueError(f"unknown preset '{val}' in segments")
+                preset = presets[val]
+                if not preset.get("use_hooks", True):
+                    continue
+                for env_key, pval in preset.get("hooks", {}).items():
+                    field_name = env_key.removeprefix("CORRU_").lower()
+                    items.append(f"{field_name}={pval}")
+            else:
+                items.append(f"{key}={val}")
+
+        resolved_spec = ",".join(items) if items else "none"
+        expanded_segments.append(f"{time_part}:{resolved_spec}")
+    return ";".join(expanded_segments)
+
+
 def _ffmpeg_base_cmd() -> list[str]:
     """Return base FFmpeg command with multi-threading enabled."""
     return [
@@ -423,7 +465,7 @@ def parse_base_clip(label: str, item: Any) -> dict[str, Any]:
         "seg_dur": seg_dur,
         "speed": speed,
         "reverse": bool(item.get("reverse", False)),
-        "volume": max(0.0, min(4.0, volume_raw)),
+        "volume": max(0.0, min(12.0, volume_raw)),
     }
 
 
@@ -778,17 +820,18 @@ def concat_sequence_clips(
     return (",".join(cut_specs) if cut_specs else None), None
 
 
-def assemble_nle_timeline(
+def build_nle_ffmpeg_command(
     v1: list[dict[str, Any]],
     v2: list[dict[str, Any]],
     a1: list[dict[str, Any]],
     a2: list[dict[str, Any]],
     a3: list[dict[str, Any]],
-    out_path: Path,
+    *,
+    out_path: Path | None = None,
+    nut_pipe: bool = False,
     muted_tracks: dict[str, bool] | None = None,
-    on_progress: Callable[[float], None] | None = None,
-) -> tuple[str | None, str | None]:
-    """Assemble V1, V2 overlay/blend, and A1/A2/A3 audio tracks into an intermediate MP4."""
+) -> tuple[list[str], str | None, float, str | None]:
+    """Build the FFmpeg command for NLE timeline assembly (file or raw nut pipe)."""
     muted = muted_tracks or {}
     v1_ordered = order_v1_clips(v1)
     canvas_w = v1_ordered[0]["width"] if v1_ordered else 640
@@ -803,9 +846,23 @@ def assemble_nle_timeline(
     max_a3_end = max((c["timeline_start"] + c["effective_dur"] for c in a3), default=0.0)
     total_dur = max(v1_dur, max_v2_end, max_a1_end, max_a2_end, max_a3_end)
     if total_dur <= 0.0:
-        return None, "Timeline has zero duration"
+        return [], None, 0.0, "Timeline has zero duration"
 
-    cmd = _ffmpeg_base_cmd()
+    if nut_pipe:
+        cmd = [
+            str(SYSTEM_FFMPEG),
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostats",
+            "-y",
+            "-threads",
+            "0",
+            "-filter_complex_threads",
+            "0",
+        ]
+    else:
+        cmd = _ffmpeg_base_cmd()
     filter_parts: list[str] = []
     inp_idx = 0
 
@@ -1124,7 +1181,54 @@ def assemble_nle_timeline(
         )
 
     filter_complex = ";".join(filter_parts)
-    cmd.extend(["-filter_complex", filter_complex, *_intermediate_encode_args(out_path)])
+    if nut_pipe:
+        cmd.extend([
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[vout]",
+            "-map",
+            "[aout]",
+            "-c:v",
+            "rawvideo",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "pcm_s16le",
+            "-f",
+            "nut",
+            "pipe:1",
+        ])
+    else:
+        assert out_path is not None
+        cmd.extend(["-filter_complex", filter_complex, *_intermediate_encode_args(out_path)])
+
+    return cmd, (",".join(cut_specs) if cut_specs else None), total_dur, None
+
+
+def assemble_nle_timeline(
+    v1: list[dict[str, Any]],
+    v2: list[dict[str, Any]],
+    a1: list[dict[str, Any]],
+    a2: list[dict[str, Any]],
+    a3: list[dict[str, Any]],
+    out_path: Path,
+    muted_tracks: dict[str, bool] | None = None,
+    on_progress: Callable[[float], None] | None = None,
+) -> tuple[str | None, str | None]:
+    """Assemble V1, V2 overlay/blend, and A1/A2/A3 audio tracks into an intermediate MP4."""
+    cmd, mosh_cuts_str, total_dur, err = build_nle_ffmpeg_command(
+        v1,
+        v2,
+        a1,
+        a2,
+        a3,
+        out_path=out_path,
+        nut_pipe=False,
+        muted_tracks=muted_tracks,
+    )
+    if err is not None:
+        return None, err
 
     returncode, output = run_ffmpeg_streaming(
         cmd,
@@ -1135,4 +1239,4 @@ def assemble_nle_timeline(
     if returncode != 0 or not out_path.is_file():
         return None, output or f"NLE pre-assembly ffmpeg exited with code {returncode}"
 
-    return (",".join(cut_specs) if cut_specs else None), None
+    return mosh_cuts_str, None

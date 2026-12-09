@@ -16,6 +16,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 from typing import Callable, Iterable
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -50,6 +51,11 @@ ELFCLASS64 = 2
 ELFDATA2LSB = 1
 ELFDATA2MSB = 2
 SHN_XINDEX = 0xFFFF
+
+_CACHE_LOCK = threading.Lock()
+_ELF_SECTIONS_CACHE: dict[tuple[str, int, int, tuple[str, ...]], dict[str, "ElfSection"]] = {}
+_RODATA_SCAN_CACHE: dict[tuple[str, int, int], list["ScanTarget"]] = {}
+_TEXT_INDEX_CACHE: dict[tuple[str, int, int], list[list[object]]] = {}
 
 
 @dataclass(frozen=True)
@@ -86,6 +92,17 @@ def read_elf_sections(
     """Parse ELF64 section headers in pure Python and return requested sections."""
     file_path = Path(path)
     wanted = set(section_names)
+    cache_key: tuple[str, int, int, tuple[str, ...]] | None = None
+    try:
+        st = file_path.stat()
+        cache_key = (str(file_path), st.st_size, st.st_mtime_ns, tuple(sorted(wanted)))
+        with _CACHE_LOCK:
+            cached = _ELF_SECTIONS_CACHE.get(cache_key)
+            if cached is not None:
+                return dict(cached)
+    except OSError:
+        cache_key = None
+
     with file_path.open("rb") as f:
         ehdr = f.read(64)
         if len(ehdr) < 64 or ehdr[:4] != ELF_MAGIC:
@@ -146,6 +163,9 @@ def read_elf_sections(
                 sh_type=sh_type,
                 sh_flags=sh_flags,
             )
+    if cache_key is not None:
+        with _CACHE_LOCK:
+            _ELF_SECTIONS_CACHE[cache_key] = dict(sections)
     return sections
 
 
@@ -184,16 +204,58 @@ def _link_or_copy(src: Path, dst: Path) -> None:
         _atomic_copy(src, dst)
 
 
-def _populate_dir_from_baseline(target_dir: Path, only_missing: bool = False) -> int:
-    """Populate target_dir from work/baseline/ using hardlinks with copy fallback."""
+def _populate_dir_from_baseline(
+    target_dir: Path,
+    only_missing: bool = False,
+    baseline_dir: Path = BASELINE_DIR,
+) -> int:
+    """Populate target_dir from baseline_dir using hardlinks with copy fallback.
+
+    When resetting (only_missing=False), skips files that are already hardlinked
+    to the exact same baseline inode or have matching size/mtime and are not
+    listed as modified in manifest.json.
+    """
     target_dir.mkdir(parents=True, exist_ok=True)
+    touched_libs: set[str] | None = None
+    if not only_missing:
+        manifest_path = target_dir / "manifest.json"
+        if manifest_path.exists():
+            try:
+                manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+                raw_touched = manifest_data.get("touched_libs")
+                if isinstance(raw_touched, list):
+                    touched_libs = {str(x) for x in raw_touched}
+                elif isinstance(manifest_data.get("mutations"), list):
+                    touched_libs = {
+                        str(m["library"])
+                        for m in manifest_data["mutations"]
+                        if isinstance(m, dict) and "library" in m
+                    }
+            except (OSError, json.JSONDecodeError, TypeError, ValueError):
+                touched_libs = None
+
     count = 0
-    for src in sorted(BASELINE_DIR.iterdir()):
+    for src in sorted(baseline_dir.iterdir()):
         if not src.is_file():
             continue
         dst = target_dir / src.name
-        if only_missing and dst.exists():
-            continue
+        if dst.exists() and not dst.is_symlink():
+            if only_missing:
+                continue
+            try:
+                src_st = src.stat()
+                dst_st = dst.stat()
+                if src_st.st_dev == dst_st.st_dev and src_st.st_ino == dst_st.st_ino:
+                    continue
+                if (
+                    touched_libs is not None
+                    and src.name not in touched_libs
+                    and src_st.st_size == dst_st.st_size
+                    and src_st.st_mtime_ns == dst_st.st_mtime_ns
+                ):
+                    continue
+            except OSError:
+                pass
         _link_or_copy(src, dst)
         count += 1
     return count
@@ -283,13 +345,12 @@ def _resolve_lib_names(
     return resolved
 
 
-def cmd_copy_libs(_args: argparse.Namespace) -> int:
+def copy_baseline_libs(verbose: bool = False) -> list[tuple[str, Path]]:
     """Copy ffmpeg binary and target shared libraries to baseline and patched dirs."""
     ffmpeg_bin = shutil.which("ffmpeg")
     ffmpeg_path = Path(ffmpeg_bin) if ffmpeg_bin else Path("/usr/bin/ffmpeg")
     if not ffmpeg_path.exists():
-        print(f"Error: ffmpeg binary not found at {ffmpeg_path}", file=sys.stderr)
-        return 1
+        raise FileNotFoundError(f"ffmpeg binary not found at {ffmpeg_path}")
 
     BASELINE_DIR.mkdir(parents=True, exist_ok=True)
     PATCHED_DIR.mkdir(parents=True, exist_ok=True)
@@ -301,24 +362,34 @@ def cmd_copy_libs(_args: argparse.Namespace) -> int:
         if lib_name.startswith(TARGET_LIB_PREFIXES) and path.exists()
     )
     if not matched_libs:
-        print(
-            f"Error: no target FFmpeg/x264 shared libraries found via ldd {ffmpeg_path}",
-            file=sys.stderr,
-        )
-        return 1
+        raise RuntimeError(f"no target FFmpeg/x264 shared libraries found via ldd {ffmpeg_path}")
 
     sources: list[tuple[str, Path]] = [("ffmpeg", ffmpeg_path), *matched_libs]
+    copied: list[tuple[str, Path]] = []
 
     for name, src in sources:
         real_src = src.resolve()
         baseline_dst = BASELINE_DIR / name
         _atomic_copy(real_src, baseline_dst)
         _link_or_copy(baseline_dst, PATCHED_DIR / name)
-        size_kb = real_src.stat().st_size / 1024.0
-        print(f"Copied {name:<20} <- {real_src} ({size_kb:,.1f} KiB)")
+        copied.append((name, real_src))
+        if verbose:
+            size_kb = real_src.stat().st_size / 1024.0
+            print(f"Copied {name:<20} <- {real_src} ({size_kb:,.1f} KiB)")
 
     if MANIFEST_PATH.exists():
         MANIFEST_PATH.unlink()
+
+    return copied
+
+
+def cmd_copy_libs(_args: argparse.Namespace) -> int:
+    """Copy ffmpeg binary and target shared libraries to baseline and patched dirs."""
+    try:
+        copy_baseline_libs(verbose=True)
+    except (FileNotFoundError, RuntimeError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
     print(f"\nBaseline: {BASELINE_DIR}")
     print(f"Patched:  {PATCHED_DIR}")
@@ -552,6 +623,12 @@ def _scan_float_constants(rodata: bytes, base_off: int, lib_name: str) -> list[S
 def scan_library(path: Path) -> list[ScanTarget]:
     """Scan a single ELF64 shared library's .rodata for known codec/math tables."""
     stat = path.stat()
+    mem_key = (str(path), stat.st_size, stat.st_mtime_ns)
+    with _CACHE_LOCK:
+        mem_cached = _RODATA_SCAN_CACHE.get(mem_key)
+        if mem_cached is not None:
+            return list(mem_cached)
+
     cache_path = CACHE_DIR / f"{path.name}.rodata.json"
     if cache_path.exists():
         try:
@@ -561,7 +638,10 @@ def scan_library(path: Path) -> list[ScanTarget]:
                 and cached.get("mtime_ns") == stat.st_mtime_ns
                 and isinstance(cached.get("targets"), list)
             ):
-                return [ScanTarget(**item) for item in cached["targets"]]
+                targets_cached = [ScanTarget(**item) for item in cached["targets"]]
+                with _CACHE_LOCK:
+                    _RODATA_SCAN_CACHE[mem_key] = targets_cached
+                return list(targets_cached)
         except (OSError, json.JSONDecodeError, TypeError, KeyError, ValueError):
             pass
 
@@ -605,7 +685,9 @@ def scan_library(path: Path) -> list[ScanTarget]:
         _atomic_write_text(cache_path, json.dumps(payload, separators=(",", ":")))
     except OSError:
         pass
-    return unique
+    with _CACHE_LOCK:
+        _RODATA_SCAN_CACHE[mem_key] = unique
+    return list(unique)
 
 
 def scan_directory(base_dir: Path, libs: list[str] | None = None) -> list[ScanTarget]:
@@ -901,9 +983,21 @@ def load_text_candidates(lib_name: str, force: bool = False) -> list[list[object
     lib_path = BASELINE_DIR / resolved_name
     if not lib_path.exists():
         raise FileNotFoundError(f"Baseline library not found: {lib_path}")
+
+    stat = lib_path.stat()
+    mem_key = (str(lib_path), stat.st_size, stat.st_mtime_ns)
+    if not force:
+        with _CACHE_LOCK:
+            cached = _TEXT_INDEX_CACHE.get(mem_key)
+            if cached is not None:
+                return cached
+
     cache_path = index_text_library(lib_path, force=force)
     data = json.loads(cache_path.read_text(encoding="utf-8"))
-    return data.get("candidates", [])
+    candidates = data.get("candidates", [])
+    with _CACHE_LOCK:
+        _TEXT_INDEX_CACHE[mem_key] = candidates
+    return candidates
 
 
 def cmd_index_text(args: argparse.Namespace) -> int:
@@ -1143,48 +1237,63 @@ def _mutate_text_nudge_one(
     return None
 
 
-def cmd_patch(args: argparse.Namespace) -> int:
-    """Apply reproducible seeded mutations to patched libraries."""
-    if not (0.0 <= args.intensity <= 1.0):
-        print("Error: --intensity must be between 0.0 and 1.0", file=sys.stderr)
-        return 1
-    if not BASELINE_DIR.exists():
-        print(f"Error: baseline directory missing: {BASELINE_DIR}", file=sys.stderr)
-        return 1
+def patch_libraries(
+    mode: str,
+    *,
+    intensity: float = 0.25,
+    seed: int = 42,
+    libs: Iterable[str] | None = None,
+    count: int | None = None,
+    stack: bool = False,
+    patched_dir: Path | None = None,
+    baseline_dir: Path | None = None,
+    write_manifest: bool = True,
+) -> dict[str, object]:
+    """Apply reproducible seeded mutations to patched libraries in-process."""
+    if not (0.0 <= intensity <= 1.0):
+        raise ValueError("intensity must be between 0.0 and 1.0")
+    base_dir = Path(baseline_dir) if baseline_dir is not None else BASELINE_DIR
+    if not base_dir.exists():
+        raise FileNotFoundError(f"baseline directory missing: {base_dir}")
 
-    patched_dir = Path(args.patched_dir) if getattr(args, "patched_dir", None) else PATCHED_DIR
-    manifest_path = patched_dir / "manifest.json"
-    _populate_dir_from_baseline(patched_dir, only_missing=True)
-    rng = random.Random(args.seed)
+    valid_modes = set(_MODE_CATEGORIES.keys()) | {"raw-rodata", "text-nudge", "simd-warp"}
+    if mode not in valid_modes:
+        raise ValueError(f"unknown ELF patch mode: {mode}")
 
-    available = discover_baseline_libs(BASELINE_DIR)
-    if args.lib:
-        selected = set(_resolve_lib_names(args.lib, available))
-        baseline_sos = [BASELINE_DIR / name for name in available if name in selected]
+    target_dir = Path(patched_dir) if patched_dir is not None else PATCHED_DIR
+    manifest_path = target_dir / "manifest.json"
+    _populate_dir_from_baseline(target_dir, only_missing=True, baseline_dir=base_dir)
+    rng = random.Random(seed)
+
+    available = discover_baseline_libs(base_dir)
+    lib_list = list(libs) if libs else []
+    if lib_list:
+        selected = set(_resolve_lib_names(lib_list, available))
+        baseline_sos = [base_dir / name for name in available if name in selected]
     else:
-        baseline_sos = [BASELINE_DIR / name for name in available]
+        baseline_sos = [base_dir / name for name in available]
 
     mutations: list[dict[str, object]] = []
     touched_libs: set[str] = set()
 
-    if args.mode in ("raw-rodata", "text-nudge", "simd-warp"):
-        count_per_lib = args.count if args.count is not None else max(1, int(round(1 + args.intensity * 7)))
+    if mode in ("raw-rodata", "text-nudge", "simd-warp"):
+        count_per_lib = count if count is not None else max(1, int(round(1 + intensity * 7)))
         for base_path in baseline_sos:
-            patched_path = patched_dir / base_path.name
-            src_path = patched_path if (args.stack and patched_path.exists()) else base_path
+            patched_path = target_dir / base_path.name
+            src_path = patched_path if (stack and patched_path.exists()) else base_path
             data = bytearray(src_path.read_bytes())
             lib_mutations: list[dict[str, object]] = []
 
-            if args.mode == "raw-rodata":
+            if mode == "raw-rodata":
                 ro_sec = read_elf_sections(base_path, (".rodata",)).get(".rodata")
                 if ro_sec is not None:
                     for _ in range(count_per_lib):
-                        rec = _mutate_raw_rodata_one(data, ro_sec, base_path.name, args.intensity, rng)
+                        rec = _mutate_raw_rodata_one(data, ro_sec, base_path.name, intensity, rng)
                         if rec is not None:
                             lib_mutations.append(rec)
             else:
                 candidates = load_text_candidates(base_path.name)
-                if args.mode == "simd-warp":
+                if mode == "simd-warp":
                     candidates = [c for c in candidates if len(c) >= 4 and c[3] == "text_simd"]
                 for _ in range(count_per_lib):
                     rec = _mutate_text_nudge_one(data, base_path.name, candidates, rng)
@@ -1196,26 +1305,26 @@ def cmd_patch(args: argparse.Namespace) -> int:
                 touched_libs.add(base_path.name)
                 _atomic_write_bytes(patched_path, data, mode_src=base_path)
     else:
-        allowed_cats = _MODE_CATEGORIES[args.mode]
+        allowed_cats = _MODE_CATEGORIES[mode]
         # Always discover targets from baseline so offsets remain authoritative.
         targets = [
-            t for t in scan_directory(BASELINE_DIR, args.lib) if t.category in allowed_cats
+            t for t in scan_directory(base_dir, lib_list or None) if t.category in allowed_cats
         ]
         by_lib: dict[str, list[ScanTarget]] = {}
         for t in targets:
             by_lib.setdefault(t.library, []).append(t)
 
         for base_path in baseline_sos:
-            patched_path = patched_dir / base_path.name
+            patched_path = target_dir / base_path.name
             lib_targets = by_lib.get(base_path.name, [])
             if not lib_targets:
                 continue
-            src_path = patched_path if (args.stack and patched_path.exists()) else base_path
+            src_path = patched_path if (stack and patched_path.exists()) else base_path
             data = bytearray(src_path.read_bytes())
             lib_mutations = []
 
             for t in lib_targets:
-                rec = _mutate_target(data, t, args.intensity, rng)
+                rec = _mutate_target(data, t, intensity, rng)
                 if rec is not None:
                     lib_mutations.append(rec)
 
@@ -1224,22 +1333,45 @@ def cmd_patch(args: argparse.Namespace) -> int:
                 touched_libs.add(base_path.name)
                 _atomic_write_bytes(patched_path, data, mode_src=base_path)
 
-    manifest = {
+    manifest: dict[str, object] = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "mode": args.mode,
-        "intensity": args.intensity,
-        "seed": args.seed,
-        "stacked": bool(args.stack),
+        "mode": mode,
+        "intensity": intensity,
+        "seed": seed,
+        "stacked": bool(stack),
+        "touched_libs": sorted(touched_libs),
         "mutation_count": len(mutations),
         "mutations": mutations,
     }
-    _atomic_write_text(manifest_path, json.dumps(manifest, indent=2) + "\n")
+    if write_manifest:
+        _atomic_write_text(manifest_path, json.dumps(manifest, indent=2) + "\n")
+    return manifest
 
+
+def cmd_patch(args: argparse.Namespace) -> int:
+    """Apply reproducible seeded mutations to patched libraries."""
+    patched_dir = Path(args.patched_dir) if getattr(args, "patched_dir", None) else PATCHED_DIR
+    try:
+        manifest = patch_libraries(
+            args.mode,
+            intensity=args.intensity,
+            seed=args.seed,
+            libs=args.lib,
+            count=args.count,
+            stack=bool(args.stack),
+            patched_dir=patched_dir,
+        )
+    except (ValueError, FileNotFoundError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    touched = manifest.get("touched_libs", [])
+    touched_count = len(touched) if isinstance(touched, list) else 0
     print(
-        f"Patched {len(mutations)} site(s) across {len(touched_libs)} library/libraries "
+        f"Patched {manifest['mutation_count']} site(s) across {touched_count} library/libraries "
         f"(mode={args.mode}, intensity={args.intensity}, seed={args.seed}, stack={args.stack})."
     )
-    print(f"Manifest written to {manifest_path}")
+    print(f"Manifest written to {patched_dir / 'manifest.json'}")
     return 0
 
 
@@ -1310,18 +1442,32 @@ def cmd_apply_manifest(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_reset(args: argparse.Namespace) -> int:
-    """Restore patched directory from work/baseline/."""
-    if not BASELINE_DIR.exists():
-        print(f"Error: baseline directory missing: {BASELINE_DIR}", file=sys.stderr)
-        return 1
+def reset_libraries(
+    patched_dir: Path | None = None,
+    baseline_dir: Path | None = None,
+) -> int:
+    """Restore patched_dir from baseline_dir, only replacing modified/missing files."""
+    base_dir = Path(baseline_dir) if baseline_dir is not None else BASELINE_DIR
+    if not base_dir.exists():
+        raise FileNotFoundError(f"baseline directory missing: {base_dir}")
 
-    patched_dir = Path(args.patched_dir) if getattr(args, "patched_dir", None) else PATCHED_DIR
-    restored = _populate_dir_from_baseline(patched_dir, only_missing=False)
+    target_dir = Path(patched_dir) if patched_dir is not None else PATCHED_DIR
+    restored = _populate_dir_from_baseline(target_dir, only_missing=False, baseline_dir=base_dir)
 
-    manifest_path = patched_dir / "manifest.json"
+    manifest_path = target_dir / "manifest.json"
     if manifest_path.exists():
         manifest_path.unlink()
+    return restored
+
+
+def cmd_reset(args: argparse.Namespace) -> int:
+    """Restore patched directory from work/baseline/."""
+    patched_dir = Path(args.patched_dir) if getattr(args, "patched_dir", None) else PATCHED_DIR
+    try:
+        restored = reset_libraries(patched_dir=patched_dir)
+    except (FileNotFoundError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
     print(f"Restored {restored} file(s) from {BASELINE_DIR} to {patched_dir}.")
     return 0

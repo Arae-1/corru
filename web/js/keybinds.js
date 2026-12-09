@@ -37,7 +37,7 @@ export const KEYBIND_DEFS = [
   { id: "next_ytp_marker", label: "Next YTP Keyframe", defaultCombo: "Alt+BracketRight" },
   { id: "ytp_pingpong", label: "YTP Ping-Pong (kA->kB / Snippet)", defaultCombo: "KeyP" },
   { id: "ytp_stutter3", label: "YTP Stutter x3 (kA->kB / Snippet)", defaultCombo: "KeyT" },
-  { id: "ytp_earrape", label: "YTP Earrape 3x (kA->kB / Snippet)", defaultCombo: "KeyE" },
+  { id: "ytp_earrape", label: "YTP Earrape (kA->kB / Snippet)", defaultCombo: "KeyE" },
   { id: "ytp_expand", label: "Expand Repeats into Clips", defaultCombo: "Shift+KeyE" },
   { id: "toggle_loop", label: "Toggle Loop Playback", defaultCombo: "KeyL" },
   { id: "toggle_live_fx", label: "Toggle Live-FX Preview", defaultCombo: "Shift+KeyF" },
@@ -90,6 +90,7 @@ const actionCallbacks = {
   switchDockTab: () => {},
   closeFxDurationModal: () => {},
   closeMediaPreviewModal: () => {},
+  closeThemeModal: () => {},
   closeAllMenus: () => {},
 };
 
@@ -471,28 +472,29 @@ export function setupKeyboardShortcuts() {
         return;
       }
 
-      const fxModal = el("fx-duration-modal");
-      if (fxModal && !fxModal.classList.contains("hidden")) {
+      const openModal = document.querySelector(".modal-backdrop:not(.hidden)");
+      if (openModal) {
         if (e.key === "Escape") {
-          e.preventDefault();
-          e.stopPropagation();
-          actionCallbacks.closeFxDurationModal();
-        }
-        return;
-      }
-
-      const previewModal = el("media-preview-modal");
-      if (previewModal && !previewModal.classList.contains("hidden")) {
-        if (e.key === "Escape") {
-          e.preventDefault();
-          e.stopPropagation();
-          actionCallbacks.closeMediaPreviewModal();
+          if (openModal.id === "fx-duration-modal") {
+            e.preventDefault();
+            e.stopPropagation();
+            actionCallbacks.closeFxDurationModal?.();
+          } else if (openModal.id === "media-preview-modal") {
+            e.preventDefault();
+            e.stopPropagation();
+            actionCallbacks.closeMediaPreviewModal?.();
+          } else if (openModal.id === "theme-modal") {
+            e.preventDefault();
+            e.stopPropagation();
+            actionCallbacks.closeThemeModal?.();
+          }
         }
         return;
       }
 
       if (e.key === "Escape") {
-        actionCallbacks.closeAllMenus();
+        actionCallbacks.closeAllMenus?.();
+        actionCallbacks.closeContextMenu?.();
         return;
       }
 

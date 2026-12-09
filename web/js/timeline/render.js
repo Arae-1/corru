@@ -5,6 +5,7 @@
  */
 
 import { el, svgIcon, clamp, round2 } from "../dom.js";
+import { emit } from "../bus.js";
 import {
   state,
   ALL_TRACKS,
@@ -23,14 +24,6 @@ import {
 import { HOOK_DEFS, countActiveHooks, updateGlobalKeyframeControlsState } from "../hooks.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-
-const callbacks = {
-  updatePlayheadUI: () => {},
-};
-
-export function registerRenderCallbacks(cbs) {
-  Object.assign(callbacks, cbs);
-}
 
 export function sortSegments() {
   state.segments.sort((a, b) => a.start - b.start);
@@ -561,5 +554,5 @@ export function renderTimeline() {
   for (const track of AUDIO_TRACKS) renderAudioTrack(track);
   renderFxTrack();
   renderTrackMuteStates();
-  callbacks.updatePlayheadUI();
+  emit("playhead:update");
 }

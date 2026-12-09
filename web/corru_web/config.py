@@ -12,6 +12,7 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 WEB_DIR = REPO_ROOT / "web"
+HOOKS_SCHEMA_PATH = WEB_DIR / "hooks_schema.json"
 PRESETS_PATH = REPO_ROOT / "presets" / "presets.json"
 CORRU_CLI = REPO_ROOT / "corru"
 SAMPLES_DIR = REPO_ROOT / "samples"
@@ -50,42 +51,19 @@ TARGET_LIBS = [
     "libx264.so.165",
 ]
 
-HOOK_FIELDS = [
-    "chroma_shift",
-    "luma_quant",
-    "color_matrix",
-    "slice_jitter",
-    "temporal_echo",
-    "bitplane_rot",
-    "block_scramble",
-    "scanline_tear",
-    "frame_chaos",
-    "header_pts",
-    "header_meta",
-    "audio_drift",
-    "audio_crush",
-    "audio_stutter",
-    "audio_feedback",
-    "audio_fold",
-    "audio_stereo",
-    "audio_pitch",
-    "packet_nibble",
-    "chroma_swap",
-    "feedback_trail",
-    "edge_ring",
-    "pixel_melt",
-    "interlace_hell",
-    "audio_robot",
-    "audio_reverse",
-    "audio_clip",
-    "demux_rot",
-    "decode_skip",
-    "nal_smash",
-    "ref_desync",
-    "bitstream_chop",
-    "mem_poison",
-    "datamosh",
-]
+def load_hooks_schema() -> list[dict[str, Any]]:
+    """Load the authoritative 34-hook schema from web/hooks_schema.json."""
+    raw = json.loads(HOOKS_SCHEMA_PATH.read_text(encoding="utf-8"))
+    hooks = raw.get("hooks", raw) if isinstance(raw, dict) else raw
+    if not isinstance(hooks, list):
+        raise ValueError(f"Invalid hooks schema in {HOOKS_SCHEMA_PATH}")
+    return hooks
+
+
+HOOK_SCHEMA: list[dict[str, Any]] = load_hooks_schema()
+HOOK_BY_KEY: dict[str, dict[str, Any]] = {entry["key"]: entry for entry in HOOK_SCHEMA}
+HOOK_ENV_MAP: dict[str, str] = {entry["key"]: entry["env"] for entry in HOOK_SCHEMA}
+HOOK_FIELDS: list[str] = [entry["key"] for entry in HOOK_SCHEMA]
 
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi"}
 AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".opus"}

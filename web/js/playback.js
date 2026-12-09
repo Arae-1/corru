@@ -3,7 +3,8 @@
  * V1/V2/A1-A3 video/audio sync (with pingpong & repeat folding), and V2 canvas drag/snap.
  */
 
-import { el, clamp, round2, formatTimecode } from "./dom.js";
+import { el, clamp, round2, formatTimecode, showToast } from "./dom.js";
+import { emit } from "./bus.js";
 import { LiveFxRenderer, LIVE_FX_HOOK_KEYS } from "./webglFx.js";
 import {
   state,
@@ -23,7 +24,7 @@ import {
   scheduleAutosave,
 } from "./state.js";
 import { getEffectiveHooksAtTime, syncSlidersToPlayhead } from "./hooks.js";
-import { getInputMetaByPath } from "./projects.js";
+import { getInputMetaByPath, uploadFiles } from "./projects.js";
 
 const BLEND_TO_COMPOSITE = {
   normal: "source-over",
@@ -35,25 +36,9 @@ const BLEND_TO_COMPOSITE = {
   exclusion: "exclusion",
 };
 
-const callbacks = {
-  selectItem: () => {},
-  renderTimeline: () => {},
-  renderV2Track: () => {},
-  renderInspector: () => {},
-  renderYtpDock: () => {},
-  syncV2InspectorToPlayhead: () => {},
-  upsertV2KeyframeAtPlayhead: () => {},
-  updateV2KeyframeControlsState: () => {},
-  applyLiveFxState: () => {},
-  handleUpload: async () => {},
-  uploadFiles: async () => {},
-};
-
-export function registerPlaybackCallbacks(cbs) {
-  Object.assign(callbacks, cbs);
-}
-
 let fxRenderer = null;
+let lastV1Dims = { w: 0, h: 0 };
+let lastV2Dims = { w: 0, h: 0 };
 let compositeCanvas = null;
 let compositeCtx = null;
 let lastV1Canvas = null;
@@ -195,7 +180,7 @@ function syncYtpAudioChannel({
   isPlaying,
   forceSeek,
 }) {
-  const vol = clamp(Number(volume ?? 1), 0, 4.0);
+  const vol = clamp(Number(volume ?? 1), 0, 12.0);
 
   if (url) preloadAudioBuffer(url);
 
@@ -302,6 +287,9 @@ function ensureRenderers(targetCanvas) {
     const seedIn = el("seed-input");
     const seed = seedIn ? Number(seedIn.value) || 42 : 42;
     fxRenderer = new LiveFxRenderer(targetCanvas, { seed });
+  }
+  if (fxRenderer.isWebGL) {
+    return true;
   }
   if (!compositeCanvas) {
     compositeCanvas = document.createElement("canvas");
@@ -666,13 +654,98 @@ export function renderPreviewFrame() {
 
   const W = canvas.width;
   const H = canvas.height;
-  const ctx = compositeCtx;
   const srcVid = el("source-video");
   const v2Vid = el("v2-preview-video");
 
   const v1Hit = getV1ClipAtTime(state.playheadSec);
   const v2 = getV2ClipAtTime(state.playheadSec);
   canvas.classList.toggle("can-drag", Boolean(v2));
+
+  let hooksToApply = {};
+  if (state.liveFx && !state.mutedTracks.fx) {
+    const activeHooks = getEffectiveHooksAtTime(state.playheadSec);
+    if (hasActiveVisualHooks(activeHooks)) {
+      hooksToApply = activeHooks;
+    }
+  }
+  const seedIn = el("seed-input");
+  const seed = seedIn ? Number(seedIn.value) || 42 : 42;
+
+  if (fxRenderer.isWebGL) {
+    let v1Layer = null;
+    if (!v1Hit) {
+      lastV1Dims = { w: 0, h: 0 };
+    } else {
+      const v1Ready = Boolean(srcVid && srcVid.readyState >= 2 && !srcVid.seeking);
+      if (v1Ready) {
+        lastV1Dims = { w: srcVid.videoWidth || W, h: srcVid.videoHeight || H };
+      }
+      if (v1Ready || (lastV1Dims.w > 0 && lastV1Dims.h > 0)) {
+        const vw = lastV1Dims.w || W;
+        const vh = lastV1Dims.h || H;
+        const scale = Math.min(W / vw, H / vh);
+        const dw = vw * scale;
+        const dh = vh * scale;
+        v1Layer = {
+          source: v1Ready ? srcVid : null,
+          holdLast: true,
+          rect: { dx: (W - dw) / 2, dy: (H - dh) / 2, dw, dh },
+          flipH: Boolean(v1Hit.clip.flip_h),
+          flipV: Boolean(v1Hit.clip.flip_v),
+        };
+      }
+    }
+
+    let v2Layer = null;
+    let v2Rect = null;
+    if (!v2) {
+      lastV2Dims = { w: 0, h: 0 };
+    } else {
+      const localT = clamp(state.playheadSec - (Number(v2.timeline_start) || 0), 0, v2EffDur(v2));
+      const v2Tr = interpolateV2Transform(v2, localT);
+      const v2Render = { ...v2, x: v2Tr.x, y: v2Tr.y, opacity: v2Tr.opacity };
+      const v2Ready = Boolean(v2Vid && v2Vid.readyState >= 2 && !v2Vid.seeking);
+      if (v2Ready) {
+        lastV2Dims = { w: v2Vid.videoWidth || W, h: v2Vid.videoHeight || H };
+      }
+      if (v2Ready || (lastV2Dims.w > 0 && lastV2Dims.h > 0)) {
+        const dims = { videoWidth: lastV2Dims.w, videoHeight: lastV2Dims.h };
+        v2Rect = getV2DrawRect(v2Render, dims, W, H);
+        v2Layer = {
+          source: v2Ready ? v2Vid : null,
+          holdLast: true,
+          rect: v2Rect,
+          flipH: Boolean(v2.flip_h),
+          flipV: Boolean(v2.flip_v),
+          rotation: Number(v2.rotation) || 0,
+          opacity: clamp(Number(v2Render.opacity ?? 1), 0, 1),
+          blend: v2.blend || "normal",
+        };
+      }
+    }
+
+    const selectionBox =
+      v2Rect && state.selection.type === "v2" && state.selection.id === v2.id
+        ? v2Rect
+        : null;
+
+    fxRenderer.renderCompositeFrame(
+      {
+        v1: v1Layer,
+        v2: v2Layer,
+        selectionBox,
+        snapGuides: selectionBox ? state.canvasSnapGuide : null,
+      },
+      W,
+      H,
+      hooksToApply,
+      state.playheadSec,
+      { seed }
+    );
+    return;
+  }
+
+  const ctx = compositeCtx;
 
   ctx.fillStyle = "#000000";
   ctx.fillRect(0, 0, W, H);
@@ -786,15 +859,6 @@ export function renderPreviewFrame() {
     ctx.restore();
   }
 
-  let hooksToApply = {};
-  if (state.liveFx && !state.mutedTracks.fx) {
-    const activeHooks = getEffectiveHooksAtTime(state.playheadSec);
-    if (hasActiveVisualHooks(activeHooks)) {
-      hooksToApply = activeHooks;
-    }
-  }
-  const seedIn = el("seed-input");
-  const seed = seedIn ? Number(seedIn.value) || 42 : 42;
   fxRenderer.renderFrame(compositeCanvas, W, H, hooksToApply, state.playheadSec, { seed });
 }
 
@@ -829,6 +893,7 @@ export function startPreviewLoop() {
     state.playheadSec = nextT;
     updatePlayheadUI();
     syncAllTracksToPlayhead(true, wrapped);
+    syncAbOutputVideo(true, wrapped);
     renderPreviewFrame();
     if (state.isPlaying) {
       state.previewRafId = requestAnimationFrame(tick);
@@ -875,11 +940,7 @@ export function startSequencePlay() {
     playBtn.textContent = "Pause";
   }
   if (state.syncAB) {
-    const outVid = el("output-video");
-    if (outVid && outVid.src && outVid.paused) {
-      outVid.currentTime = clamp(state.playheadSec, 0, outVid.duration || state.playheadSec);
-      outVid.play().catch(() => {});
-    }
+    syncAbOutputVideo(true, true);
   }
   syncAllTracksToPlayhead(true);
   renderPreviewFrame();
@@ -900,8 +961,7 @@ export function pauseSequence() {
     if (aud && !aud.paused) aud.pause();
   }
   if (state.syncAB) {
-    const outVid = el("output-video");
-    if (outVid && !outVid.paused) outVid.pause();
+    syncAbOutputVideo(false, false);
   }
   const playBtn = el("transport-play-btn");
   if (state.activeTab !== "output" && playBtn) {
@@ -937,8 +997,8 @@ export function updatePlayheadUI() {
   const transportTc = el("transport-timecode");
   if (transportTc) transportTc.textContent = tc;
   syncSlidersToPlayhead();
-  callbacks.syncV2InspectorToPlayhead();
-  callbacks.renderYtpDock();
+  emit("v2:syncToPlayhead");
+  emit("render:ytpDock");
 }
 
 export function seekSequenceTo(t, autoPlay = false) {
@@ -947,10 +1007,7 @@ export function seekSequenceTo(t, autoPlay = false) {
   syncAllTracksToPlayhead(state.isPlaying || autoPlay, true);
 
   if (state.syncAB) {
-    const outVid = el("output-video");
-    if (outVid && outVid.src && isFinite(outVid.duration)) {
-      outVid.currentTime = clamp(state.playheadSec, 0, outVid.duration);
-    }
+    syncAbOutputVideo(state.isPlaying || autoPlay, true);
   }
   renderPreviewFrame();
   if (autoPlay && !state.isPlaying) {
@@ -962,10 +1019,62 @@ export function syncSourcePreviewToPlayhead(autoPlay = false) {
   seekSequenceTo(state.playheadSec, autoPlay);
 }
 
+let abSplitPct = 50;
+
+function setAbSplitPct(pct) {
+  abSplitPct = clamp(pct, 0, 100);
+  const clip = el("ab-output-clip");
+  if (clip) clip.style.clipPath = `inset(0 0 0 ${abSplitPct.toFixed(2)}%)`;
+  const divider = el("ab-divider");
+  if (divider) {
+    divider.style.left = `${abSplitPct.toFixed(2)}%`;
+    divider.setAttribute("aria-valuenow", String(Math.round(abSplitPct)));
+  }
+}
+
+function syncAbOutputVideo(isPlaying, forceSeek = false) {
+  if (!state.syncAB) return;
+  const outVid = el("output-video");
+  const abVid = el("ab-output-video");
+  if (!abVid || !outVid || !outVid.src) return;
+  if (abVid.src !== outVid.src) {
+    abVid.src = outVid.src;
+  }
+  const maxDur = isFinite(abVid.duration) && abVid.duration > 0 ? abVid.duration : state.playheadSec;
+  const targetT = clamp(state.playheadSec, 0, maxDur);
+  if (forceSeek || Math.abs((abVid.currentTime || 0) - targetT) > 0.12) {
+    if (isFinite(targetT)) abVid.currentTime = targetT;
+  }
+  if (isPlaying && abVid.paused) {
+    abVid.play().catch(() => {});
+  } else if (!isPlaying && !abVid.paused) {
+    abVid.pause();
+  }
+}
+
 export function toggleSyncAB() {
+  const outVid = el("output-video");
+  if (!state.syncAB && (!outVid || !outVid.src)) {
+    showToast("Render output first to use Sync A/B", "err");
+    return;
+  }
   state.syncAB = !state.syncAB;
   const btn = el("transport-sync-btn");
-  if (btn) btn.classList.toggle("active", state.syncAB);
+  if (btn) {
+    btn.classList.toggle("active", state.syncAB);
+    btn.setAttribute("aria-pressed", String(state.syncAB));
+  }
+  const overlay = el("ab-compare-overlay");
+  if (overlay) overlay.classList.toggle("hidden", !state.syncAB);
+  if (state.syncAB) {
+    setAbSplitPct(abSplitPct);
+    syncAbOutputVideo(state.isPlaying, true);
+    showToast("Sync A/B enabled");
+  } else {
+    const abVid = el("ab-output-video");
+    if (abVid && !abVid.paused) abVid.pause();
+    showToast("Sync A/B disabled");
+  }
 }
 
 export function toggleLoop() {
@@ -1008,9 +1117,9 @@ export function setupSequenceCanvasDrag() {
     const v2 = getV2ClipAtTime(state.playheadSec);
     if (!v2) return;
     if (state.selection.type !== "v2" || state.selection.id !== v2.id) {
-      callbacks.selectItem("v2", v2.id);
-      callbacks.renderTimeline();
-      callbacks.renderInspector();
+      emit("clip:select", { type: "v2", id: v2.id });
+      emit("render:timeline");
+      emit("render:inspector");
     }
     const rect = canvas.getBoundingClientRect();
     const pt = clientToCanvas(e.clientX, e.clientY, rect);
@@ -1053,9 +1162,9 @@ export function setupSequenceCanvasDrag() {
     v2.x = nx;
     v2.y = ny;
     if (Array.isArray(v2.keyframes) && v2.keyframes.length >= 1) {
-      callbacks.upsertV2KeyframeAtPlayhead(v2, { x: nx, y: ny });
-      callbacks.renderV2Track();
-      callbacks.updateV2KeyframeControlsState(v2);
+      emit("v2:upsertKeyframe", { clip: v2, patch: { x: nx, y: ny } });
+      emit("render:v2Track");
+      emit("v2:updateKeyframeControls", v2);
     }
     state.canvasSnapGuide = { x: nx === 0.5, y: ny === 0.5 };
     const xIn = el("v2-x-input");
@@ -1174,10 +1283,45 @@ export function setupTransportAndVideos() {
     seekSequenceTo(state.playheadSec + 1 / 30);
   });
   el("transport-sync-btn")?.addEventListener("click", toggleSyncAB);
+  const abOverlay = el("ab-compare-overlay");
+  const abDivider = el("ab-divider");
+  if (abOverlay && abDivider) {
+    let abDragging = false;
+    const updateFromClientX = (clientX) => {
+      const rect = abOverlay.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      setAbSplitPct(((clientX - rect.left) / rect.width) * 100);
+    };
+    abDivider.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      abDragging = true;
+      abDivider.setPointerCapture?.(e.pointerId);
+      updateFromClientX(e.clientX);
+    });
+    abDivider.addEventListener("pointermove", (e) => {
+      if (!abDragging) return;
+      updateFromClientX(e.clientX);
+    });
+    const endAbDrag = (e) => {
+      if (!abDragging) return;
+      abDragging = false;
+      abDivider.releasePointerCapture?.(e.pointerId);
+    };
+    abDivider.addEventListener("pointerup", endAbDrag);
+    abDivider.addEventListener("pointercancel", endAbDrag);
+    abDivider.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        e.preventDefault();
+        const step = e.shiftKey ? 10 : 2;
+        setAbSplitPct(abSplitPct + (e.key === "ArrowRight" ? step : -step));
+      }
+    });
+  }
   el("transport-loop-btn")?.addEventListener("click", toggleLoop);
-  callbacks.applyLiveFxState(state.liveFx, false);
+  emit("livefx:set", { enabled: state.liveFx, persist: false });
   el("transport-live-fx-btn")?.addEventListener("click", () => {
-    callbacks.applyLiveFxState(!state.liveFx);
+    emit("livefx:set", { enabled: !state.liveFx });
     renderPreviewFrame();
   });
 
@@ -1193,7 +1337,7 @@ export function setupTransportAndVideos() {
       e.stopPropagation();
       dropCard.classList.remove("drag-over");
       const files = e.dataTransfer && e.dataTransfer.files;
-      if (files && files.length > 0) await callbacks.uploadFiles(files, "v1");
+      if (files && files.length > 0) await uploadFiles(files, "v1");
     });
   }
 }

@@ -3,7 +3,8 @@
  * and server-side/JSON project CRUD.
  */
 
-import { el, svgIcon, formatBytes, setStatus } from "./dom.js";
+import { el, svgIcon, formatBytes, setStatus, showToast, showConfirm, showPrompt } from "./dom.js";
+import { emit } from "./bus.js";
 import {
   state,
   MIN_CLIP_LEN,
@@ -16,21 +17,6 @@ import {
 
 let previewMediaItem = null;
 let lastMediaBinKey = null;
-
-const callbacks = {
-  addV1Clip: () => {},
-  addV2Clip: () => {},
-  addAudioClip: () => {},
-  clearDropGhosts: () => {},
-  hideSnapLine: () => {},
-  hideDragTooltip: () => {},
-  renderAll: () => {},
-  switchTab: () => {},
-};
-
-export function registerProjectCallbacks(cbs) {
-  Object.assign(callbacks, cbs);
-}
 
 export function getPreviewMediaItem() {
   return previewMediaItem;
@@ -130,7 +116,7 @@ export async function deleteMediaItem(path) {
         state[track] = state[track].filter((c) => c.path !== path);
       }
       await loadState(null, false);
-      callbacks.renderAll();
+      emit("render:all");
       return true;
     }
   } catch {
@@ -148,6 +134,13 @@ function updateMediaBinSelectionInPlace(list) {
 export function renderMediaBin() {
   const list = el("media-bin-list");
   if (!list) return;
+
+  if (state.inputs.length === 0) {
+    if (lastMediaBinKey === "__empty__" && list.querySelector(".media-bin-empty")) return;
+    lastMediaBinKey = "__empty__";
+    list.innerHTML = '<div class="media-bin-empty">No media loaded</div>';
+    return;
+  }
 
   const listKey = state.inputs
     .map((i) => `${i.path}|${i.name}|${i.duration || 0}|${i.media_type || ""}`)
@@ -179,9 +172,7 @@ export function renderMediaBin() {
     });
     row.addEventListener("dragend", () => {
       state.draggingMedia = null;
-      callbacks.clearDropGhosts();
-      callbacks.hideSnapLine();
-      callbacks.hideDragTooltip();
+      emit("drag:cleanup");
     });
 
     row.addEventListener("click", (e) => {
@@ -237,14 +228,14 @@ export function renderMediaBin() {
     btnV1.className = "media-bin-track-btn btn-v1";
     btnV1.textContent = "V1";
     btnV1.title = "Append to V1";
-    btnV1.addEventListener("click", () => callbacks.addV1Clip(item.path));
+    btnV1.addEventListener("click", () => emit("clip:addV1", { path: item.path }));
 
     const btnV2 = document.createElement("button");
     btnV2.type = "button";
     btnV2.className = "media-bin-track-btn btn-v2";
     btnV2.textContent = "V2";
     btnV2.title = "Add to V2 Overlay at playhead";
-    btnV2.addEventListener("click", () => callbacks.addV2Clip(item.path, state.playheadSec));
+    btnV2.addEventListener("click", () => emit("clip:addV2", { path: item.path, timelineStart: state.playheadSec }));
 
     const audioBtns = AUDIO_TRACKS.map((track) => {
       const btn = document.createElement("button");
@@ -252,7 +243,7 @@ export function renderMediaBin() {
       btn.className = `media-bin-track-btn btn-${track}`;
       btn.textContent = track.toUpperCase();
       btn.title = `Add to ${track.toUpperCase()} Audio at playhead`;
-      btn.addEventListener("click", () => callbacks.addAudioClip(track, item.path, state.playheadSec));
+      btn.addEventListener("click", () => emit("clip:addAudio", { track, path: item.path, timelineStart: state.playheadSec }));
       return btn;
     });
 
@@ -332,13 +323,13 @@ export async function uploadFiles(files, targetTrack = null, dropTime = 0) {
     for (const data of uploaded) {
       const probedDur = Number(data.probe && data.probe.format && data.probe.format.duration) || 0;
       if (targetTrack === "v2") {
-        callbacks.addV2Clip(data.path, nextDropTime, probedDur);
+        emit("clip:addV2", { path: data.path, timelineStart: nextDropTime, duration: probedDur });
         nextDropTime += Math.max(MIN_CLIP_LEN, probedDur || 3.0);
       } else if (isAudioTrack(targetTrack)) {
-        callbacks.addAudioClip(targetTrack, data.path, nextDropTime, probedDur);
+        emit("clip:addAudio", { track: targetTrack, path: data.path, timelineStart: nextDropTime, duration: probedDur });
         nextDropTime += Math.max(MIN_CLIP_LEN, probedDur || 3.0);
       } else if (addToV1) {
-        callbacks.addV1Clip(data.path, probedDur);
+        emit("clip:addV1", { path: data.path, duration: probedDur });
       }
     }
 
@@ -353,7 +344,7 @@ export async function uploadFiles(files, targetTrack = null, dropTime = 0) {
     } else if (uploaded.length === total) {
       if (logOut) logOut.textContent = `Uploaded ${uploaded.length} files (${formatBytes(totalBytes)})`;
     } else if (logOut) {
-      logOut.textContent = `Uploaded ${uploaded.length}/${total} files (${formatBytes(totalBytes)})${lastError ? ` — ${lastError}` : ""}`;
+      logOut.textContent = `Uploaded ${uploaded.length}/${total} files (${formatBytes(totalBytes)})${lastError ? `: ${lastError}` : ""}`;
     }
 
     const partialFail = Boolean(lastError && uploaded.length < total);
@@ -388,13 +379,14 @@ export function exportCurrentProjectJson() {
     updated_at: Date.now() / 1000,
     project: buildProjectPayload(),
   });
+  showToast(`Exported ${safeName}`, "ok");
 }
 
 export async function saveCurrentProject(explicitName = null) {
   const input = el("project-name-input");
   const name = (explicitName !== null ? explicitName : input ? input.value : "").trim();
   if (!name) {
-    callbacks.switchTab("projects");
+    emit("tab:switch", "projects");
     if (input) input.focus();
     setStatus("enter project name", "err");
     return;
@@ -412,21 +404,26 @@ export async function saveCurrentProject(explicitName = null) {
       setStatus("save failed", "err");
       return;
     }
-    setStatus("saved", "ok");
+    showToast(`Saved "${name}"`, "ok");
     await loadProjectsList();
   } catch {
     setStatus("save error", "err");
   }
 }
 
-export function promptAndSaveProject() {
+export async function promptAndSaveProject() {
   const input = el("project-name-input");
   const existing = input ? input.value.trim() : "";
   if (existing) {
     saveCurrentProject(existing);
     return;
   }
-  const entered = window.prompt("Project name:", "untitled");
+  const entered = await showPrompt({
+    title: "Save Project",
+    label: "Project name",
+    defaultValue: "untitled",
+    confirmText: "Save",
+  });
   if (entered === null) return;
   const trimmed = entered.trim();
   if (!trimmed) return;
@@ -444,7 +441,7 @@ export async function loadServerProject(nameOrFile) {
       return;
     }
     restoreProjectPayload(data.project, data.name || nameOrFile);
-    setStatus("loaded", "ok");
+    showToast(`Loaded "${data.name || nameOrFile}"`, "ok");
   } catch {
     setStatus("load error", "err");
   }
@@ -465,7 +462,14 @@ export async function exportServerProject(nameOrFile, displayName) {
   }
 }
 
-export async function deleteServerProject(nameOrFile) {
+export async function deleteServerProject(nameOrFile, displayName = null) {
+  const confirmed = await showConfirm({
+    title: "Delete Project",
+    message: `Delete "${displayName || nameOrFile}"? This cannot be undone.`,
+    confirmText: "Delete",
+    danger: true,
+  });
+  if (!confirmed) return;
   try {
     const res = await fetch("/api/projects/delete", {
       method: "POST",
@@ -474,10 +478,13 @@ export async function deleteServerProject(nameOrFile) {
     });
     const data = await res.json();
     if (res.ok && data.ok) {
+      showToast("Project deleted", "ok");
       await loadProjectsList();
+    } else {
+      showToast("Delete failed", "err");
     }
   } catch {
-    // Ignore delete errors
+    showToast("Delete error", "err");
   }
 }
 
@@ -494,7 +501,7 @@ export async function importProjectFile(file) {
         ? parsed.name.trim()
         : file.name.replace(/\.json$/i, "");
     restoreProjectPayload(proj, name);
-    setStatus("imported", "ok");
+    showToast(`Imported "${name}"`, "ok");
   } catch {
     setStatus("invalid json", "err");
   }
@@ -558,7 +565,7 @@ export function renderProjectsList(projects) {
     delBtn.type = "button";
     delBtn.className = "btn btn-sm";
     delBtn.textContent = "Delete";
-    delBtn.addEventListener("click", () => deleteServerProject(targetKey));
+    delBtn.addEventListener("click", () => deleteServerProject(targetKey, proj.name));
 
     actions.append(loadBtn, exportBtn, delBtn);
     row.append(main, actions);

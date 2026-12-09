@@ -3,7 +3,8 @@
  * FFmpeg log drawer, and output metrics display.
  */
 
-import { el, clamp, formatBytes, setStatus } from "./dom.js";
+import { el, clamp, formatBytes, setStatus, showToast } from "./dom.js";
+import { emit } from "./bus.js";
 import {
   state,
   v1ClipStart,
@@ -12,14 +13,6 @@ import {
   cloneHooks,
 } from "./state.js";
 import { getCheckedLibs } from "./hooks.js";
-
-const callbacks = {
-  switchTab: () => {},
-};
-
-export function registerJobCallbacks(cbs) {
-  Object.assign(callbacks, cbs);
-}
 
 function setJobControlsBusy(isBusy, label = "idle", kind = "") {
   state.busy = isBusy;
@@ -49,7 +42,7 @@ export function setTranscodeProgress(visible, progress = 0, stage = "preparing",
   }
 }
 
-export async function pollJob(jobId, target = "both") {
+async function pollJobFetchFallback(jobId, target = "both") {
   while (true) {
     const jobRes = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
     const job = await jobRes.json();
@@ -62,6 +55,57 @@ export async function pollJob(jobId, target = "both") {
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
+}
+
+export async function pollJob(jobId, target = "both") {
+  if (typeof EventSource === "undefined") {
+    return pollJobFetchFallback(jobId, target);
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const url = `/api/jobs/${encodeURIComponent(jobId)}/events`;
+    let es;
+    try {
+      es = new EventSource(url);
+    } catch {
+      pollJobFetchFallback(jobId, target).then(resolve, reject);
+      return;
+    }
+
+    const fallbackToPoll = () => {
+      if (settled) return;
+      settled = true;
+      es.close();
+      pollJobFetchFallback(jobId, target).then(resolve, reject);
+    };
+
+    es.onmessage = (ev) => {
+      if (settled) return;
+      let job;
+      try {
+        job = JSON.parse(ev.data);
+      } catch {
+        return;
+      }
+      if (!job || !job.ok) {
+        settled = true;
+        es.close();
+        reject(new Error(job?.error || "Failed to stream job events"));
+        return;
+      }
+      setTranscodeProgress(true, job.progress, job.stage, target);
+      if (job.status === "done" || job.status === "error") {
+        settled = true;
+        es.close();
+        resolve(job);
+      }
+    };
+
+    es.onerror = () => {
+      fallbackToPoll();
+    };
+  });
 }
 
 export function buildTranscodePayload() {
@@ -184,6 +228,10 @@ function updateOutputMetrics(data, includeQuality = true) {
 function applyOutputResult(data) {
   const outVid = el("output-video");
   if (outVid && data.output_url) outVid.src = data.output_url;
+  const abVid = el("ab-output-video");
+  if (abVid && data.output_url) abVid.src = data.output_url;
+  const outEmpty = el("output-empty");
+  if (outEmpty && data.output_url) outEmpty.classList.add("hidden");
 
   const dl = el("download-link");
   if (dl && data.output_url) {
@@ -227,11 +275,11 @@ export async function runTranscode() {
     }
 
     applyOutputResult(data);
-    const readyDot = el("output-ready-dot");
-    if (readyDot) readyDot.classList.remove("hidden");
-    callbacks.switchTab("output");
+    const readyBadge = el("output-ready-badge");
+    if (readyBadge) readyBadge.classList.remove("hidden");
+    emit("tab:switch", "output");
     updateOutputMetrics(data, true);
-    setStatus("ok", "ok");
+    showToast("Render complete", "ok");
     return data;
   } catch (err) {
     if (logOut) logOut.textContent = String(err);
@@ -272,7 +320,7 @@ export async function sanitizeOutput() {
 
     applyOutputResult(data);
     updateOutputMetrics(data, false);
-    setStatus("ok", "ok");
+    showToast("Output sanitized", "ok");
     return data;
   } catch (err) {
     if (logOut) logOut.textContent = String(err);
@@ -293,7 +341,7 @@ export async function resetLibs() {
     if (logOut) {
       logOut.textContent = [data.stdout, data.stderr].filter(Boolean).join("\n") || "work/patched/ restored.";
     }
-    setStatus(data.ok ? "ok" : "failed", data.ok ? "ok" : "err");
+    showToast(data.ok ? "Libraries reset" : "Reset failed", data.ok ? "ok" : "err");
     return data;
   } catch (err) {
     if (logOut) logOut.textContent = String(err);
@@ -308,7 +356,7 @@ export function toggleLogDrawer() {
   const det = el("log-details");
   const btn = el("log-toggle-btn");
   if (state.activeTab !== "output") {
-    callbacks.switchTab("output");
+    emit("tab:switch", "output");
     if (det) det.open = true;
   } else if (det) {
     det.open = !det.open;

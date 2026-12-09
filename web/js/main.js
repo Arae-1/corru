@@ -3,9 +3,12 @@
  * 6 accent themes, Friendly Names, ELF & Codec controls, drag-drop upload, and init().
  */
 
-import { el, formatBytes, setStatus } from "./dom.js";
+import { el, formatBytes, setStatus, showToast, showConfirm } from "./dom.js";
+import { on } from "./bus.js";
 import {
   state,
+  SNAP_STORAGE_KEY,
+  LIVE_FX_STORAGE_KEY,
   isAudioTrack,
   undo,
   redo,
@@ -16,7 +19,6 @@ import {
   loadAutosave,
   scheduleAutosave,
   setAutosaveReady,
-  registerStateCallbacks,
 } from "./state.js";
 import {
   renderHookCards,
@@ -33,7 +35,9 @@ import {
   markSelectedSegmentCustom,
   applyPreset,
   syncHooksUI,
-  registerHooksCallbacks,
+  setHelpSearch,
+  setHelpHookCategory,
+  applyHelpFilter,
 } from "./hooks.js";
 import {
   renderKeybindsEditor,
@@ -45,19 +49,17 @@ import {
   getPreviewMediaItem,
   closeMediaPreviewModal,
   renderMediaBin,
-  handleUpload,
   uploadFiles,
   saveCurrentProject,
   promptAndSaveProject,
   exportCurrentProjectJson,
   importProjectFile,
   loadProjectsList,
-  registerProjectCallbacks,
 } from "./projects.js";
 import {
   runTranscode,
   sanitizeOutput,
-  registerJobCallbacks,
+  resetLibs,
 } from "./jobs.js";
 import {
   syncAllTracksToPlayhead,
@@ -69,14 +71,12 @@ import {
   toggleLoop,
   setupSequenceCanvasDrag,
   setupTransportAndVideos,
-  registerPlaybackCallbacks,
 } from "./playback.js";
 import {
   setTimelineZoom,
   renderV2Track,
   renderFxTrack,
   renderTimeline,
-  registerRenderCallbacks,
 } from "./timeline/render.js";
 import {
   addV1Clip,
@@ -102,8 +102,8 @@ import {
   hideSnapLine,
   hideDragTooltip,
   clearDropGhosts,
+  closeContextMenu,
   setupTimelineInteractions,
-  registerInteractionCallbacks,
 } from "./timeline/interactions.js";
 import {
   addFxSegment,
@@ -116,43 +116,17 @@ import {
   renderInspector,
   renderYtpDock,
   bindInspectorEvents,
-  registerInspectorCallbacks,
-} from "./inspector.js";
-
-const ACCENT_STORAGE_KEY = "corru_accent";
-const SNAP_STORAGE_KEY = "corru_snap";
-const LIVE_FX_STORAGE_KEY = "corru_live_fx";
-const ACCENT_PRESETS = new Set(["cyan", "amber", "crimson", "emerald", "violet", "grey"]);
+} from "./inspector/inspector.js";
+import {
+  applyAccent,
+  openThemeModal,
+  closeThemeModal,
+  setupThemeUI,
+} from "./theme.js";
 
 let elfSliderDragPushed = false;
 
-function loadAccentPref() {
-  try {
-    const val = localStorage.getItem(ACCENT_STORAGE_KEY);
-    return ACCENT_PRESETS.has(val) ? val : "cyan";
-  } catch {
-    return "cyan";
-  }
-}
-
-function applyAccent(name, persist = true) {
-  const accent = ACCENT_PRESETS.has(name) ? name : "cyan";
-  document.documentElement.dataset.accent = accent;
-  document.querySelectorAll(".accent-swatch[data-accent]").forEach((btn) => {
-    const active = btn.dataset.accent === accent;
-    btn.classList.toggle("active", active);
-    btn.setAttribute("aria-pressed", String(active));
-  });
-  if (persist) {
-    try {
-      localStorage.setItem(ACCENT_STORAGE_KEY, accent);
-    } catch {
-      // Ignore storage errors
-    }
-  }
-}
-
-function applySnapState(enabled, persist = true) {
+function applySnapState(enabled, persist = true, notify = false) {
   state.snap = Boolean(enabled);
   const btn = el("nle-snap-btn");
   if (btn) {
@@ -165,6 +139,9 @@ function applySnapState(enabled, persist = true) {
     } catch {
       // Ignore storage errors
     }
+  }
+  if (notify) {
+    showToast(state.snap ? "Snap enabled" : "Snap disabled");
   }
 }
 
@@ -258,8 +235,8 @@ export function switchTab(tabName) {
     panel.classList.toggle("active", panel.id === `tab-${tabName}`);
   });
   if (tabName === "output") {
-    const readyDot = el("output-ready-dot");
-    if (readyDot) readyDot.classList.add("hidden");
+    const readyBadge = el("output-ready-badge");
+    if (readyBadge) readyBadge.classList.add("hidden");
   }
   let playLabel = state.isPlaying ? "Pause" : "Play";
   if (tabName === "output") {
@@ -306,31 +283,6 @@ export function renderAll() {
   scheduleAutosave();
 }
 
-function setBusy(isBusy, label = "idle") {
-  state.busy = isBusy;
-  if (el("run-transcode-btn")) el("run-transcode-btn").disabled = isBusy;
-  if (el("upload-btn")) el("upload-btn").disabled = isBusy;
-  if (el("output-sanitize-btn")) el("output-sanitize-btn").disabled = isBusy;
-  if (label) setStatus(label, isBusy ? "busy" : "");
-}
-
-async function resetLibs() {
-  setBusy(true, "resetting");
-  try {
-    const res = await fetch("/api/reset", { method: "POST" });
-    const data = await res.json();
-    if (el("log-output")) {
-      el("log-output").textContent = [data.stdout, data.stderr].filter(Boolean).join("\n") || "work/patched/ restored.";
-    }
-    setStatus(data.ok ? "ok" : "failed", data.ok ? "ok" : "err");
-  } catch (err) {
-    if (el("log-output")) el("log-output").textContent = String(err);
-    setStatus("error", "err");
-  } finally {
-    setBusy(false, "");
-  }
-}
-
 function handleMenuAction(action) {
   switch (action) {
     case "upload-media":
@@ -348,9 +300,31 @@ function handleMenuAction(action) {
     case "export-project":
       exportCurrentProjectJson();
       break;
-    case "clear-sequence":
-      clearSequence({ syncHooksUI, renderAll });
+    case "clear-sequence": {
+      const hasContent =
+        state.v1.length > 0 ||
+        state.v2.length > 0 ||
+        state.a1.length > 0 ||
+        state.a2.length > 0 ||
+        state.a3.length > 0 ||
+        state.segments.length > 0 ||
+        state.globalKeyframes.length > 0;
+      if (hasContent) {
+        showConfirm({
+          title: "Clear Sequence",
+          message: "Remove all clips, FX segments, and keyframes from the current sequence?",
+          confirmText: "Clear",
+          danger: true,
+        }).then((ok) => {
+          if (!ok) return;
+          clearSequence({ syncHooksUI, renderAll });
+          showToast("Sequence cleared", "ok");
+        });
+      } else {
+        clearSequence({ syncHooksUI, renderAll });
+      }
       break;
+    }
     case "download-output": {
       const dl = el("download-link");
       if (dl && !dl.classList.contains("hidden") && dl.href) {
@@ -359,7 +333,14 @@ function handleMenuAction(action) {
       break;
     }
     case "reset-libs":
-      resetLibs();
+      showConfirm({
+        title: "Reset Libraries",
+        message: "Restore all patched FFmpeg libraries to their original binaries?",
+        confirmText: "Reset",
+        danger: true,
+      }).then((ok) => {
+        if (ok) resetLibs();
+      });
       break;
     case "undo":
       undo();
@@ -426,6 +407,9 @@ function handleMenuAction(action) {
     case "open-help":
       switchTab("help");
       break;
+    case "open-theme":
+      openThemeModal();
+      break;
     default:
       break;
   }
@@ -463,7 +447,7 @@ function setupMenubar() {
     });
   });
 
-  document.querySelectorAll(".accent-swatch[data-accent]").forEach((btn) => {
+  document.querySelectorAll("#menubar .accent-swatch[data-accent]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       applyAccent(btn.dataset.accent);
@@ -471,36 +455,41 @@ function setupMenubar() {
   });
 }
 
-function wireModuleCallbacks() {
-  registerStateCallbacks({
-    renderAll,
-    renderMediaBin,
-    addV1Clip,
-    switchTab,
-  });
+function wireEventBus() {
+  on("render:all", renderAll);
+  on("render:mediaBin", renderMediaBin);
+  on("render:timeline", renderTimeline);
+  on("render:fxTrack", renderFxTrack);
+  on("render:v2Track", renderV2Track);
+  on("render:inspector", renderInspector);
+  on("render:fxInspector", renderFxInspector);
+  on("render:v2Inspector", (clip) => renderV2Inspector(clip));
+  on("render:ytpDock", renderYtpDock);
+  on("render:preview", renderPreviewFrame);
 
-  registerHooksCallbacks({
-    renderFxTrack,
-    renderFxInspector,
-    renderInspector,
-    renderPreviewFrame,
-    seekSequenceTo,
-    closeAllMenus,
-  });
+  on("tab:switch", (tabName) => switchTab(tabName));
+  on("dock:switch", (dockName) => switchDockTab(dockName));
+  on("menus:close", closeAllMenus);
+  on("livefx:set", ({ enabled, persist = true } = {}) => applyLiveFxState(enabled, persist));
 
-  registerProjectCallbacks({
-    addV1Clip,
-    addV2Clip,
-    addAudioClip,
-    clearDropGhosts,
-    hideSnapLine,
-    hideDragTooltip,
-    renderAll,
-    switchTab,
-  });
+  on("playhead:seek", (t) => seekSequenceTo(t));
+  on("playhead:update", updatePlayheadUI);
 
-  registerJobCallbacks({
-    switchTab,
+  on("v2:syncToPlayhead", syncV2InspectorToPlayhead);
+  on("v2:upsertKeyframe", ({ clip, patch } = {}) => upsertV2KeyframeAtPlayhead(clip, patch));
+  on("v2:updateKeyframeControls", (clip) => updateV2KeyframeControlsState(clip));
+
+  on("fx:addSegment", (anchorSec) => addFxSegment(anchorSec));
+
+  on("clip:addV1", ({ path, duration } = {}) => addV1Clip(path, duration));
+  on("clip:addV2", ({ path, timelineStart, duration } = {}) => addV2Clip(path, timelineStart, duration));
+  on("clip:addAudio", ({ track, path, timelineStart, duration } = {}) => addAudioClip(track, path, timelineStart, duration));
+  on("clip:select", ({ type, id } = {}) => selectItem(type, id));
+
+  on("drag:cleanup", () => {
+    clearDropGhosts();
+    hideSnapLine();
+    hideDragTooltip();
   });
 
   registerKeybindActions({
@@ -528,7 +517,7 @@ function wireModuleCallbacks() {
       applyLiveFxState(!state.liveFx);
       renderPreviewFrame();
     },
-    toggleSnap: () => applySnapState(!state.snap),
+    toggleSnap: () => applySnapState(!state.snap, true, true),
     adjustTimelineZoom: (factor) => setTimelineZoom(state.zoom * factor),
     promptAndSaveProject,
     duplicateSelected,
@@ -538,60 +527,26 @@ function wireModuleCallbacks() {
     switchDockTab,
     closeFxDurationModal,
     closeMediaPreviewModal,
+    closeThemeModal: () => closeThemeModal(true),
     closeAllMenus,
-  });
-
-  registerPlaybackCallbacks({
-    selectItem,
-    renderTimeline,
-    renderV2Track,
-    renderInspector,
-    renderYtpDock,
-    syncV2InspectorToPlayhead,
-    upsertV2KeyframeAtPlayhead,
-    updateV2KeyframeControlsState,
-    applyLiveFxState,
-    handleUpload,
-    uploadFiles,
-  });
-
-  registerRenderCallbacks({
-    updatePlayheadUI,
-  });
-
-  registerInteractionCallbacks({
-    renderAll,
-    renderInspector,
-    renderV2Inspector,
-    renderFxInspector,
-    syncV2InspectorToPlayhead,
-    upsertV2KeyframeAtPlayhead,
-    addFxSegment,
-    switchDockTab,
-    closeAllMenus,
-    applyLiveFxState,
-    handleUpload,
-    uploadFiles,
-  });
-
-  registerInspectorCallbacks({
-    renderAll,
-    switchDockTab,
+    closeContextMenu,
   });
 }
 
 export async function init() {
-  wireModuleCallbacks();
-  applyAccent(loadAccentPref(), false);
+  wireEventBus();
+  setupThemeUI();
   setupMenubar();
-  renderHookCards();
   bindInspectorEvents();
   setupTimelineInteractions();
   setupTransportAndVideos();
   setupSequenceCanvasDrag();
   renderKeybindsEditor();
 
-  el("reset-keybinds-btn")?.addEventListener("click", resetAllKeybinds);
+  el("reset-keybinds-btn")?.addEventListener("click", () => {
+    resetAllKeybinds();
+    applyHelpFilter();
+  });
   setupKeyboardShortcuts();
 
   document.querySelectorAll(".tab").forEach((btn) => {
@@ -690,19 +645,27 @@ export async function init() {
     closeMediaPreviewModal();
   });
 
-  el("nle-clear-fx-btn")?.addEventListener("click", () => {
+  el("nle-clear-fx-btn")?.addEventListener("click", async () => {
     if (state.segments.length === 0 && state.globalKeyframes.length === 0) return;
+    const ok = await showConfirm({
+      title: "Clear FX",
+      message: "Remove all FX segments and global FX keyframes?",
+      confirmText: "Clear FX",
+      danger: true,
+    });
+    if (!ok) return;
     pushHistory();
     state.segments = [];
     state.globalKeyframes = [];
     if (state.selection.type === "fx") state.selection = { type: null, id: null };
     syncHooksUI(state.globalHooks);
     renderAll();
+    showToast("FX cleared", "ok");
   });
 
   // Timeline snap & zoom controls
   applySnapState(state.snap, false);
-  el("nle-snap-btn")?.addEventListener("click", () => applySnapState(!state.snap));
+  el("nle-snap-btn")?.addEventListener("click", () => applySnapState(!state.snap, true, true));
   el("nle-zoom-out-btn")?.addEventListener("click", () => setTimelineZoom(state.zoom / 1.25));
   el("nle-zoom-in-btn")?.addEventListener("click", () => setTimelineZoom(state.zoom * 1.25));
   el("nle-zoom-fit-btn")?.addEventListener("click", () => setTimelineZoom(1.0));
@@ -733,6 +696,14 @@ export async function init() {
       if (el("elf-intensity-val")) el("elf-intensity-val").textContent = Number(elfInt.value).toFixed(2);
       updateRangePct(elfInt);
       scheduleAutosave();
+    });
+    elfInt.addEventListener("dblclick", () => {
+      pushHistory();
+      elfInt.value = "0.25";
+      if (el("elf-intensity-val")) el("elf-intensity-val").textContent = "0.25";
+      updateRangePct(elfInt);
+      scheduleAutosave();
+      showToast("ELF Intensity reset to 0.25");
     });
   }
   el("codec-select")?.addEventListener("change", () => scheduleAutosave());
@@ -775,8 +746,54 @@ export async function init() {
     applyHookFilter();
   });
 
-  await loadState();
-  await loadAutosave();
+  document.querySelectorAll(".help-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".help-pill").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      const target = el(btn.dataset.helpTarget);
+      if (target) {
+        target.classList.remove("hidden");
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    });
+  });
+
+  const helpSearchInput = el("help-search-input");
+  helpSearchInput?.addEventListener("input", (e) => {
+    setHelpSearch(e.target.value);
+  });
+  helpSearchInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && helpSearchInput.value) {
+      e.preventDefault();
+      e.stopPropagation();
+      helpSearchInput.value = "";
+      setHelpSearch("");
+    }
+  });
+
+  el("help-search-clear")?.addEventListener("click", () => {
+    if (helpSearchInput) {
+      helpSearchInput.value = "";
+      helpSearchInput.focus();
+    }
+    setHelpSearch("");
+  });
+
+  document.querySelectorAll(".help-hook-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".help-hook-pill").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      setHelpHookCategory(btn.dataset.helpHookFilter || "all");
+    });
+  });
+
+  const [stateData, autosaveData] = await Promise.all([
+    fetch("/api/state").then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    fetch("/api/autosave", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+  ]);
+  await loadState(stateData);
+  renderHookCards();
+  await loadAutosave(autosaveData);
   updateHistoryButtons();
   renderAll();
   setAutosaveReady(true);

@@ -3,9 +3,12 @@
  * interpolation, project payload serialization, state loading, and autosave.
  */
 
-import { el, clamp, round2 } from "./dom.js";
+import { el, clamp, round2, showToast } from "./dom.js";
+import { emit } from "./bus.js";
 import {
   HOOK_DEFS,
+  setHookSchema,
+  loadHookSchema,
   loadFriendlyNamesPref,
   getElfModeLabel,
   getPresetLabel,
@@ -34,8 +37,8 @@ export const EASE_LABELS = {
   hold: "Hold",
 };
 
-const SNAP_STORAGE_KEY = "corru_snap";
-const LIVE_FX_STORAGE_KEY = "corru_live_fx";
+export const SNAP_STORAGE_KEY = "corru_snap";
+export const LIVE_FX_STORAGE_KEY = "corru_live_fx";
 
 function loadSnapPref() {
   try {
@@ -247,6 +250,34 @@ export function interpolateGlobalKeyframes(t) {
   return out;
 }
 
+export function normalizeEarrapeGain(val) {
+  if (val === undefined || val === null || val === "") return 3.0;
+  const num = Number(val);
+  return Number.isFinite(num) ? round2(clamp(num, 1.5, 12.0)) : 3.0;
+}
+
+export function getEarrapeGain() {
+  return normalizeEarrapeGain(state.ytp?.earrapeGain);
+}
+
+export function isEarrapeActive(clip, gain = getEarrapeGain()) {
+  if (!clip || clip.mute) return false;
+  const vol = Number(clip.volume ?? 1);
+  const threshold = Math.min(2.5, gain - 0.1);
+  return vol >= threshold || Math.abs(vol - gain) <= 0.1;
+}
+
+export function toggleClipEarrape(clip) {
+  if (!clip) return;
+  const gain = getEarrapeGain();
+  if (isEarrapeActive(clip, gain)) {
+    clip.volume = 1.0;
+  } else {
+    clip.volume = gain;
+    clip.mute = false;
+  }
+}
+
 export const state = {
   presets: {},
   inputs: [],
@@ -269,6 +300,7 @@ export const state = {
   mutedTracks: createDefaultMutedTracks(),
   segments: [],
   ytpMarkers: [],
+  ytp: { earrapeGain: 3.0 },
   selection: { type: null, id: null },
   selectedKeyframe: null,
   lastClickedTrack: null,
@@ -301,17 +333,6 @@ let autosaveTimer = null;
 let autosaveDirty = false;
 let isRestoring = false;
 let autosaveReady = false;
-
-const callbacks = {
-  renderAll: () => {},
-  renderMediaBin: () => {},
-  addV1Clip: () => {},
-  switchTab: () => {},
-};
-
-export function registerStateCallbacks(cbs) {
-  Object.assign(callbacks, cbs);
-}
 
 export function setAutosaveReady(ready) {
   autosaveReady = Boolean(ready);
@@ -437,6 +458,7 @@ export function captureSnapshot() {
     globalHooks: cloneHooks(state.globalHooks),
     globalKeyframes: cloneKeyframes(state.globalKeyframes),
     ytpMarkers: cloneYtpMarkers(state.ytpMarkers),
+    ytp: { earrapeGain: getEarrapeGain() },
     elfMode: elfSel ? elfSel.value : "none",
     elfIntensity: elfInt ? Number(elfInt.value) : 0.25,
     elfLibs: getCheckedLibs(),
@@ -458,6 +480,9 @@ export function restoreSnapshot(snap) {
   state.globalHooks = cloneHooks(snap.globalHooks);
   state.globalKeyframes = cloneKeyframes(snap.globalKeyframes);
   state.ytpMarkers = cloneYtpMarkers(snap.ytpMarkers);
+  if (snap.ytp) {
+    state.ytp = { earrapeGain: normalizeEarrapeGain(snap.ytp.earrapeGain) };
+  }
   state.selection = snap.selected ? { ...snap.selected } : { type: null, id: null };
   state.selectedKeyframe = null;
   state.nextId = Math.max(state.nextId, snap.nextId || 1);
@@ -483,7 +508,7 @@ export function restoreSnapshot(snap) {
   } else {
     syncHooksUI(state.globalKeyframes.length >= 1 ? interpolateGlobalKeyframes(state.playheadSec) : state.globalHooks);
   }
-  callbacks.renderAll();
+  emit("render:all");
 }
 
 export function updateHistoryButtons() {
@@ -514,6 +539,7 @@ export function undo() {
   const snap = undoStack.pop();
   restoreSnapshot(snap);
   updateHistoryButtons();
+  showToast("Undo");
 }
 
 export function redo() {
@@ -523,6 +549,7 @@ export function redo() {
   const snap = redoStack.pop();
   restoreSnapshot(snap);
   updateHistoryButtons();
+  showToast("Redo");
 }
 
 // --- Clear Sequence (preserving commit b577f52) ---
@@ -573,7 +600,7 @@ export function clearSequence(cbs = {}) {
   if (typeof cbs.renderAll === "function") {
     cbs.renderAll();
   } else {
-    callbacks.renderAll();
+    emit("render:all");
   }
 }
 
@@ -599,6 +626,7 @@ export function buildProjectPayload() {
     globalHooks: cloneHooks(state.globalHooks),
     globalKeyframes: cloneKeyframes(state.globalKeyframes),
     ytpMarkers: cloneYtpMarkers(state.ytpMarkers),
+    ytp: { earrapeGain: getEarrapeGain() },
     elfMode: elfSel ? elfSel.value : "none",
     elfIntensity: elfInt ? Number(elfInt.value) : 0.25,
     elfLibs: getCheckedLibs(),
@@ -640,6 +668,7 @@ export function applyProjectPayload(proj, projectName = "", { pushUndo = true } 
     state.globalHooks = cloneHooks(proj.globalHooks);
     state.globalKeyframes = cloneKeyframes(proj.globalKeyframes || proj.global_keyframes);
     state.ytpMarkers = cloneYtpMarkers(proj.ytpMarkers || proj.ytp_markers);
+    state.ytp = { earrapeGain: normalizeEarrapeGain(proj.ytp?.earrapeGain ?? proj.earrapeGain) };
     state.selection = { type: null, id: null };
 
     let maxId = state.nextId - 1;
@@ -673,8 +702,8 @@ export function applyProjectPayload(proj, projectName = "", { pushUndo = true } 
     }
 
     syncHooksUI(state.globalKeyframes.length >= 1 ? interpolateGlobalKeyframes(state.playheadSec) : state.globalHooks);
-    callbacks.renderAll();
-    if (pushUndo) callbacks.switchTab("transcode");
+    emit("render:all");
+    if (pushUndo) emit("tab:switch", "transcode");
   } finally {
     isRestoring = false;
   }
@@ -714,6 +743,12 @@ export async function loadState(dataOrSelectedInput, opts = {}) {
   }
 
   if (!data || !data.ok) return;
+
+  if (Array.isArray(data.hook_schema) && data.hook_schema.length > 0) {
+    setHookSchema(data.hook_schema);
+  } else if (HOOK_DEFS.length === 0) {
+    await loadHookSchema();
+  }
 
   state.presets = data.presets || {};
   state.inputs = data.inputs || [];
@@ -765,7 +800,7 @@ export async function loadState(dataOrSelectedInput, opts = {}) {
     state.inputs.length > 0
   ) {
     const first = state.inputs[0];
-    callbacks.addV1Clip(first.path, first.duration);
+    emit("clip:addV1", { path: first.path, duration: first.duration });
     const vid = el("source-video");
     const meta = el("source-meta");
     if (vid && first.url) {
@@ -773,7 +808,7 @@ export async function loadState(dataOrSelectedInput, opts = {}) {
       if (meta) meta.textContent = `${first.name} \u00B7 ${(first.duration || 0).toFixed(2)}s`;
     }
   } else {
-    callbacks.renderMediaBin();
+    emit("render:mediaBin");
   }
 
   updateFriendlyLabels();
@@ -805,11 +840,15 @@ export async function flushAutosave() {
   }
 }
 
-export async function loadAutosave() {
+export async function loadAutosave(prefetchedData = undefined) {
   try {
-    const res = await fetch("/api/autosave", { cache: "no-store" });
-    const data = await res.json();
-    if (res.ok && data.ok && data.project && typeof data.project === "object") {
+    let data = prefetchedData;
+    if (data === undefined) {
+      const res = await fetch("/api/autosave", { cache: "no-store" });
+      if (!res.ok) return;
+      data = await res.json();
+    }
+    if (data && data.ok && data.project && typeof data.project === "object") {
       applyProjectPayload(data.project, "", { pushUndo: false });
       undoStack.length = 0;
       redoStack.length = 0;
