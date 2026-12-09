@@ -1,0 +1,821 @@
+/**
+ * Centralized application state, undo/redo history, sorted-on-write keyframe
+ * interpolation, project payload serialization, state loading, and autosave.
+ */
+
+import { el, clamp, round2 } from "./dom.js";
+import {
+  HOOK_DEFS,
+  loadFriendlyNamesPref,
+  getElfModeLabel,
+  getPresetLabel,
+  updateFriendlyLabels,
+  renderLibCheckboxes,
+  getCheckedLibs,
+  setCheckedLibs,
+  syncHooksUI,
+  updateRangePct,
+  getSelectedFxSegment,
+} from "./hooks.js";
+
+export const UNDO_MAX = 50;
+export const MAX_HISTORY = UNDO_MAX;
+export const MIN_SEG_LEN = 0.05;
+export const MIN_CLIP_LEN = 0.05;
+
+export const AUDIO_TRACKS = ["a1", "a2", "a3"];
+export const ALL_TRACKS = ["v2", "v1", "a1", "a2", "a3", "fx"];
+
+export const VALID_EASES = ["linear", "ease_in", "ease_out", "hold"];
+export const EASE_LABELS = {
+  linear: "Linear",
+  ease_in: "Ease In",
+  ease_out: "Ease Out",
+  hold: "Hold",
+};
+
+const SNAP_STORAGE_KEY = "corru_snap";
+const LIVE_FX_STORAGE_KEY = "corru_live_fx";
+
+function loadSnapPref() {
+  try {
+    const val = localStorage.getItem(SNAP_STORAGE_KEY);
+    return val === null ? true : val === "true";
+  } catch {
+    return true;
+  }
+}
+
+function loadLiveFxPref() {
+  try {
+    const val = localStorage.getItem(LIVE_FX_STORAGE_KEY);
+    return val === null ? true : val === "true";
+  } catch {
+    return true;
+  }
+}
+
+export function createDefaultHooks(intensity = 1.0) {
+  const hooks = { intensity };
+  for (const cfg of HOOK_DEFS) {
+    hooks[cfg.key] = 0;
+  }
+  return hooks;
+}
+
+export function cloneHooks(hooks) {
+  const src = hooks || {};
+  const out = { intensity: Number(src.intensity ?? 1.0) };
+  for (const cfg of HOOK_DEFS) {
+    out[cfg.key] = Number(src[cfg.key] ?? 0);
+  }
+  return out;
+}
+
+export function createDefaultMutedTracks() {
+  return { v2: false, v1: false, a1: false, a2: false, a3: false, fx: false };
+}
+
+export function isAudioTrack(track) {
+  return AUDIO_TRACKS.includes(track);
+}
+
+export function getAudioTrackArray(track) {
+  return isAudioTrack(track) ? state[track] : state.a1;
+}
+
+export function getAudioPreviewEl(track) {
+  return el(`${track}-preview-audio`);
+}
+
+export function normalizeEase(ease) {
+  const s = String(ease || "linear").trim().toLowerCase();
+  return VALID_EASES.includes(s) ? s : "linear";
+}
+
+export function applyEase(u, ease) {
+  const c = clamp(u, 0, 1);
+  if (ease === "ease_in") return c * c;
+  if (ease === "ease_out") return 1 - (1 - c) * (1 - c);
+  if (ease === "hold") return c >= 0.9999 ? 1 : 0;
+  return c;
+}
+
+/**
+ * Sort a keyframe array in-place by `t` ascending.
+ * Call this on every keyframe write so interpolation never needs to copy/sort.
+ * @template {{ t: number }} T
+ * @param {T[]} arr
+ * @returns {T[]}
+ */
+export function sortKeyframes(arr) {
+  if (!Array.isArray(arr)) return [];
+  arr.sort((a, b) => a.t - b.t);
+  return arr;
+}
+
+export function cloneKeyframes(kfs) {
+  if (!Array.isArray(kfs)) return [];
+  return sortKeyframes(
+    kfs
+      .filter((kf) => kf && typeof kf === "object")
+      .map((kf) => ({
+        t: round2(Number(kf.t) || 0),
+        ease: normalizeEase(kf.ease),
+        hooks: cloneHooks(kf.hooks),
+      })),
+  );
+}
+
+export function cloneV2Keyframes(kfs) {
+  if (!Array.isArray(kfs)) return [];
+  return sortKeyframes(
+    kfs
+      .filter((kf) => kf && typeof kf === "object")
+      .map((kf) => ({
+        t: round2(Math.max(0, Number(kf.t) || 0)),
+        x: round2(clamp(Number(kf.x ?? 0.5), 0, 1)),
+        y: round2(clamp(Number(kf.y ?? 0.5), 0, 1)),
+        opacity: round2(clamp(Number(kf.opacity ?? 1), 0, 1)),
+        ease: normalizeEase(kf.ease),
+      })),
+  );
+}
+
+export function cloneV2Clip(c) {
+  return {
+    ...c,
+    keyframes: cloneV2Keyframes(c.keyframes),
+  };
+}
+
+export function cloneSegment(s) {
+  return {
+    ...s,
+    fade_in: Math.max(0, Number(s.fade_in) || 0),
+    fade_out: Math.max(0, Number(s.fade_out) || 0),
+    hooks: cloneHooks(s.hooks),
+  };
+}
+
+/**
+ * Interpolate a V2 clip's transform at `localT`.
+ * Assumes `clip.keyframes` is kept sorted via `sortKeyframes`.
+ */
+export function interpolateV2Transform(clip, localT) {
+  const base = {
+    x: clamp(Number(clip.x ?? 0.5), 0, 1),
+    y: clamp(Number(clip.y ?? 0.5), 0, 1),
+    opacity: clamp(Number(clip.opacity ?? 1), 0, 1),
+  };
+  const kfs = Array.isArray(clip.keyframes) ? clip.keyframes : [];
+  if (kfs.length === 0) return base;
+  if (kfs.length === 1 || localT <= kfs[0].t) {
+    return { x: kfs[0].x, y: kfs[0].y, opacity: kfs[0].opacity };
+  }
+  const last = kfs[kfs.length - 1];
+  if (localT >= last.t) {
+    return { x: last.x, y: last.y, opacity: last.opacity };
+  }
+  let a = kfs[0];
+  let b = last;
+  for (let i = 0; i < kfs.length - 1; i++) {
+    if (localT >= kfs[i].t && localT <= kfs[i + 1].t) {
+      a = kfs[i];
+      b = kfs[i + 1];
+      break;
+    }
+  }
+  const span = b.t - a.t;
+  if (span <= 1e-6) return { x: a.x, y: a.y, opacity: a.opacity };
+  const alpha = applyEase(clamp((localT - a.t) / span, 0, 1), normalizeEase(a.ease));
+  return {
+    x: a.x + (b.x - a.x) * alpha,
+    y: a.y + (b.y - a.y) * alpha,
+    opacity: a.opacity + (b.opacity - a.opacity) * alpha,
+  };
+}
+
+/**
+ * Interpolate `state.globalKeyframes` at `t`.
+ * Assumes `state.globalKeyframes` is kept sorted via `sortKeyframes`.
+ */
+export function interpolateGlobalKeyframes(t) {
+  const kfs = state.globalKeyframes;
+  if (!Array.isArray(kfs) || kfs.length === 0) return state.globalHooks;
+  if (kfs.length === 1) return kfs[0].hooks;
+  if (t <= kfs[0].t) return kfs[0].hooks;
+  const last = kfs[kfs.length - 1];
+  if (t >= last.t) return last.hooks;
+  let a = kfs[0];
+  let b = last;
+  for (let i = 0; i < kfs.length - 1; i++) {
+    if (t >= kfs[i].t && t <= kfs[i + 1].t) {
+      a = kfs[i];
+      b = kfs[i + 1];
+      break;
+    }
+  }
+  const span = b.t - a.t;
+  if (span <= 1e-6) return a.hooks;
+  const alpha = applyEase(clamp((t - a.t) / span, 0, 1), normalizeEase(a.ease));
+  const intA = Number(a.hooks.intensity ?? 1.0);
+  const intB = Number(b.hooks.intensity ?? 1.0);
+  const out = { intensity: intA + (intB - intA) * alpha };
+  for (const cfg of HOOK_DEFS) {
+    const va = Number(a.hooks[cfg.key] ?? 0);
+    const vb = Number(b.hooks[cfg.key] ?? 0);
+    out[cfg.key] = va + (vb - va) * alpha;
+  }
+  return out;
+}
+
+export const state = {
+  presets: {},
+  inputs: [],
+  selectedMediaPath: null,
+  elfModes: [],
+  libs: [],
+  busy: false,
+  friendlyNames: loadFriendlyNamesPref(),
+  hookFilter: "all",
+  hookSearch: "",
+  globalHooks: createDefaultHooks(1.0),
+  globalKeyframes: [],
+  defaultGlobalEase: "linear",
+  defaultV2Ease: "linear",
+  v1: [],
+  v2: [],
+  a1: [],
+  a2: [],
+  a3: [],
+  mutedTracks: createDefaultMutedTracks(),
+  segments: [],
+  selection: { type: null, id: null },
+  selectedKeyframe: null,
+  lastClickedTrack: null,
+  nextId: 1,
+  playheadSec: 0,
+  isPlaying: false,
+  lastTickTs: null,
+  pendingSeekOffset: null,
+  pendingV2SeekOffset: null,
+  pendingAudioSeekOffsets: { a1: null, a2: null, a3: null },
+  previewRafId: null,
+  canvasSnapGuide: null,
+  syncAB: false,
+  loop: false,
+  zoom: 1.0,
+  snap: loadSnapPref(),
+  liveFx: loadLiveFxPref(),
+  dragState: null,
+  draggingMedia: null,
+  outputFilename: "",
+  lastOutputFilename: "",
+  activeTab: "transcode",
+  lastFxDuration: 2.0,
+};
+
+export const undoStack = [];
+export const redoStack = [];
+
+let autosaveTimer = null;
+let autosaveDirty = false;
+let isRestoring = false;
+let autosaveReady = false;
+
+const callbacks = {
+  renderAll: () => {},
+  renderMediaBin: () => {},
+  addV1Clip: () => {},
+  switchTab: () => {},
+};
+
+export function registerStateCallbacks(cbs) {
+  Object.assign(callbacks, cbs);
+}
+
+export function setAutosaveReady(ready) {
+  autosaveReady = Boolean(ready);
+}
+
+// --- Track Duration & Selection Helpers ---
+
+export function v1EffDur(c) {
+  const seg = Math.max(MIN_CLIP_LEN, (Number(c.out_sec) || 0) - (Number(c.in_sec) || 0));
+  const mult = (c.pingpong ? 2 : 1) * (Number(c.repeat) || 1);
+  const spd = clamp(Number(c.speed) || 1, 0.25, 4.0);
+  return Math.max(MIN_CLIP_LEN, (seg * mult) / spd);
+}
+
+export function v2EffDur(c) {
+  const seg = Math.max(MIN_CLIP_LEN, (Number(c.out_sec) || 0) - (Number(c.in_sec) || 0));
+  const spd = clamp(Number(c.speed) || 1, 0.25, 4.0);
+  return Math.max(MIN_CLIP_LEN, seg / spd);
+}
+
+export function a1EffDur(c) {
+  const seg = Math.max(MIN_CLIP_LEN, (Number(c.out_sec) || 0) - (Number(c.in_sec) || 0));
+  const spd = clamp(Number(c.speed) || 1, 0.25, 4.0);
+  return Math.max(MIN_CLIP_LEN, seg / spd);
+}
+
+export function v1ClipStart(c) {
+  return Math.max(0, Number(c.timeline_start) || 0);
+}
+
+export function v1ClipEnd(c) {
+  return v1ClipStart(c) + v1EffDur(c);
+}
+
+export function sortV1() {
+  state.v1.sort((a, b) => v1ClipStart(a) - v1ClipStart(b));
+}
+
+export function v1Duration() {
+  return state.v1.reduce((m, c) => Math.max(m, v1ClipEnd(c)), 0);
+}
+
+export function totalDuration() {
+  const d1 = v1Duration();
+  const d2 = state.v2.reduce((m, c) => Math.max(m, (c.timeline_start || 0) + v2EffDur(c)), 0);
+  let dAudio = 0;
+  for (const track of AUDIO_TRACKS) {
+    const list = getAudioTrackArray(track);
+    const d = list.reduce((m, c) => Math.max(m, (c.timeline_start || 0) + a1EffDur(c)), 0);
+    if (d > dAudio) dAudio = d;
+  }
+  return Math.max(d1, d2, dAudio);
+}
+
+export const getSequenceDuration = totalDuration;
+
+export function getTimelineDuration() {
+  return Math.max(1.0, totalDuration());
+}
+
+export function getSelectedItem() {
+  const { type, id } = state.selection || {};
+  if (!type || id === null || id === undefined) return null;
+  if (type === "v1" || type === "seam") return state.v1.find((c) => c.id === id) || null;
+  if (type === "v2") return state.v2.find((c) => c.id === id) || null;
+  if (isAudioTrack(type)) return getAudioTrackArray(type).find((c) => c.id === id) || null;
+  if (type === "fx") return state.segments.find((s) => s.id === id) || null;
+  return null;
+}
+
+export function getActiveTrackClip(track, t = state.playheadSec) {
+  if (track === "v1") {
+    return state.v1.find((c) => t >= v1ClipStart(c) && t < v1ClipEnd(c)) || null;
+  }
+  if (track === "v2") {
+    for (let i = state.v2.length - 1; i >= 0; i--) {
+      const c = state.v2[i];
+      const start = Number(c.timeline_start) || 0;
+      const end = start + v2EffDur(c);
+      if (t >= start && t < end) return c;
+    }
+    return null;
+  }
+  if (isAudioTrack(track)) {
+    const list = getAudioTrackArray(track);
+    for (let i = list.length - 1; i >= 0; i--) {
+      const c = list[i];
+      const start = Number(c.timeline_start) || 0;
+      const end = start + a1EffDur(c);
+      if (t >= start && t < end) return c;
+    }
+    return null;
+  }
+  if (track === "fx") {
+    return state.segments.find((s) => t >= s.start && t <= s.end) || null;
+  }
+  return null;
+}
+
+// --- Undo / Redo History ---
+
+export function canUndo() {
+  return undoStack.length > 0;
+}
+
+export function canRedo() {
+  return redoStack.length > 0;
+}
+
+export function captureSnapshot() {
+  const elfSel = el("elf-mode-select");
+  const elfInt = el("elf-intensity-input");
+  const codecSel = el("codec-select");
+  const seedIn = el("seed-input");
+  return {
+    v1: state.v1.map((c) => ({ ...c })),
+    v2: state.v2.map(cloneV2Clip),
+    a1: state.a1.map((c) => ({ ...c })),
+    a2: state.a2.map((c) => ({ ...c })),
+    a3: state.a3.map((c) => ({ ...c })),
+    mutedTracks: { ...state.mutedTracks },
+    segments: state.segments.map(cloneSegment),
+    globalHooks: cloneHooks(state.globalHooks),
+    globalKeyframes: cloneKeyframes(state.globalKeyframes),
+    elfMode: elfSel ? elfSel.value : "none",
+    elfIntensity: elfInt ? Number(elfInt.value) : 0.25,
+    elfLibs: getCheckedLibs(),
+    codec: codecSel ? codecSel.value : "libx264",
+    seed: seedIn ? seedIn.value : "42",
+    selected: { ...state.selection },
+    nextId: state.nextId,
+  };
+}
+
+export function restoreSnapshot(snap) {
+  state.v1 = snap.v1.map((c) => ({ ...c }));
+  state.v2 = snap.v2.map(cloneV2Clip);
+  state.a1 = (snap.a1 || []).map((c) => ({ ...c }));
+  state.a2 = (snap.a2 || []).map((c) => ({ ...c }));
+  state.a3 = (snap.a3 || []).map((c) => ({ ...c }));
+  state.mutedTracks = { ...createDefaultMutedTracks(), ...(snap.mutedTracks || {}) };
+  state.segments = (snap.segments || []).map(cloneSegment);
+  state.globalHooks = cloneHooks(snap.globalHooks);
+  state.globalKeyframes = cloneKeyframes(snap.globalKeyframes);
+  state.selection = snap.selected ? { ...snap.selected } : { type: null, id: null };
+  state.selectedKeyframe = null;
+  state.nextId = Math.max(state.nextId, snap.nextId || 1);
+
+  const elfSel = el("elf-mode-select");
+  if (elfSel && snap.elfMode !== undefined) elfSel.value = snap.elfMode;
+  const elfInt = el("elf-intensity-input");
+  const elfVal = el("elf-intensity-val");
+  if (elfInt && snap.elfIntensity !== undefined) {
+    elfInt.value = String(snap.elfIntensity);
+    if (elfVal) elfVal.textContent = Number(snap.elfIntensity).toFixed(2);
+    updateRangePct(elfInt);
+  }
+  if (snap.elfLibs) setCheckedLibs(snap.elfLibs);
+  const codecSel = el("codec-select");
+  if (codecSel && snap.codec !== undefined) codecSel.value = snap.codec;
+  const seedIn = el("seed-input");
+  if (seedIn && snap.seed !== undefined) seedIn.value = String(snap.seed);
+
+  if (state.selection.type === "fx") {
+    const seg = getSelectedFxSegment();
+    syncHooksUI(seg ? seg.hooks : state.globalHooks);
+  } else {
+    syncHooksUI(state.globalKeyframes.length >= 1 ? interpolateGlobalKeyframes(state.playheadSec) : state.globalHooks);
+  }
+  callbacks.renderAll();
+}
+
+export function updateHistoryButtons() {
+  const undoOk = canUndo();
+  const redoOk = canRedo();
+  const uBtn = el("nle-undo-btn");
+  const rBtn = el("nle-redo-btn");
+  const muBtn = el("menu-undo-btn");
+  const mrBtn = el("menu-redo-btn");
+  if (uBtn) uBtn.disabled = !undoOk;
+  if (rBtn) rBtn.disabled = !redoOk;
+  if (muBtn) muBtn.disabled = !undoOk;
+  if (mrBtn) mrBtn.disabled = !redoOk;
+}
+
+export function pushHistory() {
+  undoStack.push(captureSnapshot());
+  if (undoStack.length > UNDO_MAX) undoStack.shift();
+  redoStack.length = 0;
+  updateHistoryButtons();
+  scheduleAutosave();
+}
+
+export function undo() {
+  if (undoStack.length === 0) return;
+  redoStack.push(captureSnapshot());
+  if (redoStack.length > UNDO_MAX) redoStack.shift();
+  const snap = undoStack.pop();
+  restoreSnapshot(snap);
+  updateHistoryButtons();
+}
+
+export function redo() {
+  if (redoStack.length === 0) return;
+  undoStack.push(captureSnapshot());
+  if (undoStack.length > UNDO_MAX) undoStack.shift();
+  const snap = redoStack.pop();
+  restoreSnapshot(snap);
+  updateHistoryButtons();
+}
+
+// --- Clear Sequence (preserving commit b577f52) ---
+
+export function clearSequence(cbs = {}) {
+  const hasAudio = AUDIO_TRACKS.some((t) => state[t].length > 0);
+  const hasGlobalHooks = HOOK_DEFS.some((cfg) => Number(state.globalHooks?.[cfg.key] || 0) !== 0);
+  const hasMutedTrack = Object.values(state.mutedTracks || {}).some(Boolean);
+  const elfSel = el("elf-mode-select");
+  const hasElfMode = Boolean(elfSel && elfSel.value && elfSel.value !== "none");
+  if (
+    state.v1.length === 0 &&
+    state.v2.length === 0 &&
+    !hasAudio &&
+    state.segments.length === 0 &&
+    state.globalKeyframes.length === 0 &&
+    !hasGlobalHooks &&
+    !hasMutedTrack &&
+    !hasElfMode
+  ) {
+    return;
+  }
+  pushHistory();
+  state.v1 = [];
+  state.v2 = [];
+  for (const track of AUDIO_TRACKS) state[track] = [];
+  state.segments = [];
+  state.globalKeyframes = [];
+  state.globalHooks = createDefaultHooks(1.0);
+  state.selectedKeyframe = null;
+  state.mutedTracks = createDefaultMutedTracks();
+  state.selection = { type: null, id: null };
+  state.playheadSec = 0;
+  const presetSel = el("preset-select");
+  if (presetSel) presetSel.value = "";
+  if (elfSel && Array.from(elfSel.options).some((o) => o.value === "none")) {
+    elfSel.value = "none";
+  }
+  const useHooksEl = el("use-hooks-input");
+  if (useHooksEl) useHooksEl.checked = true;
+  if (typeof cbs.syncHooksUI === "function") {
+    cbs.syncHooksUI(state.globalHooks, { force: true });
+  } else {
+    syncHooksUI(state.globalHooks);
+  }
+  if (typeof cbs.renderAll === "function") {
+    cbs.renderAll();
+  } else {
+    callbacks.renderAll();
+  }
+}
+
+// --- Project Payload & State Loading ---
+
+export function buildProjectPayload() {
+  const segs = state.segments.map(cloneSegment);
+  const elfSel = el("elf-mode-select");
+  const elfInt = el("elf-intensity-input");
+  const codecSel = el("codec-select");
+  const seedIn = el("seed-input");
+  const useHooksIn = el("use-hooks-input");
+  const sanitizeIn = el("sanitize-output-input");
+  return {
+    v1: state.v1.map((c) => ({ ...c })),
+    v2: state.v2.map(cloneV2Clip),
+    a1: state.a1.map((c) => ({ ...c })),
+    a2: state.a2.map((c) => ({ ...c })),
+    a3: state.a3.map((c) => ({ ...c })),
+    mutedTracks: { ...state.mutedTracks },
+    segments: segs,
+    fx: segs.map(cloneSegment),
+    globalHooks: cloneHooks(state.globalHooks),
+    globalKeyframes: cloneKeyframes(state.globalKeyframes),
+    elfMode: elfSel ? elfSel.value : "none",
+    elfIntensity: elfInt ? Number(elfInt.value) : 0.25,
+    elfLibs: getCheckedLibs(),
+    codec: codecSel ? codecSel.value : "libx264",
+    seed: seedIn ? Number(seedIn.value || 42) : 42,
+    useHooks: useHooksIn ? Boolean(useHooksIn.checked) : true,
+    sanitize: sanitizeIn ? Boolean(sanitizeIn.checked) : false,
+    duration: round2(totalDuration()),
+  };
+}
+
+export function applyProjectPayload(proj, projectName = "", { pushUndo = true } = {}) {
+  if (!proj || typeof proj !== "object") return;
+  isRestoring = true;
+  try {
+    if (pushUndo) pushHistory();
+
+    const validPaths = new Set((state.inputs || []).map((inp) => inp && inp.path).filter(Boolean));
+    const filterClips = (list) =>
+      Array.isArray(list)
+        ? list
+            .filter((c) => c && typeof c === "object" && validPaths.has(c.path))
+            .map((c) => ({ ...c }))
+        : [];
+
+    const segsSrc = Array.isArray(proj.segments)
+      ? proj.segments
+      : Array.isArray(proj.fx)
+      ? proj.fx
+      : [];
+
+    state.v1 = filterClips(proj.v1);
+    state.v2 = filterClips(proj.v2).map(cloneV2Clip);
+    state.a1 = filterClips(proj.a1);
+    state.a2 = filterClips(proj.a2);
+    state.a3 = filterClips(proj.a3);
+    state.mutedTracks = { ...createDefaultMutedTracks(), ...(proj.mutedTracks || proj.muted_tracks || {}) };
+    state.segments = segsSrc.map(cloneSegment);
+    state.globalHooks = cloneHooks(proj.globalHooks);
+    state.globalKeyframes = cloneKeyframes(proj.globalKeyframes || proj.global_keyframes);
+    state.selection = { type: null, id: null };
+
+    let maxId = state.nextId - 1;
+    for (const item of [...state.v1, ...state.v2, ...state.a1, ...state.a2, ...state.a3, ...state.segments]) {
+      if (item && typeof item.id === "number" && item.id > maxId) maxId = item.id;
+    }
+    state.nextId = maxId + 1;
+
+    const elfSel = el("elf-mode-select");
+    if (elfSel && proj.elfMode !== undefined) elfSel.value = proj.elfMode;
+    const elfInt = el("elf-intensity-input");
+    const elfVal = el("elf-intensity-val");
+    if (elfInt && proj.elfIntensity !== undefined) {
+      elfInt.value = String(proj.elfIntensity);
+      if (elfVal) elfVal.textContent = Number(proj.elfIntensity).toFixed(2);
+      updateRangePct(elfInt);
+    }
+    if (Array.isArray(proj.elfLibs)) setCheckedLibs(proj.elfLibs);
+    const codecSel = el("codec-select");
+    if (codecSel && proj.codec !== undefined) codecSel.value = proj.codec;
+    const seedIn = el("seed-input");
+    if (seedIn && proj.seed !== undefined) seedIn.value = String(proj.seed);
+    const useHooksIn = el("use-hooks-input");
+    if (useHooksIn && proj.useHooks !== undefined) useHooksIn.checked = Boolean(proj.useHooks);
+    const sanitizeIn = el("sanitize-output-input");
+    if (sanitizeIn && proj.sanitize !== undefined) sanitizeIn.checked = Boolean(proj.sanitize);
+
+    const nameIn = el("project-name-input");
+    if (projectName && nameIn) {
+      nameIn.value = projectName;
+    }
+
+    syncHooksUI(state.globalKeyframes.length >= 1 ? interpolateGlobalKeyframes(state.playheadSec) : state.globalHooks);
+    callbacks.renderAll();
+    if (pushUndo) callbacks.switchTab("transcode");
+  } finally {
+    isRestoring = false;
+  }
+}
+
+export function restoreProjectPayload(proj, projectName = "") {
+  applyProjectPayload(proj, projectName, { pushUndo: true });
+  scheduleAutosave();
+}
+
+/**
+ * Apply `/api/state` data or fetch `/api/state` and populate UI/state.
+ * Supports:
+ *   loadState(dataObject, { selectedInput, autoPopulate })
+ *   loadState(selectedInputString, autoPopulateBoolean)
+ *   loadState()
+ */
+export async function loadState(dataOrSelectedInput, opts = {}) {
+  let data = null;
+  let selectedInput = null;
+  let autoPopulate = true;
+
+  if (dataOrSelectedInput && typeof dataOrSelectedInput === "object" && !Array.isArray(dataOrSelectedInput)) {
+    data = dataOrSelectedInput;
+    selectedInput = opts?.selectedInput ?? null;
+    autoPopulate = opts?.autoPopulate ?? true;
+  } else {
+    selectedInput = typeof dataOrSelectedInput === "string" ? dataOrSelectedInput : null;
+    if (typeof opts === "boolean") {
+      autoPopulate = opts;
+    } else if (opts && typeof opts === "object") {
+      autoPopulate = opts.autoPopulate ?? true;
+      if (opts.selectedInput) selectedInput = opts.selectedInput;
+    }
+    const res = await fetch("/api/state");
+    data = await res.json();
+  }
+
+  if (!data || !data.ok) return;
+
+  state.presets = data.presets || {};
+  state.inputs = data.inputs || [];
+  state.elfModes = data.elf_modes || [];
+  state.libs = data.libs || [];
+
+  const presetSel = el("preset-select");
+  if (presetSel) {
+    const curPreset = presetSel.value;
+    presetSel.innerHTML = '<option value="">-- custom --</option>';
+    for (const name of Object.keys(state.presets)) {
+      const opt = document.createElement("option");
+      opt.value = name;
+      opt.textContent = getPresetLabel(name);
+      presetSel.appendChild(opt);
+    }
+    if (curPreset && state.presets[curPreset]) presetSel.value = curPreset;
+  }
+
+  const elfSel = el("elf-mode-select");
+  if (elfSel) {
+    const curElf = elfSel.value;
+    elfSel.innerHTML = "";
+    for (const m of state.elfModes) {
+      const opt = document.createElement("option");
+      opt.value = m;
+      opt.textContent = getElfModeLabel(m);
+      elfSel.appendChild(opt);
+    }
+    if (curElf && state.elfModes.includes(curElf)) elfSel.value = curElf;
+  }
+
+  const libsList = el("elf-libs-list");
+  if (libsList && libsList.children.length === 0) {
+    renderLibCheckboxes(state.libs);
+  }
+
+  if (selectedInput) {
+    state.selectedMediaPath = selectedInput;
+  } else if (!state.selectedMediaPath && state.inputs.length > 0) {
+    state.selectedMediaPath = state.inputs[0].path;
+  }
+
+  if (
+    autoPopulate &&
+    state.v1.length === 0 &&
+    state.v2.length === 0 &&
+    state.a1.length === 0 &&
+    state.inputs.length > 0
+  ) {
+    const first = state.inputs[0];
+    callbacks.addV1Clip(first.path, first.duration);
+    const vid = el("source-video");
+    const meta = el("source-meta");
+    if (vid && first.url) {
+      vid.src = first.url;
+      if (meta) meta.textContent = `${first.name} \u00B7 ${(first.duration || 0).toFixed(2)}s`;
+    }
+  } else {
+    callbacks.renderMediaBin();
+  }
+
+  updateFriendlyLabels();
+}
+
+// --- Debounced & Sync Autosave ---
+
+export function scheduleAutosave() {
+  if (!autosaveReady || isRestoring) return;
+  autosaveDirty = true;
+  if (autosaveTimer) clearTimeout(autosaveTimer);
+  autosaveTimer = setTimeout(() => {
+    autosaveTimer = null;
+    flushAutosave();
+  }, 800);
+}
+
+export async function flushAutosave() {
+  if (!autosaveReady || !autosaveDirty) return;
+  autosaveDirty = false;
+  try {
+    await fetch("/api/autosave", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ project: buildProjectPayload() }),
+    });
+  } catch {
+    autosaveDirty = true;
+  }
+}
+
+export async function loadAutosave() {
+  try {
+    const res = await fetch("/api/autosave", { cache: "no-store" });
+    const data = await res.json();
+    if (res.ok && data.ok && data.project && typeof data.project === "object") {
+      applyProjectPayload(data.project, "", { pushUndo: false });
+      undoStack.length = 0;
+      redoStack.length = 0;
+    }
+  } catch {
+    // Ignore autosave load errors on startup
+  }
+}
+
+export function saveAutosaveSync() {
+  if (!autosaveReady || !autosaveDirty) return;
+  if (autosaveTimer) {
+    clearTimeout(autosaveTimer);
+    autosaveTimer = null;
+  }
+  autosaveDirty = false;
+  const payload = JSON.stringify({ project: buildProjectPayload() });
+  if (typeof navigator !== "undefined" && navigator.sendBeacon) {
+    const blob = new Blob([payload], { type: "application/json" });
+    navigator.sendBeacon("/api/autosave", blob);
+  } else {
+    fetch("/api/autosave", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: payload,
+      keepalive: true,
+    }).catch(() => {});
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", saveAutosaveSync);
+}

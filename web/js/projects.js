@@ -1,0 +1,541 @@
+/**
+ * Media Bin state & rendering, file upload/delete, media preview modal,
+ * and server-side/JSON project CRUD.
+ */
+
+import { el, svgIcon, formatBytes, setStatus } from "./dom.js";
+import {
+  state,
+  MIN_CLIP_LEN,
+  AUDIO_TRACKS,
+  isAudioTrack,
+  loadState,
+  buildProjectPayload,
+  restoreProjectPayload,
+} from "./state.js";
+
+let previewMediaItem = null;
+let lastMediaBinKey = null;
+
+const callbacks = {
+  addV1Clip: () => {},
+  addV2Clip: () => {},
+  addAudioClip: () => {},
+  clearDropGhosts: () => {},
+  hideSnapLine: () => {},
+  hideDragTooltip: () => {},
+  renderAll: () => {},
+  switchTab: () => {},
+};
+
+export function registerProjectCallbacks(cbs) {
+  Object.assign(callbacks, cbs);
+}
+
+export function getPreviewMediaItem() {
+  return previewMediaItem;
+}
+
+export function getInputMetaByPath(path) {
+  return state.inputs.find((i) => i.path === path) || null;
+}
+
+export function openMediaPreviewModal(item) {
+  const modal = el("media-preview-modal");
+  if (!modal || !item) return;
+  previewMediaItem = item;
+  const titleEl = el("media-preview-title");
+  if (titleEl) {
+    const durStr = item.duration > 0 ? ` (${item.duration.toFixed(2)}s)` : "";
+    titleEl.textContent = `${item.name}${durStr}`;
+  }
+  const vid = el("media-preview-video");
+  const aud = el("media-preview-audio");
+  if (vid) {
+    vid.pause();
+    vid.removeAttribute("src");
+    vid.load();
+  }
+  if (aud) {
+    aud.pause();
+    aud.removeAttribute("src");
+    aud.load();
+  }
+  const isAudio = item.media_type === "audio";
+  if (isAudio) {
+    if (vid) vid.classList.add("hidden");
+    if (aud) {
+      aud.classList.remove("hidden");
+      if (item.url) {
+        aud.src = item.url;
+        aud.play().catch(() => {});
+      }
+    }
+  } else {
+    if (aud) aud.classList.add("hidden");
+    if (vid) {
+      vid.classList.remove("hidden");
+      if (item.url) {
+        vid.src = item.url;
+        vid.play().catch(() => {});
+      }
+    }
+  }
+  modal.classList.remove("hidden");
+}
+
+export function closeMediaPreviewModal() {
+  const modal = el("media-preview-modal");
+  if (!modal) return;
+  const vid = el("media-preview-video");
+  const aud = el("media-preview-audio");
+  if (vid) {
+    vid.pause();
+    vid.removeAttribute("src");
+    vid.load();
+  }
+  if (aud) {
+    aud.pause();
+    aud.removeAttribute("src");
+    aud.load();
+  }
+  modal.classList.add("hidden");
+  previewMediaItem = null;
+}
+
+function setControlsBusy(isBusy, statusLabel = "idle", statusKind = "") {
+  state.busy = isBusy;
+  const runBtn = el("run-transcode-btn");
+  const upBtn = el("upload-btn");
+  const sanBtn = el("output-sanitize-btn");
+  if (runBtn) runBtn.disabled = isBusy;
+  if (upBtn) upBtn.disabled = isBusy;
+  if (sanBtn) sanBtn.disabled = isBusy;
+  if (statusLabel) setStatus(statusLabel, statusKind);
+}
+
+export async function deleteMediaItem(path) {
+  if (!path) return false;
+  try {
+    const res = await fetch("/api/media/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path }),
+    });
+    const data = await res.json();
+    if (data.ok) {
+      state.v1 = state.v1.filter((c) => c.path !== path);
+      state.v2 = state.v2.filter((c) => c.path !== path);
+      for (const track of AUDIO_TRACKS) {
+        state[track] = state[track].filter((c) => c.path !== path);
+      }
+      await loadState(null, false);
+      callbacks.renderAll();
+      return true;
+    }
+  } catch {
+    // Ignore delete error
+  }
+  return false;
+}
+
+function updateMediaBinSelectionInPlace(list) {
+  for (const row of list.children) {
+    row.classList.toggle("selected", row.dataset.path === state.selectedMediaPath);
+  }
+}
+
+export function renderMediaBin() {
+  const list = el("media-bin-list");
+  if (!list) return;
+
+  const listKey = state.inputs
+    .map((i) => `${i.path}|${i.name}|${i.duration || 0}|${i.media_type || ""}`)
+    .join("\n");
+
+  if (lastMediaBinKey === listKey && list.children.length === state.inputs.length) {
+    updateMediaBinSelectionInPlace(list);
+    return;
+  }
+  lastMediaBinKey = listKey;
+  list.innerHTML = "";
+
+  for (const item of state.inputs) {
+    const row = document.createElement("div");
+    row.className = "media-bin-item";
+    row.dataset.path = item.path;
+    if (item.path === state.selectedMediaPath) row.classList.add("selected");
+    row.draggable = true;
+
+    row.addEventListener("dragstart", (e) => {
+      if (!e.dataTransfer) return;
+      e.dataTransfer.setData("application/x-corru-media", item.path);
+      e.dataTransfer.effectAllowed = "copy";
+      state.draggingMedia = {
+        path: item.path,
+        name: item.name || item.path.split("/").pop(),
+        duration: Math.max(MIN_CLIP_LEN, Number(item.duration) || 3.0),
+      };
+    });
+    row.addEventListener("dragend", () => {
+      state.draggingMedia = null;
+      callbacks.clearDropGhosts();
+      callbacks.hideSnapLine();
+      callbacks.hideDragTooltip();
+    });
+
+    row.addEventListener("click", (e) => {
+      if (e.target.closest("button")) return;
+      state.selectedMediaPath = item.path;
+      updateMediaBinSelectionInPlace(list);
+      const vid = el("source-video");
+      const meta = el("source-meta");
+      if (vid && item.url) {
+        vid.src = item.url;
+        if (meta) meta.textContent = `${item.name} \u00B7 ${(item.duration || 0).toFixed(2)}s`;
+      }
+    });
+
+    const top = document.createElement("div");
+    top.className = "media-bin-item-top";
+
+    if (item.media_type === "audio") {
+      const typeBadge = document.createElement("span");
+      typeBadge.className = "media-bin-badge";
+      typeBadge.textContent = "\u266A";
+      typeBadge.title = "Audio";
+      top.append(typeBadge);
+    }
+
+    const previewBtn = document.createElement("button");
+    previewBtn.type = "button";
+    previewBtn.className = "media-preview-btn";
+    previewBtn.title = "Preview clip";
+    previewBtn.setAttribute("aria-label", `Preview ${item.name}`);
+    previewBtn.appendChild(svgIcon("play", 12));
+    previewBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openMediaPreviewModal(item);
+    });
+
+    const nameEl = document.createElement("span");
+    nameEl.className = "media-bin-name";
+    nameEl.textContent = item.name;
+    nameEl.title = item.path;
+
+    const durEl = document.createElement("span");
+    durEl.className = "media-bin-dur";
+    durEl.textContent = item.duration > 0 ? `${item.duration.toFixed(2)}s` : "-";
+
+    top.append(previewBtn, nameEl, durEl);
+
+    const actions = document.createElement("div");
+    actions.className = "media-bin-actions";
+
+    const btnV1 = document.createElement("button");
+    btnV1.type = "button";
+    btnV1.className = "media-bin-track-btn btn-v1";
+    btnV1.textContent = "V1";
+    btnV1.title = "Append to V1";
+    btnV1.addEventListener("click", () => callbacks.addV1Clip(item.path));
+
+    const btnV2 = document.createElement("button");
+    btnV2.type = "button";
+    btnV2.className = "media-bin-track-btn btn-v2";
+    btnV2.textContent = "V2";
+    btnV2.title = "Add to V2 Overlay at playhead";
+    btnV2.addEventListener("click", () => callbacks.addV2Clip(item.path, state.playheadSec));
+
+    const audioBtns = AUDIO_TRACKS.map((track) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `media-bin-track-btn btn-${track}`;
+      btn.textContent = track.toUpperCase();
+      btn.title = `Add to ${track.toUpperCase()} Audio at playhead`;
+      btn.addEventListener("click", () => callbacks.addAudioClip(track, item.path, state.playheadSec));
+      return btn;
+    });
+
+    actions.append(btnV1, btnV2, ...audioBtns);
+
+    if (item.path.startsWith("samples/uploads/")) {
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "media-bin-del";
+      del.textContent = "\u00D7";
+      del.title = "Delete uploaded file";
+      del.addEventListener("click", () => deleteMediaItem(item.path));
+      actions.appendChild(del);
+    }
+
+    row.append(top, actions);
+    list.appendChild(row);
+  }
+}
+
+export async function handleUpload(file, targetTrack = null, dropTime = 0) {
+  if (!file || state.busy) return null;
+  setControlsBusy(true, "uploading", "busy");
+  const logOut = el("log-output");
+  try {
+    const res = await fetch("/api/upload", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "X-Filename": file.name,
+      },
+      body: file,
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      if (logOut) logOut.textContent = data.error || "Upload failed";
+      setStatus("error", "err");
+      return null;
+    }
+    await loadState(data.path, false);
+    const probedDur = Number(data.probe && data.probe.format && data.probe.format.duration) || 0;
+    if (targetTrack === "v2") {
+      callbacks.addV2Clip(data.path, dropTime, probedDur);
+    } else if (isAudioTrack(targetTrack)) {
+      callbacks.addAudioClip(targetTrack, data.path, dropTime, probedDur);
+    } else if (targetTrack === "v1" || state.v1.length === 0) {
+      callbacks.addV1Clip(data.path, probedDur);
+    } else {
+      renderMediaBin();
+    }
+    if (logOut) logOut.textContent = `Uploaded ${data.filename} (${formatBytes(data.size)})`;
+    setStatus("ok", "ok");
+    return data;
+  } catch (err) {
+    if (logOut) logOut.textContent = String(err);
+    setStatus("error", "err");
+    return null;
+  } finally {
+    setControlsBusy(false, "");
+  }
+}
+
+export async function uploadFiles(files, targetTrack = null, dropTime = 0) {
+  if (!files || state.busy) return [];
+  const list = Array.from(files).filter(Boolean);
+  const results = [];
+  for (const file of list) {
+    const res = await handleUpload(file, targetTrack, dropTime);
+    if (res) results.push(res);
+  }
+  return results;
+}
+
+// --- Projects CRUD ---
+
+export function downloadJsonFile(filename, data) {
+  const blob = new Blob([JSON.stringify(data, null, 2) + "\n"], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+export function exportCurrentProjectJson() {
+  const nameIn = el("project-name-input");
+  const rawName = nameIn ? nameIn.value.trim() : "";
+  const name = rawName || "corru-project";
+  const safeName = name.endsWith(".json") ? name : `${name}.json`;
+  downloadJsonFile(safeName, {
+    name,
+    updated_at: Date.now() / 1000,
+    project: buildProjectPayload(),
+  });
+}
+
+export async function saveCurrentProject(explicitName = null) {
+  const input = el("project-name-input");
+  const name = (explicitName !== null ? explicitName : input ? input.value : "").trim();
+  if (!name) {
+    callbacks.switchTab("projects");
+    if (input) input.focus();
+    setStatus("enter project name", "err");
+    return;
+  }
+  if (input) input.value = name;
+  setStatus("saving", "busy");
+  try {
+    const res = await fetch("/api/projects", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, project: buildProjectPayload() }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      setStatus("save failed", "err");
+      return;
+    }
+    setStatus("saved", "ok");
+    await loadProjectsList();
+  } catch {
+    setStatus("save error", "err");
+  }
+}
+
+export function promptAndSaveProject() {
+  const input = el("project-name-input");
+  const existing = input ? input.value.trim() : "";
+  if (existing) {
+    saveCurrentProject(existing);
+    return;
+  }
+  const entered = window.prompt("Project name:", "untitled");
+  if (entered === null) return;
+  const trimmed = entered.trim();
+  if (!trimmed) return;
+  if (input) input.value = trimmed;
+  saveCurrentProject(trimmed);
+}
+
+export async function loadServerProject(nameOrFile) {
+  setStatus("loading", "busy");
+  try {
+    const res = await fetch(`/api/projects/${encodeURIComponent(nameOrFile)}`);
+    const data = await res.json();
+    if (!res.ok || !data.ok || !data.project) {
+      setStatus("load failed", "err");
+      return;
+    }
+    restoreProjectPayload(data.project, data.name || nameOrFile);
+    setStatus("loaded", "ok");
+  } catch {
+    setStatus("load error", "err");
+  }
+}
+
+export async function exportServerProject(nameOrFile, displayName) {
+  try {
+    const res = await fetch(`/api/projects/${encodeURIComponent(nameOrFile)}`);
+    const data = await res.json();
+    if (!res.ok || !data.ok || !data.project) return;
+    const base = (displayName || data.name || "project").replace(/\.json$/i, "");
+    downloadJsonFile(`${base}.json`, {
+      name: data.name || base,
+      project: data.project,
+    });
+  } catch {
+    // Ignore export errors
+  }
+}
+
+export async function deleteServerProject(nameOrFile) {
+  try {
+    const res = await fetch("/api/projects/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: nameOrFile }),
+    });
+    const data = await res.json();
+    if (res.ok && data.ok) {
+      await loadProjectsList();
+    }
+  } catch {
+    // Ignore delete errors
+  }
+}
+
+export async function importProjectFile(file) {
+  try {
+    const text = await file.text();
+    const parsed = JSON.parse(text);
+    const proj =
+      parsed && typeof parsed === "object" && parsed.project && typeof parsed.project === "object"
+        ? parsed.project
+        : parsed;
+    const name =
+      parsed && typeof parsed.name === "string" && parsed.name.trim()
+        ? parsed.name.trim()
+        : file.name.replace(/\.json$/i, "");
+    restoreProjectPayload(proj, name);
+    setStatus("imported", "ok");
+  } catch {
+    setStatus("invalid json", "err");
+  }
+}
+
+export function renderProjectsList(projects) {
+  const list = el("projects-list");
+  if (!list) return;
+  list.innerHTML = "";
+  if (!Array.isArray(projects) || projects.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "projects-empty";
+    empty.textContent = "No projects";
+    list.appendChild(empty);
+    return;
+  }
+
+  for (const proj of projects) {
+    const row = document.createElement("div");
+    row.className = "project-row";
+
+    const main = document.createElement("div");
+    main.className = "project-row-main";
+
+    const nameEl = document.createElement("div");
+    nameEl.className = "project-row-name";
+    nameEl.textContent = proj.name || proj.filename;
+
+    const metaEl = document.createElement("div");
+    metaEl.className = "project-row-meta";
+
+    const ts = proj.updated_at ? new Date(proj.updated_at * 1000).toLocaleString() : "-";
+    const dateSpan = document.createElement("span");
+    dateSpan.textContent = `Updated: ${ts}`;
+
+    const sumSpan = document.createElement("span");
+    sumSpan.className = "project-row-summary";
+    sumSpan.textContent = `V1: ${proj.v1_count ?? 0} \u00B7 V2: ${proj.v2_count ?? 0} \u00B7 A1: ${proj.a1_count ?? 0} \u00B7 FX: ${proj.fx_count ?? 0} \u00B7 ${Number(proj.duration || 0).toFixed(1)}s`;
+
+    metaEl.append(dateSpan, sumSpan);
+    main.append(nameEl, metaEl);
+
+    const actions = document.createElement("div");
+    actions.className = "project-row-actions";
+
+    const targetKey = proj.filename || proj.name;
+
+    const loadBtn = document.createElement("button");
+    loadBtn.type = "button";
+    loadBtn.className = "btn btn-primary btn-sm";
+    loadBtn.textContent = "Load";
+    loadBtn.addEventListener("click", () => loadServerProject(targetKey));
+
+    const exportBtn = document.createElement("button");
+    exportBtn.type = "button";
+    exportBtn.className = "btn btn-sm";
+    exportBtn.textContent = "Export";
+    exportBtn.addEventListener("click", () => exportServerProject(targetKey, proj.name));
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn btn-sm";
+    delBtn.textContent = "Delete";
+    delBtn.addEventListener("click", () => deleteServerProject(targetKey));
+
+    actions.append(loadBtn, exportBtn, delBtn);
+    row.append(main, actions);
+    list.appendChild(row);
+  }
+}
+
+export async function loadProjectsList() {
+  try {
+    const res = await fetch("/api/projects");
+    const data = await res.json();
+    if (res.ok && data.ok) {
+      renderProjectsList(data.projects || []);
+    }
+  } catch {
+    // Ignore fetch errors
+  }
+}

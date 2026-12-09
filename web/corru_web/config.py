@@ -1,0 +1,161 @@
+"""Configuration, constants, path helpers, and easing math for corru Web UI."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+WEB_DIR = REPO_ROOT / "web"
+PRESETS_PATH = REPO_ROOT / "presets" / "presets.json"
+CORRU_CLI = REPO_ROOT / "corru"
+SAMPLES_DIR = REPO_ROOT / "samples"
+UPLOADS_DIR = SAMPLES_DIR / "uploads"
+UI_OUTPUTS_DIR = SAMPLES_DIR / "ui_outputs"
+PROJECTS_DIR = REPO_ROOT / "projects"
+AUTOSAVE_DIR = PROJECTS_DIR / ".autosave"
+WORK_DIR = REPO_ROOT / "work"
+BASELINE_DIR = WORK_DIR / "baseline"
+JOBS_WORK_DIR = WORK_DIR / "jobs"
+SYSTEM_FFMPEG = Path("/usr/bin/ffmpeg")
+SYSTEM_FFPROBE = Path("/usr/bin/ffprobe")
+
+SID_RE = re.compile(r"^[a-f0-9]{16,32}$")
+FFMPEG_TIME_RE = re.compile(r"time=(\d+):(\d+):(\d+(?:\.\d+)?)")
+
+MAX_JOBS = 50
+MAX_UI_OUTPUTS = 50
+
+ELF_MODES = [
+    "none",
+    "quant-skew",
+    "zigzag-swap",
+    "float-drift",
+    "rodata-nudge",
+    "raw-rodata",
+    "text-nudge",
+    "simd-warp",
+    "all",
+]
+
+TARGET_LIBS = [
+    "libswscale.so.9",
+    "libswresample.so.6",
+    "libavcodec.so.62",
+    "libx264.so.165",
+]
+
+HOOK_FIELDS = [
+    "chroma_shift",
+    "luma_quant",
+    "color_matrix",
+    "slice_jitter",
+    "temporal_echo",
+    "bitplane_rot",
+    "block_scramble",
+    "scanline_tear",
+    "frame_chaos",
+    "header_pts",
+    "header_meta",
+    "audio_drift",
+    "audio_crush",
+    "audio_stutter",
+    "audio_feedback",
+    "audio_fold",
+    "audio_stereo",
+    "audio_pitch",
+    "packet_nibble",
+    "chroma_swap",
+    "feedback_trail",
+    "edge_ring",
+    "pixel_melt",
+    "interlace_hell",
+    "audio_robot",
+    "audio_reverse",
+    "audio_clip",
+    "demux_rot",
+    "decode_skip",
+    "nal_smash",
+    "ref_desync",
+    "bitstream_chop",
+    "mem_poison",
+    "datamosh",
+]
+
+VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi"}
+AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".opus"}
+MEDIA_EXTS = VIDEO_EXTS | AUDIO_EXTS
+
+
+def resolve_target_libs(requested: list[str] | None = None) -> list[str]:
+    """Resolve library names against work/baseline/*.so* on the host machine."""
+    tools_dir = str(REPO_ROOT / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import elf_lab  # type: ignore[import-not-found]
+
+    available = elf_lab.discover_baseline_libs()
+    target = requested if requested is not None else TARGET_LIBS
+    if not available:
+        return list(target)
+    return elf_lab._resolve_lib_names(target, available)
+
+
+def apply_ease(u: float, ease: str) -> float:
+    """Apply a normalized easing curve (linear, ease_in, ease_out, hold) to u in [0, 1]."""
+    u = max(0.0, min(1.0, float(u)))
+    if ease == "ease_in":
+        return u * u
+    if ease == "ease_out":
+        return 1.0 - (1.0 - u) * (1.0 - u)
+    if ease == "hold":
+        return 1.0 if u >= 0.9999 else 0.0
+    return u
+
+
+def safe_filename(name: str, default: str = "upload.mp4") -> str:
+    """Sanitize a filename to ASCII alphanumerics, dots, underscores, and hyphens."""
+    base = Path(name).name
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._")
+    return cleaned or default
+
+
+def resolve_under(base_dir: Path, rel_path: str) -> Path | None:
+    """Resolve rel_path under base_dir, returning None if it escapes base_dir."""
+    try:
+        candidate = (base_dir / rel_path).resolve()
+        base_resolved = base_dir.resolve()
+        if candidate == base_resolved or base_resolved in candidate.parents:
+            return candidate
+    except OSError:
+        return None
+    return None
+
+
+def resolve_sample_path(rel_path: str) -> Path | None:
+    """Resolve a relative sample path under SAMPLES_DIR."""
+    cleaned = str(rel_path or "").strip().lstrip("/")
+    if not cleaned:
+        return None
+    if cleaned.startswith("samples/"):
+        cleaned = cleaned.removeprefix("samples/")
+    return resolve_under(SAMPLES_DIR, cleaned)
+
+
+def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    """Atomically write a JSON-serializable dict to path."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        os.close(fd)
+        tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise

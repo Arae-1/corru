@@ -1,0 +1,319 @@
+/**
+ * Async render & sanitize job submission, job polling, progress bars,
+ * FFmpeg log drawer, and output metrics display.
+ */
+
+import { el, clamp, formatBytes, setStatus } from "./dom.js";
+import {
+  state,
+  v1ClipStart,
+  cloneV2Keyframes,
+  cloneKeyframes,
+  cloneHooks,
+} from "./state.js";
+import { getCheckedLibs } from "./hooks.js";
+
+const callbacks = {
+  switchTab: () => {},
+};
+
+export function registerJobCallbacks(cbs) {
+  Object.assign(callbacks, cbs);
+}
+
+function setJobControlsBusy(isBusy, label = "idle", kind = "") {
+  state.busy = isBusy;
+  const runBtn = el("run-transcode-btn");
+  const upBtn = el("upload-btn");
+  const sanBtn = el("output-sanitize-btn");
+  if (runBtn) runBtn.disabled = isBusy;
+  if (upBtn) upBtn.disabled = isBusy;
+  if (sanBtn) sanBtn.disabled = isBusy;
+  if (label) setStatus(label, kind);
+}
+
+export function setTranscodeProgress(visible, progress = 0, stage = "preparing", target = "both") {
+  const pct = clamp(Math.round((Number(progress) || 0) * 100), 0, 100);
+  const st = String(stage || "preparing").trim();
+  const labelText = `${st.charAt(0).toUpperCase() + st.slice(1)} ${pct}%`;
+  const prefixes = target === "output" ? ["output"] : target === "transcode" ? ["transcode"] : ["transcode", "output"];
+  for (const prefix of prefixes) {
+    const bar = el(`${prefix}-progress`);
+    const fill = el(`${prefix}-progress-fill`);
+    const label = el(`${prefix}-progress-label`);
+    if (!bar || !fill || !label) continue;
+    bar.classList.toggle("hidden", !visible);
+    bar.setAttribute("aria-valuenow", String(pct));
+    fill.style.width = `${pct}%`;
+    label.textContent = labelText;
+  }
+}
+
+export async function pollJob(jobId, target = "both") {
+  while (true) {
+    const jobRes = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+    const job = await jobRes.json();
+    if (!jobRes.ok || !job.ok) {
+      throw new Error(job.error || "Failed to poll job");
+    }
+    setTranscodeProgress(true, job.progress, job.stage, target);
+    if (job.status === "done" || job.status === "error") {
+      return job;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+}
+
+export function buildTranscodePayload() {
+  const selectedLibs = getCheckedLibs();
+  const elfLibs = selectedLibs.length === state.libs.length ? [] : selectedLibs;
+  const elfSel = el("elf-mode-select");
+  const elfInt = el("elf-intensity-input");
+  const seedIn = el("seed-input");
+  const codecSel = el("codec-select");
+  const useHooksIn = el("use-hooks-input");
+  const sanitizeIn = el("sanitize-output-input");
+  const presetSel = el("preset-select");
+
+  return {
+    v1: state.v1.map((c) => ({
+      path: c.path,
+      timeline_start: v1ClipStart(c),
+      in_sec: c.in_sec,
+      out_sec: c.out_sec,
+      speed: c.speed,
+      repeat: c.repeat,
+      volume: c.volume,
+      reverse: Boolean(c.reverse),
+      pingpong: Boolean(c.pingpong),
+      flip_h: Boolean(c.flip_h),
+      flip_v: Boolean(c.flip_v),
+      mute: Boolean(c.mute),
+      mosh_after: Boolean(c.mosh_after),
+      bloom: Number(c.bloom),
+    })),
+    v2: state.v2.map((c) => ({
+      path: c.path,
+      timeline_start: c.timeline_start,
+      in_sec: c.in_sec,
+      out_sec: c.out_sec,
+      blend: c.blend,
+      opacity: c.opacity,
+      scale: c.scale,
+      x: c.x,
+      y: c.y,
+      speed: c.speed,
+      volume: c.volume,
+      reverse: Boolean(c.reverse),
+      flip_h: Boolean(c.flip_h),
+      flip_v: Boolean(c.flip_v),
+      mute: Boolean(c.mute),
+      keyframes: cloneV2Keyframes(c.keyframes),
+    })),
+    a1: state.a1.map((c) => ({
+      path: c.path,
+      timeline_start: c.timeline_start,
+      in_sec: c.in_sec,
+      out_sec: c.out_sec,
+      speed: c.speed,
+      volume: c.volume,
+      reverse: Boolean(c.reverse),
+      mute: Boolean(c.mute),
+    })),
+    a2: state.a2.map((c) => ({
+      path: c.path,
+      timeline_start: c.timeline_start,
+      in_sec: c.in_sec,
+      out_sec: c.out_sec,
+      speed: c.speed,
+      volume: c.volume,
+      reverse: Boolean(c.reverse),
+      mute: Boolean(c.mute),
+    })),
+    a3: state.a3.map((c) => ({
+      path: c.path,
+      timeline_start: c.timeline_start,
+      in_sec: c.in_sec,
+      out_sec: c.out_sec,
+      speed: c.speed,
+      volume: c.volume,
+      reverse: Boolean(c.reverse),
+      mute: Boolean(c.mute),
+    })),
+    muted_tracks: { ...state.mutedTracks },
+    segments: state.segments
+      .slice()
+      .sort((a, b) => a.start - b.start)
+      .map((s) => ({
+        start: s.start,
+        end: s.end,
+        mode: s.mode === "none" ? "none" : "custom",
+        fade_in: Math.max(0, Number(s.fade_in) || 0),
+        fade_out: Math.max(0, Number(s.fade_out) || 0),
+        hooks: cloneHooks(s.hooks),
+      })),
+    global_keyframes: cloneKeyframes(state.globalKeyframes),
+    hooks: cloneHooks(state.globalHooks),
+    elf_mode: elfSel ? elfSel.value : "none",
+    elf_intensity: elfInt ? Number(elfInt.value) : 0.25,
+    elf_libs: elfLibs,
+    seed: Number((seedIn && seedIn.value) || 42),
+    codec: codecSel ? codecSel.value : "libx264",
+    use_hooks: useHooksIn ? Boolean(useHooksIn.checked) : true,
+    sanitize: Boolean(sanitizeIn && sanitizeIn.checked),
+    preset: (presetSel && presetSel.value) || null,
+  };
+}
+
+function updateOutputMetrics(data, includeQuality = true) {
+  if (includeQuality) {
+    const m = data.metrics || {};
+    const psnrEl = el("metric-psnr");
+    const ssimEl = el("metric-ssim");
+    const audEl = el("metric-audrms");
+    if (psnrEl) psnrEl.textContent = m.psnr_db != null ? `${m.psnr_db.toFixed(2)} dB` : "-";
+    if (ssimEl) ssimEl.textContent = m.ssim != null ? m.ssim.toFixed(5) : "-";
+    if (audEl) audEl.textContent = m.aud_rms != null ? m.aud_rms.toFixed(5) : "-";
+  }
+  const sizeEl = el("metric-size");
+  const durEl = el("metric-duration");
+  if (sizeEl) sizeEl.textContent = formatBytes(data.size);
+  if (durEl) durEl.textContent = data.duration != null ? `${data.duration} s` : "-";
+}
+
+function applyOutputResult(data) {
+  const outVid = el("output-video");
+  if (outVid && data.output_url) outVid.src = data.output_url;
+
+  const dl = el("download-link");
+  if (dl && data.output_url) {
+    dl.href = data.output_url;
+    dl.download = data.filename || "";
+    dl.classList.remove("hidden");
+  }
+
+  state.lastOutputFilename = data.filename || "";
+  const sanBtn = el("output-sanitize-btn");
+  if (sanBtn) sanBtn.classList.toggle("hidden", !state.lastOutputFilename);
+}
+
+export async function runTranscode() {
+  if (state.v1.length === 0 && state.v2.length === 0 && state.a1.length === 0) return null;
+
+  const payload = buildTranscodePayload();
+  const logOut = el("log-output");
+
+  setJobControlsBusy(true, "transcoding", "busy");
+  setTranscodeProgress(true, 0, "preparing", "both");
+  try {
+    const res = await fetch("/api/transcode", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const startData = await res.json();
+    if (!res.ok || !startData.ok || !startData.job_id) {
+      if (logOut) logOut.textContent = startData.stderr || startData.error || "Failed to start transcode";
+      setStatus("failed", "err");
+      return null;
+    }
+
+    const job = await pollJob(startData.job_id, "both");
+    const data = job.result || {};
+    if (logOut) logOut.textContent = data.stderr || data.error || "";
+    if (job.status === "error" || !data.ok) {
+      setStatus("failed", "err");
+      return null;
+    }
+
+    applyOutputResult(data);
+    const readyDot = el("output-ready-dot");
+    if (readyDot) readyDot.classList.remove("hidden");
+    callbacks.switchTab("output");
+    updateOutputMetrics(data, true);
+    setStatus("ok", "ok");
+    return data;
+  } catch (err) {
+    if (logOut) logOut.textContent = String(err);
+    setStatus("error", "err");
+    return null;
+  } finally {
+    setTranscodeProgress(false, 0, "preparing", "both");
+    setJobControlsBusy(false, "");
+  }
+}
+
+export async function sanitizeOutput() {
+  if (state.busy || !state.lastOutputFilename) return null;
+  const logOut = el("log-output");
+
+  setJobControlsBusy(true, "sanitizing", "busy");
+  setTranscodeProgress(true, 0, "sanitizing", "output");
+  try {
+    const res = await fetch("/api/sanitize", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename: state.lastOutputFilename }),
+    });
+    const startData = await res.json();
+    if (!res.ok || !startData.ok || !startData.job_id) {
+      if (logOut) logOut.textContent = startData.stderr || startData.error || "Failed to start sanitize";
+      setStatus("failed", "err");
+      return null;
+    }
+
+    const job = await pollJob(startData.job_id, "output");
+    const data = job.result || {};
+    if (logOut) logOut.textContent = data.stderr || data.error || "";
+    if (job.status === "error" || !data.ok) {
+      setStatus("failed", "err");
+      return null;
+    }
+
+    applyOutputResult(data);
+    updateOutputMetrics(data, false);
+    setStatus("ok", "ok");
+    return data;
+  } catch (err) {
+    if (logOut) logOut.textContent = String(err);
+    setStatus("error", "err");
+    return null;
+  } finally {
+    setTranscodeProgress(false, 0, "preparing", "output");
+    setJobControlsBusy(false, "");
+  }
+}
+
+export async function resetLibs() {
+  const logOut = el("log-output");
+  setJobControlsBusy(true, "resetting", "busy");
+  try {
+    const res = await fetch("/api/reset", { method: "POST" });
+    const data = await res.json();
+    if (logOut) {
+      logOut.textContent = [data.stdout, data.stderr].filter(Boolean).join("\n") || "work/patched/ restored.";
+    }
+    setStatus(data.ok ? "ok" : "failed", data.ok ? "ok" : "err");
+    return data;
+  } catch (err) {
+    if (logOut) logOut.textContent = String(err);
+    setStatus("error", "err");
+    return null;
+  } finally {
+    setJobControlsBusy(false, "");
+  }
+}
+
+export function toggleLogDrawer() {
+  const det = el("log-details");
+  const btn = el("log-toggle-btn");
+  if (state.activeTab !== "output") {
+    callbacks.switchTab("output");
+    if (det) det.open = true;
+  } else if (det) {
+    det.open = !det.open;
+  }
+  if (det && btn) {
+    btn.classList.toggle("active", state.activeTab === "output" && det.open);
+  }
+}

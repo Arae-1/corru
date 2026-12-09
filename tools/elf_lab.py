@@ -16,7 +16,7 @@ import struct
 import subprocess
 import sys
 import tempfile
-from typing import Iterable
+from typing import Callable, Iterable
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORK_DIR = REPO_ROOT / "work"
@@ -199,38 +199,48 @@ def _populate_dir_from_baseline(target_dir: Path, only_missing: bool = False) ->
     return count
 
 
-def _atomic_copy(src: Path, dst: Path) -> None:
-    """Copy src to dst via a temporary file + os.replace to avoid ETXTBSY."""
+def _atomic_replace(
+    dst: Path,
+    writer: Callable[[Path], None],
+    mode_src: Path | None = None,
+    preserve_existing_mode: bool = True,
+) -> None:
+    """Write to dst via a temporary file + os.replace to avoid ETXTBSY."""
     dst.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", dir=str(dst.parent))
     tmp_path = Path(tmp_name)
     try:
         os.close(fd)
-        shutil.copy2(src, tmp_path)
-        os.replace(tmp_path, dst)
-    except Exception:
-        if tmp_path.exists():
-            tmp_path.unlink()
-        raise
-
-
-def _atomic_write_bytes(dst: Path, data: bytes | bytearray, mode_src: Path | None = None) -> None:
-    """Write bytes to dst via a temporary file + os.replace to avoid ETXTBSY."""
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", dir=str(dst.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        os.close(fd)
-        tmp_path.write_bytes(data)
+        writer(tmp_path)
         if mode_src is not None:
             shutil.copymode(mode_src, tmp_path)
-        elif dst.exists():
+        elif preserve_existing_mode and dst.exists():
             shutil.copymode(dst, tmp_path)
         os.replace(tmp_path, dst)
     except Exception:
         if tmp_path.exists():
             tmp_path.unlink()
         raise
+
+
+def _atomic_copy(src: Path, dst: Path) -> None:
+    """Copy src to dst via a temporary file + os.replace to avoid ETXTBSY."""
+    _atomic_replace(dst, lambda tmp: shutil.copy2(src, tmp), preserve_existing_mode=False)
+
+
+def _atomic_write_bytes(dst: Path, data: bytes | bytearray, mode_src: Path | None = None) -> None:
+    """Write bytes to dst via a temporary file + os.replace to avoid ETXTBSY."""
+    _atomic_replace(dst, lambda tmp: tmp.write_bytes(data), mode_src=mode_src)
+
+
+def _atomic_write_text(
+    dst: Path,
+    text: str,
+    encoding: str = "utf-8",
+    mode_src: Path | None = None,
+) -> None:
+    """Write text to dst via a temporary file + os.replace."""
+    _atomic_replace(dst, lambda tmp: tmp.write_text(text, encoding=encoding), mode_src=mode_src)
 
 
 def discover_baseline_libs(base_dir: Path = BASELINE_DIR) -> list[str]:
@@ -301,9 +311,9 @@ def cmd_copy_libs(_args: argparse.Namespace) -> int:
 
     for name, src in sources:
         real_src = src.resolve()
-        for dst_dir in (BASELINE_DIR, PATCHED_DIR):
-            dst = dst_dir / name
-            _atomic_copy(real_src, dst)
+        baseline_dst = BASELINE_DIR / name
+        _atomic_copy(real_src, baseline_dst)
+        _link_or_copy(baseline_dst, PATCHED_DIR / name)
         size_kb = real_src.stat().st_size / 1024.0
         print(f"Copied {name:<20} <- {real_src} ({size_kb:,.1f} KiB)")
 
@@ -541,34 +551,60 @@ def _scan_float_constants(rodata: bytes, base_off: int, lib_name: str) -> list[S
 
 def scan_library(path: Path) -> list[ScanTarget]:
     """Scan a single ELF64 shared library's .rodata for known codec/math tables."""
+    stat = path.stat()
+    cache_path = CACHE_DIR / f"{path.name}.rodata.json"
+    if cache_path.exists():
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            if (
+                cached.get("file_size") == stat.st_size
+                and cached.get("mtime_ns") == stat.st_mtime_ns
+                and isinstance(cached.get("targets"), list)
+            ):
+                return [ScanTarget(**item) for item in cached["targets"]]
+        except (OSError, json.JSONDecodeError, TypeError, KeyError, ValueError):
+            pass
+
     sections = read_elf_sections(path, (".rodata",))
     ro_sec = sections.get(".rodata")
     if ro_sec is None or ro_sec.size == 0:
-        return []
+        unique: list[ScanTarget] = []
+    else:
+        with path.open("rb") as f:
+            f.seek(ro_sec.offset)
+            rodata = f.read(ro_sec.size)
 
-    with path.open("rb") as f:
-        f.seek(ro_sec.offset)
-        rodata = f.read(ro_sec.size)
+        lib_name = path.name
+        targets: list[ScanTarget] = []
+        targets.extend(
+            _scan_packed_tuples(rodata, ro_sec.offset, lib_name, _QUANT_SIGNATURES, "quant")
+        )
+        targets.extend(
+            _scan_packed_tuples(rodata, ro_sec.offset, lib_name, _ZIGZAG_SIGNATURES, "zigzag")
+        )
+        targets.extend(_scan_int_coeffs(rodata, ro_sec.offset, lib_name))
+        targets.extend(_scan_float_constants(rodata, ro_sec.offset, lib_name))
 
-    lib_name = path.name
-    targets: list[ScanTarget] = []
-    targets.extend(
-        _scan_packed_tuples(rodata, ro_sec.offset, lib_name, _QUANT_SIGNATURES, "quant")
-    )
-    targets.extend(
-        _scan_packed_tuples(rodata, ro_sec.offset, lib_name, _ZIGZAG_SIGNATURES, "zigzag")
-    )
-    targets.extend(_scan_int_coeffs(rodata, ro_sec.offset, lib_name))
-    targets.extend(_scan_float_constants(rodata, ro_sec.offset, lib_name))
+        # Deduplicate by (offset, elem_type) and sort by offset
+        seen: set[tuple[int, str]] = set()
+        unique = []
+        for target in sorted(targets, key=lambda t: (t.offset, -t.size)):
+            key = (target.offset, target.elem_type)
+            if key not in seen:
+                seen.add(key)
+                unique.append(target)
 
-    # Deduplicate by (offset, elem_type) and sort by offset
-    seen: set[tuple[int, str]] = set()
-    unique: list[ScanTarget] = []
-    for target in sorted(targets, key=lambda t: (t.offset, -t.size)):
-        key = (target.offset, target.elem_type)
-        if key not in seen:
-            seen.add(key)
-            unique.append(target)
+    payload = {
+        "library": path.name,
+        "file_size": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
+        "count": len(unique),
+        "targets": [asdict(t) for t in unique],
+    }
+    try:
+        _atomic_write_text(cache_path, json.dumps(payload, separators=(",", ":")))
+    except OSError:
+        pass
     return unique
 
 
@@ -759,21 +795,21 @@ def _parse_text_candidate(
             src_n, dst_n = ("add", "sub") if reg == 0 else ("sub", "add")
             return (file_off, raw.hex(), bytes(mut).hex(), "text_imm", f"{src_n} -> {dst_n} ({mnemonic} {operands})")
 
-    # 0xC1 shift imm8 (shl/shr/sar /4 <-> /5 <-> /7 or imm8 +/- 1 in 1..7)
+    # 0xC1 shift imm8 (shl/shr/sar /4 <-> /5 <-> /7)
     if op == 0xC1 and idx + 2 < len(raw):
         modrm = raw[idx + 1]
         reg = (modrm >> 3) & 7
-        imm8 = raw[-1]
         if reg in _SHIFT_NAMES:
-            if 1 <= imm8 <= 7 and (imm8 > 1 or imm8 < 7):
-                new_imm = imm8 + 1 if imm8 < 7 else imm8 - 1
-                mut = bytearray(raw)
-                mut[-1] = new_imm
-                return (file_off, raw.hex(), bytes(mut).hex(), "text_shift", f"shift imm {imm8}->{new_imm} ({mnemonic} {operands})")
             alt_reg = 5 if reg == 4 else (7 if reg == 5 else 4)
             mut = bytearray(raw)
             mut[idx + 1] = (modrm & 0xC7) | (alt_reg << 3)
-            return (file_off, raw.hex(), bytes(mut).hex(), "text_shift", f"{_SHIFT_NAMES[reg]} -> {_SHIFT_NAMES[alt_reg]} ({mnemonic} {operands})")
+            return (
+                file_off,
+                raw.hex(),
+                bytes(mut).hex(),
+                "text_shift",
+                f"{_SHIFT_NAMES[reg]} -> {_SHIFT_NAMES[alt_reg]} ({mnemonic} {operands})",
+            )
 
     return None
 
@@ -787,7 +823,10 @@ def index_text_library(lib_path: Path, force: bool = False) -> Path:
     if cache_path.exists() and not force:
         try:
             cached = json.loads(cache_path.read_text(encoding="utf-8"))
-            if cached.get("file_size") == stat.st_size:
+            if (
+                cached.get("file_size") == stat.st_size
+                and cached.get("mtime_ns") == stat.st_mtime_ns
+            ):
                 return cache_path
         except (OSError, json.JSONDecodeError):
             pass
@@ -845,12 +884,13 @@ def index_text_library(lib_path: Path, force: bool = False) -> Path:
     payload = {
         "library": lib_path.name,
         "file_size": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
         "text_offset": text_sec.offset,
         "text_vaddr": text_sec.vaddr,
         "count": len(candidates),
         "candidates": candidates,
     }
-    cache_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    _atomic_write_text(cache_path, json.dumps(payload, separators=(",", ":")))
     return cache_path
 
 
@@ -989,6 +1029,26 @@ def _is_ascii_string_slot(buf: bytearray, off: int, size: int) -> bool:
     return run >= 4
 
 
+def _perturb_raw_float(
+    before: bytes,
+    fmt: str,
+    label: str,
+    min_abs: float,
+    max_abs: float,
+    scale: float,
+    rng: random.Random,
+) -> tuple[bytes, str] | None:
+    """Perturb an IEEE-754 float32 or float64 value if it is finite and in range."""
+    val, = struct.unpack(fmt, before)
+    if not (math.isfinite(val) and min_abs <= abs(val) <= max_abs):
+        return None
+    factor = 1.0 + rng.uniform(-0.4, 0.4) * scale
+    if abs(factor - 1.0) < 0.02:
+        factor = 1.0 + rng.choice((-0.15, 0.15)) * scale
+    new_val = val * factor
+    return struct.pack(fmt, new_val), f"raw {label} {val:.6g} -> {new_val:.6g}"
+
+
 def _mutate_raw_rodata_one(
     buf: bytearray,
     ro_sec: ElfSection,
@@ -1015,25 +1075,14 @@ def _mutate_raw_rodata_one(
 
         before = bytes(buf[off : off + size])
         if use_8:
-            val, = struct.unpack("<d", before)
-            if math.isfinite(val) and 1e-9 <= abs(val) <= 1e9:
-                factor = 1.0 + rng.uniform(-0.4, 0.4) * scale
-                if abs(factor - 1.0) < 0.02:
-                    factor = 1.0 + rng.choice((-0.15, 0.15)) * scale
-                new_val = val * factor
-                after = struct.pack("<d", new_val)
-                desc = f"raw f64 {val:.6g} -> {new_val:.6g}"
-            else:
+            res = _perturb_raw_float(before, "<d", "f64", 1e-9, 1e9, scale, rng)
+            if res is None:
                 continue
+            after, desc = res
         else:
-            fval, = struct.unpack("<f", before)
-            if math.isfinite(fval) and 1e-7 <= abs(fval) <= 1e7:
-                factor = 1.0 + rng.uniform(-0.4, 0.4) * scale
-                if abs(factor - 1.0) < 0.02:
-                    factor = 1.0 + rng.choice((-0.15, 0.15)) * scale
-                new_val = fval * factor
-                after = struct.pack("<f", new_val)
-                desc = f"raw f32 {fval:.6g} -> {new_val:.6g}"
+            res = _perturb_raw_float(before, "<f", "f32", 1e-7, 1e7, scale, rng)
+            if res is not None:
+                after, desc = res
             else:
                 ival, = struct.unpack("<i", before)
                 delta = int(round(max(1, abs(ival)) * scale * rng.uniform(-0.5, 0.5)))
@@ -1184,7 +1233,7 @@ def cmd_patch(args: argparse.Namespace) -> int:
         "mutation_count": len(mutations),
         "mutations": mutations,
     }
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    _atomic_write_text(manifest_path, json.dumps(manifest, indent=2) + "\n")
 
     print(
         f"Patched {len(mutations)} site(s) across {len(touched_libs)} library/libraries "
@@ -1207,10 +1256,7 @@ def apply_manifest_file(manifest_path: Path, reset: bool = True) -> list[dict[st
         raise ValueError(f"Invalid manifest format in {manifest_path}")
 
     if reset:
-        PATCHED_DIR.mkdir(parents=True, exist_ok=True)
-        for src in sorted(BASELINE_DIR.iterdir()):
-            if src.is_file():
-                _atomic_copy(src, PATCHED_DIR / src.name)
+        _populate_dir_from_baseline(PATCHED_DIR, only_missing=False)
 
     by_lib: dict[str, list[dict[str, object]]] = {}
     for entry in entries:
@@ -1248,7 +1294,7 @@ def apply_manifest_file(manifest_path: Path, reset: bool = True) -> list[dict[st
         "mutation_count": len(applied),
         "mutations": applied,
     }
-    MANIFEST_PATH.write_text(json.dumps(out_manifest, indent=2) + "\n", encoding="utf-8")
+    _atomic_write_text(MANIFEST_PATH, json.dumps(out_manifest, indent=2) + "\n")
     return applied
 
 

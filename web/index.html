@@ -146,9 +146,9 @@
                 <canvas id="sequence-canvas" width="640" height="360"></canvas>
                 <video id="source-video" preload="metadata"></video>
                 <video id="v2-preview-video" muted preload="auto"></video>
-                <audio id="a1-preview-audio" preload="auto" style="display:none"></audio>
-                <audio id="a2-preview-audio" preload="auto" style="display:none"></audio>
-                <audio id="a3-preview-audio" preload="auto" style="display:none"></audio>
+                <audio id="a1-preview-audio" preload="auto"></audio>
+                <audio id="a2-preview-audio" preload="auto"></audio>
+                <audio id="a3-preview-audio" preload="auto"></audio>
               </div>
             </div>
           </div>
@@ -607,7 +607,7 @@
               <div class="nle-track nle-a3-track" id="nle-a3-track"></div>
               <div class="nle-track nle-fx-track" id="nle-fx-track"></div>
               <div class="nle-track nle-gfx-track" id="nle-gfx-track"><svg id="fx-ramp-svg" class="fx-ramp-svg" viewBox="0 0 1000 100" preserveAspectRatio="none"></svg></div>
-              <div class="nle-playhead" id="nle-playhead" style="left: 0%;"></div>
+              <div class="nle-playhead" id="nle-playhead"></div>
               <div id="nle-snap-line" class="nle-snap-line hidden"></div>
             </div>
           </div>
@@ -801,6 +801,6 @@
   <div id="nle-context-menu" class="context-menu hidden" role="menu"></div>
   <div id="nle-drag-tooltip" class="nle-drag-tooltip hidden"></div>
 
-  <script src="/app.js"></script>
+  <script type="module" src="/js/main.js"></script>
 </body>
 </html>
