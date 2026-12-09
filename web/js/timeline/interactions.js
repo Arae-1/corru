@@ -542,6 +542,50 @@ export function autoYtpChop(clipId, options = null) {
   syncSourcePreviewToPlayhead(true);
 }
 
+export function expandV1Repeats(clipId) {
+  const targetIdx = state.v1.findIndex((c) => c.id === clipId);
+  if (targetIdx < 0) return;
+  const clip = state.v1[targetIdx];
+  if (!((Number(clip.repeat) || 1) > 1 || clip.pingpong)) return;
+
+  pushHistory();
+  const passes = (clip.pingpong ? 2 : 1) * Math.max(1, Math.round(Number(clip.repeat) || 1));
+  const unitDur = Math.max(
+    MIN_CLIP_LEN,
+    ((Number(clip.out_sec) || 0) - (Number(clip.in_sec) || 0)) / clamp(Number(clip.speed) || 1, 0.25, 4.0)
+  );
+  const baseStart = v1ClipStart(clip);
+  const expanded = [];
+
+  for (let i = 0; i < passes; i++) {
+    expanded.push({
+      id: state.nextId++,
+      path: clip.path,
+      name: clip.name,
+      maxDur: clip.maxDur,
+      timeline_start: round2(baseStart + i * unitDur),
+      in_sec: clip.in_sec,
+      out_sec: clip.out_sec,
+      speed: clip.speed,
+      repeat: 1,
+      volume: clip.volume,
+      reverse: clip.pingpong ? (i % 2 === 1 ? !clip.reverse : Boolean(clip.reverse)) : Boolean(clip.reverse),
+      pingpong: false,
+      flip_h: Boolean(clip.flip_h),
+      flip_v: Boolean(clip.flip_v),
+      mute: Boolean(clip.mute),
+      mosh_after: i === passes - 1 ? Boolean(clip.mosh_after) : false,
+      bloom: Number.isFinite(Number(clip.bloom)) ? clamp(Number(clip.bloom), 0.1, 0.5) : 0.35,
+    });
+  }
+
+  state.v1.splice(targetIdx, 1, ...expanded);
+  selectItem("v1", expanded[0].id);
+  syncSourcePreviewToPlayhead(true);
+  callbacks.renderAll();
+  scheduleAutosave();
+}
+
 // --- Selection, Duplicate, Delete & Navigation ---
 
 export function toggleMoshSeam() {
@@ -1151,6 +1195,9 @@ function buildNleContextMenuItems(e, clickSec) {
         { label: "Toggle Datamosh Seam", kbd: "M", onClick: () => toggleMoshSeam() },
         { label: "Auto-YTP Chop", onClick: () => autoYtpChop(clip.id) },
       );
+      if ((Number(clip.repeat) || 1) > 1 || clip.pingpong) {
+        items.push({ label: "Expand Repeats into Clips", onClick: () => expandV1Repeats(clip.id) });
+      }
     }
 
     items.push(

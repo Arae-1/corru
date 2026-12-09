@@ -308,6 +308,15 @@ export function renderV1Track() {
 
     clipEl.append(hL, lbl);
     if (badges.childElementCount > 0) clipEl.appendChild(badges);
+    if ((Number(c.repeat) || 1) > 1 || c.pingpong) {
+      const passes = (c.pingpong ? 2 : 1) * Math.max(1, Math.round(Number(c.repeat) || 1));
+      for (let i = 1; i < passes; i++) {
+        const tick = document.createElement("span");
+        tick.className = "clip-repeat-tick";
+        tick.style.left = `${((i / passes) * 100).toFixed(3)}%`;
+        clipEl.appendChild(tick);
+      }
+    }
     clipEl.appendChild(hR);
     frag.appendChild(clipEl);
 
@@ -367,6 +376,15 @@ export function renderAudioTrack(trackType) {
 
     clipEl.append(hL, lbl);
     if (badges.childElementCount > 0) clipEl.appendChild(badges);
+    if ((Number(c.repeat) || 1) > 1 || c.pingpong) {
+      const passes = (c.pingpong ? 2 : 1) * Math.max(1, Math.round(Number(c.repeat) || 1));
+      for (let i = 1; i < passes; i++) {
+        const tick = document.createElement("span");
+        tick.className = "clip-repeat-tick";
+        tick.style.left = `${((i / passes) * 100).toFixed(3)}%`;
+        clipEl.appendChild(tick);
+      }
+    }
     clipEl.appendChild(hR);
     frag.appendChild(clipEl);
   }

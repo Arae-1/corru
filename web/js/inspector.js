@@ -55,6 +55,7 @@ import {
   autoYtpChop,
   applyYtpSnippetAtPlayhead,
   toggleReverseSelected,
+  expandV1Repeats,
 } from "./timeline/interactions.js";
 
 const callbacks = {
@@ -767,6 +768,10 @@ export function renderYtpDock() {
     const btn = el(id);
     if (btn) btn.disabled = !hasClip;
   }
+  const expandBtn = el("ytp-expand-btn");
+  if (expandBtn) {
+    expandBtn.disabled = !Boolean(clip && ((Number(clip.repeat) || 1) > 1 || clip.pingpong));
+  }
 
   const activeStates = {
     "ytp-stutter-btn": Boolean(clip && (clip.repeat || 1) === 3),
@@ -848,6 +853,11 @@ function bindYtpDockEvents() {
     });
   }
   el("ytp-split-btn")?.addEventListener("click", splitAtPlayhead);
+  el("ytp-expand-btn")?.addEventListener("click", () => {
+    const { clip } = resolveYtpTargetClip();
+    if (!clip) return;
+    expandV1Repeats(clip.id);
+  });
 
   const revSlider = el("ytp-chop-reverse");
   const stutSlider = el("ytp-chop-stutter");
