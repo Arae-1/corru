@@ -118,7 +118,7 @@
     </div>
 
     <div class="menubar-right">
-      <input type="file" id="upload-input" accept="video/*,audio/*,.mp4,.mkv,.webm,.mov,.avi,.mp3,.wav,.ogg,.flac,.m4a,.aac,.opus" hidden />
+      <input type="file" id="upload-input" accept="video/*,audio/*,.mp4,.mkv,.webm,.mov,.avi,.mp3,.wav,.ogg,.flac,.m4a,.aac,.opus" multiple hidden />
       <span id="status-badge" class="status-badge">idle</span>
       <button type="button" id="run-transcode-btn" class="btn btn-primary">Render / Transcode</button>
     </div>
@@ -130,7 +130,7 @@
         <aside class="panel media-bin" id="media-bin">
           <div class="media-bin-header">
             <span class="panel-title">Media Bin</span>
-            <button type="button" id="upload-btn" class="btn btn-sm">+ Upload</button>
+            <button type="button" id="upload-btn" class="btn btn-sm" title="Upload one or more media files">+ Upload</button>
           </div>
           <div class="media-bin-list" id="media-bin-list"></div>
         </aside>

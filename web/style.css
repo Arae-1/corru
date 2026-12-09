@@ -684,6 +684,11 @@ input[type="range"]::-moz-range-thumb {
   max-height: 440px;
 }
 
+.media-bin.drag-over {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+
 .media-bin-header {
   display: flex;
   align-items: center;

@@ -88,6 +88,7 @@ const callbacks = {
   closeAllMenus: () => {},
   applyLiveFxState: () => {},
   handleUpload: async () => {},
+  uploadFiles: async () => {},
 };
 
 export function registerInteractionCallbacks(cbs) {
@@ -1665,9 +1666,9 @@ function bindTrackDrop(trackEl, trackType) {
       else if (isAudioTrack(trackType)) addAudioClip(trackType, mediaPath, dropTime);
       return;
     }
-    const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-    if (file) {
-      await callbacks.handleUpload(file, trackType, dropTime);
+    const files = e.dataTransfer && e.dataTransfer.files;
+    if (files && files.length > 0) {
+      await callbacks.uploadFiles(files, trackType, dropTime);
     }
   });
 }

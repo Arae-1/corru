@@ -45,6 +45,8 @@ import {
   getPreviewMediaItem,
   closeMediaPreviewModal,
   renderMediaBin,
+  handleUpload,
+  uploadFiles,
   saveCurrentProject,
   promptAndSaveProject,
   exportCurrentProjectJson,
@@ -268,45 +270,6 @@ function setBusy(isBusy, label = "idle") {
   if (label) setStatus(label, isBusy ? "busy" : "");
 }
 
-export async function handleUpload(file, targetTrack = null, dropTime = 0) {
-  if (!file || state.busy) return;
-  setBusy(true, "uploading");
-  try {
-    const res = await fetch("/api/upload", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/octet-stream",
-        "X-Filename": file.name,
-      },
-      body: file,
-    });
-    const data = await res.json();
-    if (!data.ok) {
-      if (el("log-output")) el("log-output").textContent = data.error || "Upload failed";
-      setStatus("error", "err");
-      return;
-    }
-    await loadState(data.path, { autoPopulate: false });
-    const probedDur = Number(data.probe && data.probe.format && data.probe.format.duration) || 0;
-    if (targetTrack === "v2") {
-      addV2Clip(data.path, dropTime, probedDur);
-    } else if (isAudioTrack(targetTrack)) {
-      addAudioClip(targetTrack, data.path, dropTime, probedDur);
-    } else if (targetTrack === "v1" || state.v1.length === 0) {
-      addV1Clip(data.path, probedDur);
-    } else {
-      renderMediaBin();
-    }
-    if (el("log-output")) el("log-output").textContent = `Uploaded ${data.filename} (${formatBytes(data.size)})`;
-    setStatus("ok", "ok");
-  } catch (err) {
-    if (el("log-output")) el("log-output").textContent = String(err);
-    setStatus("error", "err");
-  } finally {
-    setBusy(false, "");
-  }
-}
-
 async function resetLibs() {
   setBusy(true, "resetting");
   try {
@@ -526,6 +489,7 @@ function wireModuleCallbacks() {
     updateV2KeyframeControlsState,
     applyLiveFxState,
     handleUpload,
+    uploadFiles,
   });
 
   registerRenderCallbacks({
@@ -544,6 +508,7 @@ function wireModuleCallbacks() {
     closeAllMenus,
     applyLiveFxState,
     handleUpload,
+    uploadFiles,
   });
 
   registerInspectorCallbacks({
@@ -583,10 +548,36 @@ export async function init() {
 
   el("upload-btn")?.addEventListener("click", () => el("upload-input")?.click());
   el("upload-input")?.addEventListener("change", async (e) => {
-    const file = e.target.files && e.target.files[0];
-    if (file) await handleUpload(file);
+    const files = e.target.files;
+    if (files && files.length > 0) await uploadFiles(files);
     e.target.value = "";
   });
+
+  const mediaBin = el("media-bin");
+  if (mediaBin) {
+    mediaBin.addEventListener("dragover", (e) => {
+      if (!e.dataTransfer || state.draggingMedia) return;
+      const hasFiles = Array.from(e.dataTransfer.types || []).includes("Files");
+      if (!hasFiles) return;
+      e.preventDefault();
+      mediaBin.classList.add("drag-over");
+    });
+    mediaBin.addEventListener("dragleave", (e) => {
+      if (!mediaBin.contains(e.relatedTarget)) {
+        mediaBin.classList.remove("drag-over");
+      }
+    });
+    mediaBin.addEventListener("drop", async (e) => {
+      mediaBin.classList.remove("drag-over");
+      if (state.draggingMedia || e.dataTransfer?.getData("application/x-corru-media")) return;
+      const files = e.dataTransfer && e.dataTransfer.files;
+      if (files && files.length > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        await uploadFiles(files);
+      }
+    });
+  }
 
   el("run-transcode-btn")?.addEventListener("click", runTranscode);
   el("output-sanitize-btn")?.addEventListener("click", sanitizeOutput);

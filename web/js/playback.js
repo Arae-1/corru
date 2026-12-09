@@ -45,6 +45,7 @@ const callbacks = {
   updateV2KeyframeControlsState: () => {},
   applyLiveFxState: () => {},
   handleUpload: async () => {},
+  uploadFiles: async () => {},
 };
 
 export function registerPlaybackCallbacks(cbs) {
@@ -765,8 +766,8 @@ export function setupTransportAndVideos() {
       e.preventDefault();
       e.stopPropagation();
       dropCard.classList.remove("drag-over");
-      const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-      if (file) await callbacks.handleUpload(file, "v1");
+      const files = e.dataTransfer && e.dataTransfer.files;
+      if (files && files.length > 0) await callbacks.uploadFiles(files, "v1");
     });
   }
 }

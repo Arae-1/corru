@@ -274,56 +274,94 @@ export function renderMediaBin() {
 }
 
 export async function handleUpload(file, targetTrack = null, dropTime = 0) {
-  if (!file || state.busy) return null;
-  setControlsBusy(true, "uploading", "busy");
-  const logOut = el("log-output");
-  try {
-    const res = await fetch("/api/upload", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/octet-stream",
-        "X-Filename": file.name,
-      },
-      body: file,
-    });
-    const data = await res.json();
-    if (!data.ok) {
-      if (logOut) logOut.textContent = data.error || "Upload failed";
-      setStatus("error", "err");
-      return null;
-    }
-    await loadState(data.path, false);
-    const probedDur = Number(data.probe && data.probe.format && data.probe.format.duration) || 0;
-    if (targetTrack === "v2") {
-      callbacks.addV2Clip(data.path, dropTime, probedDur);
-    } else if (isAudioTrack(targetTrack)) {
-      callbacks.addAudioClip(targetTrack, data.path, dropTime, probedDur);
-    } else if (targetTrack === "v1" || state.v1.length === 0) {
-      callbacks.addV1Clip(data.path, probedDur);
-    } else {
-      renderMediaBin();
-    }
-    if (logOut) logOut.textContent = `Uploaded ${data.filename} (${formatBytes(data.size)})`;
-    setStatus("ok", "ok");
-    return data;
-  } catch (err) {
-    if (logOut) logOut.textContent = String(err);
-    setStatus("error", "err");
-    return null;
-  } finally {
-    setControlsBusy(false, "");
-  }
+  if (!file) return null;
+  const results = await uploadFiles([file], targetTrack, dropTime);
+  return results[0] || null;
 }
 
 export async function uploadFiles(files, targetTrack = null, dropTime = 0) {
   if (!files || state.busy) return [];
   const list = Array.from(files).filter(Boolean);
-  const results = [];
-  for (const file of list) {
-    const res = await handleUpload(file, targetTrack, dropTime);
-    if (res) results.push(res);
+  if (list.length === 0) return [];
+
+  const total = list.length;
+  setControlsBusy(true, total > 1 ? `uploading 1/${total}` : "uploading", "busy");
+  const logOut = el("log-output");
+  const uploaded = [];
+  let lastError = null;
+
+  try {
+    for (let i = 0; i < total; i++) {
+      const file = list[i];
+      if (total > 1) {
+        setStatus(`uploading ${i + 1}/${total}`, "busy");
+      }
+      try {
+        const res = await fetch("/api/upload", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "X-Filename": file.name,
+          },
+          body: file,
+        });
+        const data = await res.json();
+        if (!data.ok) {
+          lastError = data.error || `Upload failed (${file.name})`;
+          if (logOut) logOut.textContent = lastError;
+          continue;
+        }
+        uploaded.push(data);
+      } catch (err) {
+        lastError = String(err);
+        if (logOut) logOut.textContent = lastError;
+      }
+    }
+
+    if (uploaded.length === 0) {
+      setStatus("error", "err");
+      return [];
+    }
+
+    const lastUploaded = uploaded[uploaded.length - 1];
+    await loadState(lastUploaded.path, false);
+
+    const addToV1 = targetTrack === "v1" || (targetTrack === null && state.v1.length === 0);
+    let nextDropTime = dropTime;
+
+    for (const data of uploaded) {
+      const probedDur = Number(data.probe && data.probe.format && data.probe.format.duration) || 0;
+      if (targetTrack === "v2") {
+        callbacks.addV2Clip(data.path, nextDropTime, probedDur);
+        nextDropTime += Math.max(MIN_CLIP_LEN, probedDur || 3.0);
+      } else if (isAudioTrack(targetTrack)) {
+        callbacks.addAudioClip(targetTrack, data.path, nextDropTime, probedDur);
+        nextDropTime += Math.max(MIN_CLIP_LEN, probedDur || 3.0);
+      } else if (addToV1) {
+        callbacks.addV1Clip(data.path, probedDur);
+      }
+    }
+
+    if (!addToV1 && targetTrack !== "v2" && !isAudioTrack(targetTrack)) {
+      renderMediaBin();
+    }
+
+    const totalBytes = uploaded.reduce((sum, d) => sum + (Number(d.size) || 0), 0);
+    if (uploaded.length === 1 && total === 1) {
+      const data = uploaded[0];
+      if (logOut) logOut.textContent = `Uploaded ${data.filename} (${formatBytes(data.size)})`;
+    } else if (uploaded.length === total) {
+      if (logOut) logOut.textContent = `Uploaded ${uploaded.length} files (${formatBytes(totalBytes)})`;
+    } else if (logOut) {
+      logOut.textContent = `Uploaded ${uploaded.length}/${total} files (${formatBytes(totalBytes)})${lastError ? ` — ${lastError}` : ""}`;
+    }
+
+    const partialFail = Boolean(lastError && uploaded.length < total);
+    setStatus(partialFail ? "partial" : "ok", partialFail ? "err" : "ok");
+    return uploaded;
+  } finally {
+    setControlsBusy(false, "");
   }
-  return results;
 }
 
 // --- Projects CRUD ---
