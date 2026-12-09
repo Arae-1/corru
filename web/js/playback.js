@@ -141,20 +141,39 @@ function preloadAudioBuffer(url) {
   }
 }
 
+const YTP_AUDIO_FADE_SEC = 0.006;
+
 function stopYtpAudioVoice(channel) {
   const voice = activeYtpAudioVoices.get(channel);
   if (!voice) return;
   activeYtpAudioVoices.delete(channel);
+  const cleanup = () => {
+    try {
+      voice.srcNode.disconnect();
+    } catch {}
+    try {
+      voice.gainNode.disconnect();
+    } catch {}
+  };
+  try {
+    const ctx = getSharedAudioContext();
+    if (ctx && ctx.state === "running") {
+      const now = ctx.currentTime;
+      const g = voice.gainNode.gain;
+      const currentGain = g.value;
+      g.cancelScheduledValues(now);
+      g.setValueAtTime(currentGain, now);
+      g.linearRampToValueAtTime(0, now + YTP_AUDIO_FADE_SEC);
+      voice.srcNode.onended = cleanup;
+      voice.srcNode.stop(now + YTP_AUDIO_FADE_SEC + 0.001);
+      return;
+    }
+  } catch {}
   try {
     voice.srcNode.onended = null;
     voice.srcNode.stop();
   } catch {}
-  try {
-    voice.srcNode.disconnect();
-  } catch {}
-  try {
-    voice.gainNode.disconnect();
-  } catch {}
+  cleanup();
 }
 
 function stopAllYtpAudioVoices() {
@@ -215,7 +234,11 @@ function syncYtpAudioChannel({
     Math.abs(existing.spd - spd) < 1e-4;
 
   if (sameVoice) {
-    existing.gainNode.gain.value = vol;
+    const now = ctx.currentTime;
+    if (now >= existing.fadeInEndTime && Math.abs(vol - existing.targetGain) > 1e-4) {
+      existing.gainNode.gain.setTargetAtTime(vol, now, 0.005);
+      existing.targetGain = vol;
+    }
     return true;
   }
 
@@ -233,8 +256,10 @@ function syncYtpAudioChannel({
   srcNode.buffer = buf;
   srcNode.playbackRate.value = spd;
 
+  const now = ctx.currentTime;
   const gainNode = ctx.createGain();
-  gainNode.gain.value = vol;
+  gainNode.gain.setValueAtTime(0, now);
+  gainNode.gain.linearRampToValueAtTime(vol, now + YTP_AUDIO_FADE_SEC);
 
   srcNode.connect(gainNode);
   gainNode.connect(ctx.destination);
@@ -248,6 +273,8 @@ function syncYtpAudioChannel({
     spd,
     srcNode,
     gainNode,
+    fadeInEndTime: now + YTP_AUDIO_FADE_SEC,
+    targetGain: vol,
   });
   return true;
 }
