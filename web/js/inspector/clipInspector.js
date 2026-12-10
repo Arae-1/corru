@@ -30,8 +30,6 @@ import {
   duplicateSelected,
   deleteSelected,
   splitAtPlayhead,
-  getJoinableNeighbor,
-  joinClipWithNeighbor,
   autoYtpChop,
   applyYtpSnippetAtPlayhead,
   applyYtpRange,
@@ -264,14 +262,6 @@ export function renderYtpDock() {
   if (expandBtn) {
     expandBtn.disabled = !Boolean(clip && isV1 && ((Number(clip.repeat) || 1) > 1 || clip.pingpong));
   }
-  const joinBtn = el("ytp-join-btn");
-  if (joinBtn) {
-    const joinInfo = clip && isV1 ? getJoinableNeighbor("v1", clip.id, "next") : { canJoin: false, reason: "Select a V1 clip" };
-    joinBtn.disabled = !joinInfo.canJoin;
-    joinBtn.title = joinInfo.canJoin
-      ? "Join with next contiguous clip (J)"
-      : (joinInfo.reason || "Cannot join with next clip");
-  }
 
   const activeStates = {
     "ytp-stutter-btn": Boolean(clip && isV1 && (clip.repeat || 1) === 3),
@@ -406,11 +396,6 @@ function bindYtpDockEvents() {
     const { clip, trackType } = resolveYtpTargetClip();
     if (!clip || trackType !== "v1") return;
     expandV1Repeats(clip.id);
-  });
-  el("ytp-join-btn")?.addEventListener("click", () => {
-    const { clip, trackType } = resolveYtpTargetClip();
-    if (!clip || trackType !== "v1") return;
-    joinClipWithNeighbor("v1", clip.id, "next");
   });
 
   const revSlider = el("ytp-chop-reverse");

@@ -83,6 +83,7 @@ import {
   addV2Clip,
   addAudioClip,
   splitAtPlayhead,
+  getJoinableNeighbor,
   joinSelectedClip,
   autoYtpChop,
   toggleMoshSeam,
@@ -274,10 +275,28 @@ export function switchDockTab(dockName) {
   }
 }
 
+export function updateJoinButtonState() {
+  const joinBtn = el("nle-join-btn");
+  if (!joinBtn) return;
+  const { type, id } = state.selection || {};
+  const isClip = (type === "v1" || type === "v2" || isAudioTrack(type)) && id != null;
+  if (!isClip) {
+    joinBtn.disabled = true;
+    joinBtn.title = "Select a clip to join with next contiguous clip (J)";
+    return;
+  }
+  const joinInfo = getJoinableNeighbor(type, id, "next");
+  joinBtn.disabled = !joinInfo.canJoin;
+  joinBtn.title = joinInfo.canJoin
+    ? "Join selected clip with next contiguous clip (J)"
+    : (joinInfo.reason || "Cannot join with next clip");
+}
+
 export function renderAll() {
   renderMediaBin();
   renderTimeline();
   renderInspector();
+  updateJoinButtonState();
   updateHooksTargetUI();
   syncAllTracksToPlayhead(state.isPlaying, true);
   renderPreviewFrame();
@@ -352,6 +371,9 @@ function handleMenuAction(action) {
     case "split-at-playhead":
     case "split-fx":
       splitAtPlayhead();
+      break;
+    case "join-next":
+      joinSelectedClip("next");
       break;
     case "mosh-seam":
       toggleMoshSeam();
@@ -462,7 +484,10 @@ function wireEventBus() {
   on("render:timeline", renderTimeline);
   on("render:fxTrack", renderFxTrack);
   on("render:v2Track", renderV2Track);
-  on("render:inspector", renderInspector);
+  on("render:inspector", () => {
+    renderInspector();
+    updateJoinButtonState();
+  });
   on("render:fxInspector", renderFxInspector);
   on("render:v2Inspector", (clip) => renderV2Inspector(clip));
   on("render:ytpDock", renderYtpDock);
@@ -615,6 +640,7 @@ export async function init() {
     if (state.selectedMediaPath) addAudioClip("a1", state.selectedMediaPath, state.playheadSec);
   });
   el("nle-split-btn")?.addEventListener("click", splitAtPlayhead);
+  el("nle-join-btn")?.addEventListener("click", () => joinSelectedClip("next"));
   el("nle-mosh-seam-btn")?.addEventListener("click", toggleMoshSeam);
   el("nle-global-btn")?.addEventListener("click", () => {
     selectItem(null, null);

@@ -101,6 +101,9 @@
             <button type="button" class="menu-action" data-action="split-at-playhead" role="menuitem">
               <span>Split at Playhead</span><kbd>S</kbd>
             </button>
+            <button type="button" class="menu-action" data-action="join-next" role="menuitem">
+              <span>Join with Next</span><kbd>J</kbd>
+            </button>
             <button type="button" class="menu-action" data-action="mosh-seam" role="menuitem">
               <span>Mosh Seam</span><kbd>M</kbd>
             </button>
@@ -673,7 +676,6 @@
                   <button type="button" id="ytp-fliph-btn" class="btn btn-sm">Flip H</button>
                   <button type="button" id="ytp-mute-btn" class="btn btn-sm">Mute</button>
                   <button type="button" id="ytp-split-btn" class="btn btn-sm">Split at Playhead</button>
-                  <button type="button" id="ytp-join-btn" class="btn btn-sm" title="Join with next contiguous clip (J)">Join Next</button>
                   <button type="button" id="ytp-expand-btn" class="btn btn-sm" title="Split repeats/ping-pong into individual editable clips">Expand Repeats</button>
                 </div>
                 <label class="ytp-slider-field" title="Double-click slider to reset to 6.0x">
@@ -739,6 +741,7 @@
             <button type="button" id="nle-add-v2-btn" class="btn btn-sm" title="Add selected media to V2 at playhead">+ V2</button>
             <button type="button" id="nle-add-a1-btn" class="btn btn-sm" title="Add selected media to A1 at playhead">+ A1</button>
             <button type="button" id="nle-split-btn" class="btn btn-sm" title="Split clip or FX segment at playhead (S)">Split [S]</button>
+            <button type="button" id="nle-join-btn" class="btn btn-sm" title="Join selected clip with next contiguous clip (J)">Join [J]</button>
             <button type="button" id="nle-mosh-seam-btn" class="btn btn-sm" title="Toggle datamosh on selected or nearest V1 seam (M)">Mosh Seam [M]</button>
             <span class="toolbar-sep"></span>
             <button type="button" id="nle-global-btn" class="btn btn-sm active" title="Edit global hooks">Global FX</button>
