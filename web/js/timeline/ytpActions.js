@@ -2,11 +2,13 @@
  * YTP timeline actions: markers, snippet/range effects, auto-chop, and repeat expansion.
  */
 
-import { el, clamp, round2 } from "../dom.js";
+import { el, clamp, round2, showToast } from "../dom.js";
 import { emit } from "../bus.js";
 import {
   state,
   MIN_CLIP_LEN,
+  isAudioTrack,
+  getAudioTrackArray,
   v1EffDur,
   v1ClipStart,
   v1ClipEnd,
@@ -32,7 +34,38 @@ import {
   selectItem,
 } from "./interactions.js";
 
-function applyYtpModeToClip(clip, mode) {
+const V1_ONLY_YTP_MODES = new Set(["stutter3", "stutter4", "pingpong"]);
+const VIDEO_ONLY_YTP_MODES = new Set(["fliph"]);
+const ALL_YTP_MODES = new Set([
+  "stutter3",
+  "stutter4",
+  "pingpong",
+  "reverse",
+  "earrape",
+  "half",
+  "fast",
+  "fliph",
+  "mute",
+]);
+
+function getYtpModeUnsupportedReason(mode, trackType = "v1") {
+  if (!ALL_YTP_MODES.has(mode)) {
+    return `Unsupported YTP action: ${mode}`;
+  }
+  if (trackType !== "v1" && V1_ONLY_YTP_MODES.has(mode)) {
+    return `${mode} is only supported on V1 clips`;
+  }
+  if (isAudioTrack(trackType) && VIDEO_ONLY_YTP_MODES.has(mode)) {
+    return "Flip H is only supported on video clips";
+  }
+  return null;
+}
+
+export function applyYtpModeToClip(clip, mode, trackType = "v1") {
+  if (!clip) return { ok: false, reason: "No target clip" };
+  const reason = getYtpModeUnsupportedReason(mode, trackType);
+  if (reason) return { ok: false, reason };
+
   if (mode === "stutter3") {
     clip.repeat = (clip.repeat || 1) === 3 ? 1 : 3;
   } else if (mode === "stutter4") {
@@ -52,6 +85,25 @@ function applyYtpModeToClip(clip, mode) {
   } else if (mode === "mute") {
     clip.mute = !clip.mute;
   }
+  return { ok: true };
+}
+
+function resolveTargetClipForYtp() {
+  const selType = state.selection?.type;
+  const selId = state.selection?.id;
+  if (selType === "v1") {
+    const clip = state.v1.find((c) => c.id === selId) || null;
+    if (clip) return { clip, trackType: "v1" };
+  } else if (selType === "v2") {
+    const clip = state.v2.find((c) => c.id === selId) || null;
+    if (clip) return { clip, trackType: "v2" };
+  } else if (isAudioTrack(selType)) {
+    const clip = getAudioTrackArray(selType).find((c) => c.id === selId) || null;
+    if (clip) return { clip, trackType: selType };
+  }
+  const hit = getV1ClipAtTime(state.playheadSec);
+  const clip = hit?.clip || state.v1[0] || null;
+  return clip ? { clip, trackType: "v1" } : { clip: null, trackType: null };
 }
 
 export function addYtpMarkerAt(t = state.playheadSec) {
@@ -192,7 +244,7 @@ export function applyYtpRange(tStart, tEnd, mode) {
   return true;
 }
 
-export function applyYtpSnippetAtPlayhead(mode, windowSec = 0.25) {
+export function applyYtpAction(mode, windowSec = 0.25, opts = {}) {
   if (el("ytp-use-kf-range")?.checked) {
     const { kA, kB } = resolveYtpMarkerPair(state.playheadSec);
     if (kA && kB && kB.t > kA.t) {
@@ -200,50 +252,78 @@ export function applyYtpSnippetAtPlayhead(mode, windowSec = 0.25) {
     }
   }
 
-  const sel = state.selection?.type === "v1"
-    ? state.v1.find((c) => c.id === state.selection.id)
-    : null;
-  const hit = getV1ClipAtTime(state.playheadSec);
-  const clip = sel || hit?.clip || state.v1[0] || null;
-  if (!clip) return false;
+  const { clip, trackType } = resolveTargetClipForYtp();
+  if (!clip || !trackType) return false;
 
-  const win = getV1ClipWindow(clip.id);
-  if (!win) return false;
+  const unsupportedReason = getYtpModeUnsupportedReason(mode, trackType);
+  if (unsupportedReason) {
+    showToast(unsupportedReason, "err");
+    return false;
+  }
 
-  const clipStart = win.start;
-  const clipEnd = win.end;
-  const w = clamp(Number(windowSec) || 0.25, MIN_CLIP_LEN, 5.0);
-  const basePassDur = (clip.out_sec - clip.in_sec) / (clip.speed || 1);
-  const isStacked = (clip.repeat || 1) > 1 || Boolean(clip.pingpong);
-
-  pushHistory();
+  const sliceAtPlayhead = opts.sliceAtPlayhead ?? Boolean(el("ytp-slice-at-playhead")?.checked);
 
   let target = clip;
-  if (basePassDur > w + 0.06 && !isStacked) {
-    const sliceStart = round2(clamp(state.playheadSec, clipStart, clipEnd - w));
-    const sliceEnd = round2(Math.min(clipEnd, sliceStart + w));
-    if (sliceStart > clipStart + MIN_CLIP_LEN) {
-      const right = splitV1ClipRaw(target, sliceStart);
-      if (right) target = right;
+  let didSlice = false;
+
+  if (sliceAtPlayhead && trackType === "v1") {
+    const win = getV1ClipWindow(clip.id);
+    if (!win) return false;
+
+    const clipStart = win.start;
+    const clipEnd = win.end;
+    const w = clamp(Number(windowSec) || 0.25, MIN_CLIP_LEN, 5.0);
+    const basePassDur = (clip.out_sec - clip.in_sec) / (clip.speed || 1);
+    const isStacked = (clip.repeat || 1) > 1 || Boolean(clip.pingpong);
+
+    pushHistory();
+
+    if (basePassDur > w + 0.06 && !isStacked) {
+      const sliceStart = round2(clamp(state.playheadSec, clipStart, clipEnd - w));
+      const sliceEnd = round2(Math.min(clipEnd, sliceStart + w));
+      if (sliceStart > clipStart + MIN_CLIP_LEN) {
+        const right = splitV1ClipRaw(target, sliceStart);
+        if (right) target = right;
+      }
+      const targetWin = getV1ClipWindow(target.id);
+      if (targetWin && sliceEnd < targetWin.end - MIN_CLIP_LEN) {
+        splitV1ClipRaw(target, sliceEnd);
+      }
+      didSlice = true;
     }
-    const targetWin = getV1ClipWindow(target.id);
-    if (targetWin && sliceEnd < targetWin.end - MIN_CLIP_LEN) {
-      splitV1ClipRaw(target, sliceEnd);
+  } else {
+    pushHistory();
+  }
+
+  if (trackType === "v1") {
+    const idx = state.v1.findIndex((c) => c.id === target.id);
+    const oldEnd = v1ClipEnd(target);
+    const res = applyYtpModeToClip(target, mode, trackType);
+    if (!res.ok) {
+      showToast(res.reason, "err");
+      return false;
+    }
+    const newEnd = v1ClipEnd(target);
+    rippleShiftDownstreamV1(idx, round2(newEnd - oldEnd), newEnd);
+  } else {
+    const res = applyYtpModeToClip(target, mode, trackType);
+    if (!res.ok) {
+      showToast(res.reason, "err");
+      return false;
     }
   }
 
-  const idx = state.v1.findIndex((c) => c.id === target.id);
-  const oldEnd = v1ClipEnd(target);
-  applyYtpModeToClip(target, mode);
-  const newEnd = v1ClipEnd(target);
-  rippleShiftDownstreamV1(idx, round2(newEnd - oldEnd), newEnd);
-
-  selectItem("v1", target.id);
-  state.playheadSec = v1ClipStart(target);
+  selectItem(trackType, target.id);
+  if (didSlice) {
+    state.playheadSec = v1ClipStart(target);
+  }
   emit("render:all");
   syncSourcePreviewToPlayhead(true);
+  scheduleAutosave();
   return true;
 }
+
+export const applyYtpSnippetAtPlayhead = applyYtpAction;
 
 function readYtpChopOptions(options) {
   const revEl = el("ytp-chop-reverse");

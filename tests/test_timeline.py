@@ -13,7 +13,13 @@ WEB_DIR = REPO_ROOT / "web"
 if str(WEB_DIR) not in sys.path:
     sys.path.insert(0, str(WEB_DIR))
 
-from corru_web.timeline import build_nle_ffmpeg_command, expand_segments_spec, parse_base_clip  # noqa: E402
+from corru_web.timeline import (  # noqa: E402
+    build_audio_prep_chain,
+    build_nle_ffmpeg_command,
+    expand_segments_spec,
+    is_nle_fast_path,
+    parse_base_clip,
+)
 
 
 def _make_v1_clip(path: str = "/tmp/sample.mp4") -> dict:
@@ -134,6 +140,28 @@ class TestTimeline(unittest.TestCase):
 
                 clip_neg = parse_base_clip("V1 clip 0", {"path": tmp.name, "volume": -1.0})
                 self.assertEqual(clip_neg["volume"], 0.0)
+
+    def test_build_audio_prep_chain_earrape(self) -> None:
+        clean = build_audio_prep_chain(0, 0.0, 1.0, False, 1.0, 1.0, earrape=0.0)
+        self.assertNotIn("asoftclip", clean)
+        self.assertNotIn("volume=", clean)
+
+        overdrive = build_audio_prep_chain(0, 0.0, 1.0, False, 1.0, 1.0, earrape=6.0)
+        self.assertIn("volume=6.0000,asoftclip=type=hard:threshold=1:output=1", overdrive)
+
+        clamped = build_audio_prep_chain(0, 0.0, 1.0, False, 1.0, 0.5, earrape=45.0)
+        self.assertIn("volume=30.0000,asoftclip=type=hard:threshold=1:output=1,volume=0.500000", clamped)
+
+    def test_nle_command_and_fast_path_with_earrape(self) -> None:
+        v1 = [_make_v1_clip()]
+        self.assertTrue(is_nle_fast_path(v1, [], []))
+        v1[0]["earrape"] = 12.0
+        self.assertFalse(is_nle_fast_path(v1, [], []))
+
+        cmd, _, _, err = build_nle_ffmpeg_command(v1, [], [], [], [], nut_pipe=True)
+        self.assertIsNone(err)
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("volume=12.0000,asoftclip=type=hard:threshold=1:output=1", fc)
 
 
 if __name__ == "__main__":

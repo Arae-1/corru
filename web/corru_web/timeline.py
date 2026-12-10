@@ -351,8 +351,9 @@ def build_audio_prep_chain(
     speed: float,
     volume: float,
     timeline_start: float = 0.0,
+    earrape: float = 0.0,
 ) -> str:
-    """Build an FFmpeg audio filter chain for trim, reverse, speed, volume, and delay."""
+    """Build an FFmpeg audio filter chain for trim, reverse, speed, earrape, volume, and delay."""
     chain = (
         f"[{inp_idx}:a]atrim=start={in_s:.6f}:end={out_s:.6f},asetpts=PTS-STARTPTS,"
         f"aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
@@ -362,6 +363,9 @@ def build_audio_prep_chain(
     atempo = atempo_chain(speed)
     if atempo:
         chain += f",{atempo}"
+    earrape_val = max(0.0, min(30.0, float(earrape or 0.0)))
+    if earrape_val > 0.0:
+        chain += f",volume={earrape_val:.4f},asoftclip=type=hard:threshold=1:output=1"
     if abs(volume - 1.0) > 1e-4:
         chain += f",volume={volume:.6f}"
     if timeline_start > 0.0:
@@ -404,6 +408,7 @@ def is_nle_fast_path(
         and not c["flip_v"]
         and not c["mute"]
         and abs(c["volume"] - 1.0) <= 1e-4
+        and float(c.get("earrape", 0.0) or 0.0) <= 0.0
     )
 
 
@@ -431,6 +436,7 @@ def parse_base_clip(label: str, item: Any) -> dict[str, Any]:
         out_sec = dur if out_val is None else min(dur, float(out_val))
         speed_raw = float(item["speed"]) if item.get("speed") is not None else 1.0
         volume_raw = float(item["volume"]) if item.get("volume") is not None else 1.0
+        earrape_raw = float(item["earrape"]) if item.get("earrape") is not None else 0.0
     except (TypeError, ValueError) as exc:
         raise ValueError(f"Invalid {label} timing/speed/volume: {exc}") from exc
 
@@ -466,6 +472,7 @@ def parse_base_clip(label: str, item: Any) -> dict[str, Any]:
         "speed": speed,
         "reverse": bool(item.get("reverse", False)),
         "volume": max(0.0, min(12.0, volume_raw)),
+        "earrape": max(0.0, min(30.0, earrape_raw)),
     }
 
 
@@ -952,7 +959,13 @@ def build_nle_ffmpeg_command(
 
         if not muted.get("v1") and c["has_audio"] and not c["mute"] and c["volume"] > 0.0:
             a_chain = build_audio_prep_chain(
-                inp_idx, in_s, out_s, c["reverse"], speed, c["volume"]
+                inp_idx,
+                in_s,
+                out_s,
+                c["reverse"],
+                speed,
+                c["volume"],
+                earrape=c.get("earrape", 0.0),
             )
             a_chain += f",apad,atrim=0:{unit_dur:.6f},asetpts=PTS-STARTPTS"
             filter_parts.append(f"{a_chain}[v1a_base_{i}]")
@@ -1142,7 +1155,14 @@ def build_nle_ffmpeg_command(
         if not muted.get("v2") and c["has_audio"] and not c["mute"] and c["volume"] > 0.0:
             v2a_lbl = f"[v2a_{j}]"
             a_chain = build_audio_prep_chain(
-                inp_idx, in_s, out_s, c["reverse"], speed, c["volume"], timeline_start=t_start
+                inp_idx,
+                in_s,
+                out_s,
+                c["reverse"],
+                speed,
+                c["volume"],
+                timeline_start=t_start,
+                earrape=c.get("earrape", 0.0),
             )
             filter_parts.append(f"{a_chain}{v2a_lbl}")
             audio_mix_inputs.append(v2a_lbl)
@@ -1166,6 +1186,7 @@ def build_nle_ffmpeg_command(
                 c["speed"],
                 c["volume"],
                 timeline_start=c["timeline_start"],
+                earrape=c.get("earrape", 0.0),
             )
             filter_parts.append(f"{a_chain}{a_lbl}")
             audio_mix_inputs.append(a_lbl)

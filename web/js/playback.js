@@ -52,6 +52,22 @@ let sharedAudioCtx = null;
 const audioBufferCache = new Map();
 const audioBufferPending = new Map();
 const activeYtpAudioVoices = new Map();
+const earrapeCurveCache = new Map();
+
+function makeEarrapeCurve(drive) {
+  const d = clamp(Number(drive) || 0, 0, 30.0);
+  if (d <= 0) return null;
+  const key = d.toFixed(2);
+  if (earrapeCurveCache.has(key)) return earrapeCurveCache.get(key);
+  const samples = 1024;
+  const curve = new Float32Array(samples);
+  for (let i = 0; i < samples; i++) {
+    const x = (i * 2) / (samples - 1) - 1;
+    curve[i] = clamp(x * d, -1.0, 1.0);
+  }
+  earrapeCurveCache.set(key, curve);
+  return curve;
+}
 
 function getSharedAudioContext() {
   if (!sharedAudioCtx) {
@@ -137,6 +153,9 @@ function stopYtpAudioVoice(channel) {
       voice.srcNode.disconnect();
     } catch {}
     try {
+      voice.shaperNode?.disconnect();
+    } catch {}
+    try {
       voice.gainNode.disconnect();
     } catch {}
   };
@@ -176,11 +195,13 @@ function syncYtpAudioChannel({
   forward,
   spd,
   volume,
+  earrape = 0,
   isMuted,
   isPlaying,
   forceSeek,
 }) {
   const vol = clamp(Number(volume ?? 1), 0, 12.0);
+  const drive = clamp(Number(earrape) || 0, 0, 30.0);
 
   if (url) preloadAudioBuffer(url);
 
@@ -236,6 +257,10 @@ function syncYtpAudioChannel({
       existing.gainNode.gain.setTargetAtTime(vol, now, 0.005);
       existing.targetGain = vol;
     }
+    if (existing.shaperNode && Math.abs(drive - (existing.earrapeDrive || 0)) > 1e-4) {
+      existing.shaperNode.curve = makeEarrapeCurve(drive);
+      existing.earrapeDrive = drive;
+    }
     return true;
   }
 
@@ -251,11 +276,16 @@ function syncYtpAudioChannel({
   srcNode.playbackRate.value = spd;
 
   const now = ctx.currentTime;
+  const shaperNode = ctx.createWaveShaper();
+  shaperNode.oversample = "none";
+  shaperNode.curve = makeEarrapeCurve(drive);
+
   const gainNode = ctx.createGain();
   gainNode.gain.setValueAtTime(0, now);
   gainNode.gain.linearRampToValueAtTime(vol, now + YTP_AUDIO_FADE_SEC);
 
-  srcNode.connect(gainNode);
+  srcNode.connect(shaperNode);
+  shaperNode.connect(gainNode);
   gainNode.connect(ctx.destination);
   srcNode.start(0, offset);
 
@@ -266,7 +296,9 @@ function syncYtpAudioChannel({
     forward,
     spd,
     srcNode,
+    shaperNode,
     gainNode,
+    earrapeDrive: drive,
     fadeInEndTime: now + YTP_AUDIO_FADE_SEC,
     targetGain: vol,
     startedAtAudioTime: now,
@@ -543,6 +575,7 @@ export function syncV2PreviewVideo(v2, isPlaying, forceSeek = false) {
       url: targetUrl,
       clipId,
       passIdx: 0,
+      earrape: Number(v2.earrape) || 0,
       isYtpLooping,
     });
   }
@@ -590,6 +623,7 @@ export function syncV1PreviewVideo(hit, isPlaying, forceSeek = false) {
       url: targetUrl,
       clipId,
       passIdx,
+      earrape: Number(c.earrape) || 0,
       isYtpLooping,
     });
   }
@@ -635,6 +669,7 @@ export function syncAudioPreview(track, t, isPlaying = state.isPlaying, forceSee
       url: targetUrl,
       clipId,
       passIdx,
+      earrape: Number(clip.earrape) || 0,
       isYtpLooping,
     });
   }

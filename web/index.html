@@ -279,7 +279,7 @@
                   <button type="button" id="v1-qa-half" class="btn btn-sm" title="Set speed to 0.5x">0.5&times;</button>
                   <button type="button" id="v1-qa-double" class="btn btn-sm" title="Set speed to 2x">2&times;</button>
                   <button type="button" id="v1-qa-stutter" class="btn btn-sm" title="Set repeat to 3x">Stutter 3&times;</button>
-                  <button type="button" id="v1-qa-earrape" class="btn btn-sm" title="Toggle Earrape 3.0x (300% volume)">Earrape 3.0&times;</button>
+                  <button type="button" id="v1-qa-earrape" class="btn btn-sm" title="Toggle Earrape 6.0x (600% overdrive)">Earrape 6.0&times;</button>
                   <button type="button" id="v1-qa-fliph" class="btn btn-sm" title="Toggle horizontal flip">Flip H</button>
                   <button type="button" id="v1-qa-chop" class="btn btn-sm btn-amber" title="Slice into rapid YTP sequence">YTP Chop</button>
                 </div>
@@ -324,7 +324,7 @@
                   <button type="button" id="v2-qa-rev" class="btn btn-sm" title="Toggle reverse (R)">Reverse [R]</button>
                   <button type="button" id="v2-qa-half" class="btn btn-sm" title="Set speed to 0.5x">0.5&times;</button>
                   <button type="button" id="v2-qa-double" class="btn btn-sm" title="Set speed to 2x">2&times;</button>
-                  <button type="button" id="v2-qa-earrape" class="btn btn-sm" title="Toggle Earrape 3.0x (300% volume)">Earrape 3.0&times;</button>
+                  <button type="button" id="v2-qa-earrape" class="btn btn-sm" title="Toggle Earrape 6.0x (600% overdrive)">Earrape 6.0&times;</button>
                   <button type="button" id="v2-qa-fliph" class="btn btn-sm" title="Toggle horizontal flip">Flip H</button>
                 </div>
                 <div class="screen-snap-bar" id="v2-snap-bar">
@@ -419,7 +419,7 @@
                   <button type="button" id="a1-qa-rev" class="btn btn-sm" title="Toggle reverse (R)">Reverse [R]</button>
                   <button type="button" id="a1-qa-half" class="btn btn-sm" title="Set speed to 0.5x">0.5&times;</button>
                   <button type="button" id="a1-qa-double" class="btn btn-sm" title="Set speed to 2x">2&times;</button>
-                  <button type="button" id="a1-qa-earrape" class="btn btn-sm" title="Toggle Earrape 3.0x (300% volume)">Earrape 3.0&times;</button>
+                  <button type="button" id="a1-qa-earrape" class="btn btn-sm" title="Toggle Earrape 6.0x (600% overdrive)">Earrape 6.0&times;</button>
                 </div>
                 <div class="insp-grid">
                   <label class="nle-insp-field">
@@ -645,8 +645,11 @@
               </div>
 
               <div class="ytp-dock-section">
-                <div class="ytp-section-title">Snippet Window</div>
-                <div class="ytp-window-row">
+                <div class="ytp-dock-label-row">
+                  <span class="ytp-section-title">Snippet Window</span>
+                  <label class="checkbox-inline" title="When enabled, YTP actions slice a short window at the playhead instead of affecting the full selected clip"><input type="checkbox" id="ytp-slice-at-playhead" /><span>Slice at Playhead</span></label>
+                </div>
+                <div class="ytp-window-row" id="ytp-window-controls">
                   <div class="ytp-win-seg" id="ytp-win-seg">
                     <button type="button" class="btn btn-sm ytp-win-btn" data-ytp-win="0.15">0.15s</button>
                     <button type="button" class="btn btn-sm ytp-win-btn active" data-ytp-win="0.25">0.25s</button>
@@ -658,23 +661,24 @@
               </div>
 
               <div class="ytp-dock-section">
-                <div class="ytp-section-title">Playhead YTP Actions</div>
+                <div class="ytp-section-title">YTP Clip Actions</div>
                 <div class="ytp-action-grid">
                   <button type="button" id="ytp-stutter-btn" class="btn btn-sm">Stutter &times;3</button>
                   <button type="button" id="ytp-stutter4-btn" class="btn btn-sm">Stutter &times;4</button>
                   <button type="button" id="ytp-pingpong-btn" class="btn btn-sm">Ping-Pong</button>
                   <button type="button" id="ytp-reverse-btn" class="btn btn-sm">Reverse</button>
-                  <button type="button" id="ytp-earrape-btn" class="btn btn-sm" title="Toggle Earrape 3.0x (300% volume)">Earrape 3.0&times;</button>
+                  <button type="button" id="ytp-earrape-btn" class="btn btn-sm" title="Toggle Earrape 6.0x (600% overdrive)">Earrape 6.0&times;</button>
                   <button type="button" id="ytp-half-btn" class="btn btn-sm">0.5&times; Slow</button>
                   <button type="button" id="ytp-fast-btn" class="btn btn-sm">2.0&times; Fast</button>
                   <button type="button" id="ytp-fliph-btn" class="btn btn-sm">Flip H</button>
                   <button type="button" id="ytp-mute-btn" class="btn btn-sm">Mute</button>
                   <button type="button" id="ytp-split-btn" class="btn btn-sm">Split at Playhead</button>
+                  <button type="button" id="ytp-join-btn" class="btn btn-sm" title="Join with next contiguous clip (J)">Join Next</button>
                   <button type="button" id="ytp-expand-btn" class="btn btn-sm" title="Split repeats/ping-pong into individual editable clips">Expand Repeats</button>
                 </div>
-                <label class="ytp-slider-field" title="Double-click slider to reset to 3.0x">
-                  <span class="ytp-slider-head"><span>Earrape Gain</span><output id="ytp-earrape-gain-val">3.0&times;</output></span>
-                  <input type="range" id="ytp-earrape-gain" min="1.5" max="12.0" step="0.5" value="3.0" />
+                <label class="ytp-slider-field" title="Double-click slider to reset to 6.0x">
+                  <span class="ytp-slider-head"><span>Earrape Gain</span><output id="ytp-earrape-gain-val">6.0&times;</output></span>
+                  <input type="range" id="ytp-earrape-gain" min="1.5" max="30.0" step="0.5" value="6.0" />
                 </label>
               </div>
 

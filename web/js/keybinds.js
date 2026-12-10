@@ -24,6 +24,7 @@ export const KEYBIND_DEFS = [
   { id: "prev_clip", label: "Previous V1 Clip", defaultCombo: "BracketLeft" },
   { id: "next_clip", label: "Next V1 Clip", defaultCombo: "BracketRight" },
   { id: "split", label: "Split at Playhead", defaultCombo: "KeyS" },
+  { id: "join_next", label: "Join with Next", defaultCombo: "KeyJ" },
   { id: "mosh_seam", label: "Toggle Datamosh Seam", defaultCombo: "KeyM" },
   { id: "reverse", label: "Toggle Reverse", defaultCombo: "KeyR" },
   { id: "mute", label: "Toggle Mute", defaultCombo: "KeyU" },
@@ -67,6 +68,7 @@ const actionCallbacks = {
   jumpToCurrentItemEdge: () => {},
   jumpToV1Clip: () => {},
   splitAtPlayhead: () => {},
+  joinSelectedClip: () => {},
   toggleMoshSeam: () => {},
   toggleReverseSelected: () => {},
   toggleMuteSelected: () => {},
@@ -338,6 +340,9 @@ export function runKeybindAction(actionId) {
       break;
     case "split":
       actionCallbacks.splitAtPlayhead();
+      break;
+    case "join_next":
+      actionCallbacks.joinSelectedClip("next");
       break;
     case "mosh_seam":
       actionCallbacks.toggleMoshSeam();

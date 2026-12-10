@@ -10,6 +10,8 @@ import {
   isAudioTrack,
   getAudioTrackArray,
   v1EffDur,
+  v2EffDur,
+  a1EffDur,
   v1ClipStart,
   v1ClipEnd,
   sortV1,
@@ -17,16 +19,19 @@ import {
   getEarrapeGain,
   isEarrapeActive,
   toggleClipEarrape,
+  EARRAPE_GAIN_DEFAULT,
   pushHistory,
   scheduleAutosave,
 } from "../state.js";
 import { updateRangePct } from "../hooks.js";
-import { getV1ClipAtTime } from "../playback.js";
+import { getV1ClipAtTime, syncAllTracksToPlayhead } from "../playback.js";
 import { renderRuler, renderTimeline, resolveYtpMarkerPair } from "../timeline/render.js";
 import {
   duplicateSelected,
   deleteSelected,
   splitAtPlayhead,
+  getJoinableNeighbor,
+  joinClipWithNeighbor,
   autoYtpChop,
   applyYtpSnippetAtPlayhead,
   applyYtpRange,
@@ -109,18 +114,26 @@ export function renderSeamInspector(clip) {
 }
 
 function resolveYtpTargetClip() {
-  if (state.selection?.type === "v1") {
-    const sel = state.v1.find((c) => c.id === state.selection.id);
-    if (sel) return { clip: sel, source: "Selected" };
+  const selType = state.selection?.type;
+  const selId = state.selection?.id;
+  if (selType === "v1") {
+    const sel = state.v1.find((c) => c.id === selId);
+    if (sel) return { clip: sel, trackType: "v1", source: "Selected" };
+  } else if (selType === "v2") {
+    const sel = state.v2.find((c) => c.id === selId);
+    if (sel) return { clip: sel, trackType: "v2", source: "Selected" };
+  } else if (isAudioTrack(selType)) {
+    const sel = getAudioTrackArray(selType).find((c) => c.id === selId);
+    if (sel) return { clip: sel, trackType: selType, source: "Selected" };
   }
   const hit = getV1ClipAtTime(state.playheadSec);
   if (hit?.clip) {
-    return { clip: hit.clip, source: "Playhead" };
+    return { clip: hit.clip, trackType: "v1", source: "Playhead" };
   }
   if (state.v1.length > 0) {
-    return { clip: state.v1[0], source: "First" };
+    return { clip: state.v1[0], trackType: "v1", source: "First" };
   }
-  return { clip: null, source: "" };
+  return { clip: null, trackType: null, source: "" };
 }
 
 function getYtpWindowSec() {
@@ -131,7 +144,7 @@ function getYtpWindowSec() {
 export function syncEarrapeUI() {
   const gain = getEarrapeGain();
   const label = `Earrape ${gain.toFixed(1)}\u00D7`;
-  const title = `Toggle ${label} (${Math.round(gain * 100)}% volume)`;
+  const title = `Toggle ${label} (${Math.round(gain * 100)}% overdrive)`;
 
   const slider = el("ytp-earrape-gain");
   if (slider) {
@@ -141,11 +154,14 @@ export function syncEarrapeUI() {
   const readout = el("ytp-earrape-gain-val");
   if (readout) readout.textContent = `${gain.toFixed(1)}\u00D7`;
 
+  const { clip: targetClip } = resolveYtpTargetClip();
+  const active = isEarrapeActive(targetClip);
   for (const id of ["ytp-earrape-btn", "v1-qa-earrape", "v2-qa-earrape", "a1-qa-earrape"]) {
     const btn = el(id);
     if (!btn) continue;
     btn.textContent = label;
     btn.title = title;
+    btn.classList.toggle("active", active);
   }
 }
 
@@ -177,20 +193,48 @@ export function renderYtpDock() {
   if (clearBtn) clearBtn.disabled = markers.length === 0;
   if (useKfEl) useKfEl.disabled = !hasValidPair;
 
-  const { clip, source } = resolveYtpTargetClip();
+  const sliceEnabled = Boolean(el("ytp-slice-at-playhead")?.checked);
+  document.querySelectorAll(".ytp-win-btn[data-ytp-win]").forEach((btn) => {
+    btn.disabled = !sliceEnabled;
+  });
+  const winInput = el("ytp-window-input");
+  if (winInput) winInput.disabled = !sliceEnabled;
+
+  const { clip, trackType, source } = resolveYtpTargetClip();
+  const isV1 = trackType === "v1";
   const label = el("ytp-target-label");
   if (label) {
-    if (clip) {
-      const idx = state.v1.findIndex((c) => c.id === clip.id);
-      const start = v1ClipStart(clip);
-      const end = v1ClipEnd(clip);
-      label.textContent = `V1 #${idx + 1} (${start.toFixed(2)}s-${end.toFixed(2)}s) [${source}]`;
+    if (clip && trackType) {
+      let idx = -1;
+      let start = 0;
+      let end = 0;
+      if (isV1) {
+        idx = state.v1.findIndex((c) => c.id === clip.id);
+        start = v1ClipStart(clip);
+        end = v1ClipEnd(clip);
+      } else if (trackType === "v2") {
+        idx = state.v2.findIndex((c) => c.id === clip.id);
+        start = Math.max(0, Number(clip.timeline_start) || 0);
+        end = start + v2EffDur(clip);
+      } else {
+        idx = getAudioTrackArray(trackType).findIndex((c) => c.id === clip.id);
+        start = Math.max(0, Number(clip.timeline_start) || 0);
+        end = start + a1EffDur(clip);
+      }
+      label.textContent = `${trackType.toUpperCase()} #${idx + 1} (${start.toFixed(2)}s-${end.toFixed(2)}s) [${source}]`;
     } else {
-      label.textContent = "No V1 clip";
+      label.textContent = "No clip";
     }
   }
 
   const hasClip = Boolean(clip);
+  const v1OnlyIds = new Set([
+    "ytp-stutter-btn",
+    "ytp-stutter4-btn",
+    "ytp-pingpong-btn",
+    "ytp-chop-run-btn",
+    "ytp-clip-reset",
+  ]);
   const actionIds = [
     "ytp-stutter-btn",
     "ytp-stutter4-btn",
@@ -207,22 +251,37 @@ export function renderYtpDock() {
   ];
   for (const id of actionIds) {
     const btn = el(id);
-    if (btn) btn.disabled = !hasClip;
+    if (!btn) continue;
+    if (v1OnlyIds.has(id)) {
+      btn.disabled = !hasClip || !isV1;
+    } else if (id === "ytp-fliph-btn") {
+      btn.disabled = !hasClip || isAudioTrack(trackType);
+    } else {
+      btn.disabled = !hasClip;
+    }
   }
   const expandBtn = el("ytp-expand-btn");
   if (expandBtn) {
-    expandBtn.disabled = !Boolean(clip && ((Number(clip.repeat) || 1) > 1 || clip.pingpong));
+    expandBtn.disabled = !Boolean(clip && isV1 && ((Number(clip.repeat) || 1) > 1 || clip.pingpong));
+  }
+  const joinBtn = el("ytp-join-btn");
+  if (joinBtn) {
+    const joinInfo = clip && isV1 ? getJoinableNeighbor("v1", clip.id, "next") : { canJoin: false, reason: "Select a V1 clip" };
+    joinBtn.disabled = !joinInfo.canJoin;
+    joinBtn.title = joinInfo.canJoin
+      ? "Join with next contiguous clip (J)"
+      : (joinInfo.reason || "Cannot join with next clip");
   }
 
   const activeStates = {
-    "ytp-stutter-btn": Boolean(clip && (clip.repeat || 1) === 3),
-    "ytp-stutter4-btn": Boolean(clip && (clip.repeat || 1) === 4),
-    "ytp-pingpong-btn": Boolean(clip && clip.pingpong),
+    "ytp-stutter-btn": Boolean(clip && isV1 && (clip.repeat || 1) === 3),
+    "ytp-stutter4-btn": Boolean(clip && isV1 && (clip.repeat || 1) === 4),
+    "ytp-pingpong-btn": Boolean(clip && isV1 && clip.pingpong),
     "ytp-reverse-btn": Boolean(clip && clip.reverse),
     "ytp-earrape-btn": isEarrapeActive(clip),
     "ytp-half-btn": Boolean(clip && (clip.speed ?? 1) <= 0.6),
     "ytp-fast-btn": Boolean(clip && (clip.speed ?? 1) >= 1.8),
-    "ytp-fliph-btn": Boolean(clip && clip.flip_h),
+    "ytp-fliph-btn": Boolean(clip && !isAudioTrack(trackType) && clip.flip_h),
     "ytp-mute-btn": Boolean(clip && clip.mute),
   };
   for (const [id, isActive] of Object.entries(activeStates)) {
@@ -236,10 +295,10 @@ export function renderYtpDock() {
   const ppEl = el("ytp-clip-pingpong");
 
   for (const inp of [speedEl, repeatEl, volEl, revEl, ppEl]) {
-    if (inp) inp.disabled = !hasClip;
+    if (inp) inp.disabled = !hasClip || !isV1;
   }
 
-  if (clip) {
+  if (clip && isV1) {
     if (speedEl && document.activeElement !== speedEl) speedEl.value = String(round2(clip.speed ?? 1));
     if (repeatEl && document.activeElement !== repeatEl) repeatEl.value = String(clip.repeat ?? 1);
     if (volEl && document.activeElement !== volEl) volEl.value = String(round2(clip.volume ?? 1));
@@ -325,6 +384,9 @@ function bindYtpDockEvents() {
     ytpKfRangeUserOverridden = true;
     renderYtpDock();
   });
+  el("ytp-slice-at-playhead")?.addEventListener("change", () => {
+    renderYtpDock();
+  });
 
   for (const [btnId, mode] of actionModes) {
     el(btnId)?.addEventListener("click", () => {
@@ -341,9 +403,14 @@ function bindYtpDockEvents() {
     splitAtPlayhead();
   });
   el("ytp-expand-btn")?.addEventListener("click", () => {
-    const { clip } = resolveYtpTargetClip();
-    if (!clip) return;
+    const { clip, trackType } = resolveYtpTargetClip();
+    if (!clip || trackType !== "v1") return;
     expandV1Repeats(clip.id);
+  });
+  el("ytp-join-btn")?.addEventListener("click", () => {
+    const { clip, trackType } = resolveYtpTargetClip();
+    if (!clip || trackType !== "v1") return;
+    joinClipWithNeighbor("v1", clip.id, "next");
   });
 
   const revSlider = el("ytp-chop-reverse");
@@ -372,29 +439,56 @@ function bindYtpDockEvents() {
   });
 
   const earrapeSlider = el("ytp-earrape-gain");
+  let earrapeDragPushed = false;
+  earrapeSlider?.addEventListener("pointerdown", () => {
+    earrapeDragPushed = false;
+  });
   earrapeSlider?.addEventListener("input", () => {
-    state.ytp.earrapeGain = normalizeEarrapeGain(earrapeSlider.value);
-    syncEarrapeUI();
+    const newGain = normalizeEarrapeGain(earrapeSlider.value);
+    state.ytp.earrapeGain = newGain;
     const { clip } = resolveYtpTargetClip();
-    el("ytp-earrape-btn")?.classList.toggle("active", isEarrapeActive(clip));
+    if (clip && isEarrapeActive(clip)) {
+      if (!earrapeDragPushed) {
+        pushHistory();
+        earrapeDragPushed = true;
+      }
+      clip.earrape = newGain;
+      syncAllTracksToPlayhead(state.isPlaying, false);
+    }
+    syncEarrapeUI();
   });
   earrapeSlider?.addEventListener("change", () => {
-    state.ytp.earrapeGain = normalizeEarrapeGain(earrapeSlider.value);
+    const newGain = normalizeEarrapeGain(earrapeSlider.value);
+    state.ytp.earrapeGain = newGain;
+    const { clip } = resolveYtpTargetClip();
+    if (clip && isEarrapeActive(clip)) {
+      if (!earrapeDragPushed) {
+        pushHistory();
+        earrapeDragPushed = true;
+      }
+      clip.earrape = newGain;
+      emit("render:all");
+    }
+    syncEarrapeUI();
     scheduleAutosave();
   });
   earrapeSlider?.addEventListener("dblclick", () => {
-    state.ytp.earrapeGain = 3.0;
-    earrapeSlider.value = "3.0";
-    syncEarrapeUI();
+    state.ytp.earrapeGain = EARRAPE_GAIN_DEFAULT;
+    earrapeSlider.value = EARRAPE_GAIN_DEFAULT.toFixed(1);
     const { clip } = resolveYtpTargetClip();
-    el("ytp-earrape-btn")?.classList.toggle("active", isEarrapeActive(clip));
+    if (clip && isEarrapeActive(clip)) {
+      pushHistory();
+      clip.earrape = EARRAPE_GAIN_DEFAULT;
+      emit("render:all");
+    }
+    syncEarrapeUI();
     scheduleAutosave();
-    showToast("Earrape gain reset to 3.0\u00D7");
+    showToast(`Earrape gain reset to ${EARRAPE_GAIN_DEFAULT.toFixed(1)}\u00D7`);
   });
 
   el("ytp-chop-run-btn")?.addEventListener("click", () => {
-    const { clip } = resolveYtpTargetClip();
-    if (!clip) return;
+    const { clip, trackType } = resolveYtpTargetClip();
+    if (!clip || trackType !== "v1") return;
     autoYtpChop(clip.id, {
       reversePct: Number(revSlider?.value ?? 35),
       stutterPct: Number(stutSlider?.value ?? 35),
@@ -403,47 +497,48 @@ function bindYtpDockEvents() {
   });
 
   el("ytp-clip-speed")?.addEventListener("change", () => {
-    const { clip } = resolveYtpTargetClip();
-    if (!clip) return;
+    const { clip, trackType } = resolveYtpTargetClip();
+    if (!clip || trackType !== "v1") return;
     updateV1ClipWithRipple(clip, (c) => {
       c.speed = round2(clamp(numOr(el("ytp-clip-speed").value, 1), 0.25, 4.0));
     });
   });
   el("ytp-clip-repeat")?.addEventListener("change", () => {
-    const { clip } = resolveYtpTargetClip();
-    if (!clip) return;
+    const { clip, trackType } = resolveYtpTargetClip();
+    if (!clip || trackType !== "v1") return;
     updateV1ClipWithRipple(clip, (c) => {
       c.repeat = clamp(Math.round(numOr(el("ytp-clip-repeat").value, 1)), 1, 12);
     });
   });
   el("ytp-clip-volume")?.addEventListener("change", () => {
-    const { clip } = resolveYtpTargetClip();
-    if (!clip) return;
+    const { clip, trackType } = resolveYtpTargetClip();
+    if (!clip || trackType !== "v1") return;
     pushHistory();
     clip.volume = round2(clamp(numOr(el("ytp-clip-volume").value, 1), 0, 12.0));
     emit("render:all");
   });
   el("ytp-clip-reverse")?.addEventListener("change", () => {
-    const { clip } = resolveYtpTargetClip();
-    if (!clip) return;
+    const { clip, trackType } = resolveYtpTargetClip();
+    if (!clip || trackType !== "v1") return;
     pushHistory();
     clip.reverse = el("ytp-clip-reverse").checked;
     emit("render:all");
   });
   el("ytp-clip-pingpong")?.addEventListener("change", () => {
-    const { clip } = resolveYtpTargetClip();
-    if (!clip) return;
+    const { clip, trackType } = resolveYtpTargetClip();
+    if (!clip || trackType !== "v1") return;
     updateV1ClipWithRipple(clip, (c) => {
       c.pingpong = el("ytp-clip-pingpong").checked;
     });
   });
   el("ytp-clip-reset")?.addEventListener("click", () => {
-    const { clip } = resolveYtpTargetClip();
-    if (!clip) return;
+    const { clip, trackType } = resolveYtpTargetClip();
+    if (!clip || trackType !== "v1") return;
     updateV1ClipWithRipple(clip, (c) => {
       c.speed = 1.0;
       c.repeat = 1;
       c.volume = 1.0;
+      c.earrape = 0;
       c.reverse = false;
       c.pingpong = false;
       c.mute = false;

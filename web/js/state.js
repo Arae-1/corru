@@ -250,30 +250,39 @@ export function interpolateGlobalKeyframes(t) {
   return out;
 }
 
+export const EARRAPE_GAIN_MIN = 1.5;
+export const EARRAPE_GAIN_MAX = 30.0;
+export const EARRAPE_GAIN_DEFAULT = 6.0;
+
 export function normalizeEarrapeGain(val) {
-  if (val === undefined || val === null || val === "") return 3.0;
+  if (val === undefined || val === null || val === "") return EARRAPE_GAIN_DEFAULT;
   const num = Number(val);
-  return Number.isFinite(num) ? round2(clamp(num, 1.5, 12.0)) : 3.0;
+  return Number.isFinite(num)
+    ? round2(clamp(num, EARRAPE_GAIN_MIN, EARRAPE_GAIN_MAX))
+    : EARRAPE_GAIN_DEFAULT;
 }
 
 export function getEarrapeGain() {
   return normalizeEarrapeGain(state.ytp?.earrapeGain);
 }
 
-export function isEarrapeActive(clip, gain = getEarrapeGain()) {
+export function isEarrapeActive(clip) {
   if (!clip || clip.mute) return false;
-  const vol = Number(clip.volume ?? 1);
-  const threshold = Math.min(2.5, gain - 0.1);
-  return vol >= threshold || Math.abs(vol - gain) <= 0.1;
+  if (clip.earrape !== undefined && clip.earrape !== null) {
+    return (Number(clip.earrape) || 0) > 0;
+  }
+  return Number(clip.volume ?? 1) >= 2.5;
 }
 
-export function toggleClipEarrape(clip) {
+export function toggleClipEarrape(clip, gain = getEarrapeGain()) {
   if (!clip) return;
-  const gain = getEarrapeGain();
-  if (isEarrapeActive(clip, gain)) {
-    clip.volume = 1.0;
+  if (isEarrapeActive(clip)) {
+    if (clip.earrape === undefined && Number(clip.volume ?? 1) >= 2.5) {
+      clip.volume = 1.0;
+    }
+    clip.earrape = 0;
   } else {
-    clip.volume = gain;
+    clip.earrape = normalizeEarrapeGain(gain);
     clip.mute = false;
   }
 }
@@ -300,7 +309,7 @@ export const state = {
   mutedTracks: createDefaultMutedTracks(),
   segments: [],
   ytpMarkers: [],
-  ytp: { earrapeGain: 3.0 },
+  ytp: { earrapeGain: EARRAPE_GAIN_DEFAULT },
   selection: { type: null, id: null },
   selectedKeyframe: null,
   lastClickedTrack: null,

@@ -57,6 +57,8 @@ import {
   addAudioClip,
   splitClipAtTime,
   splitAtPlayhead,
+  getJoinableNeighbor,
+  joinClipWithNeighbor,
   toggleReverseSelected,
   toggleMuteSelected,
   toggleFlipHSelected,
@@ -323,6 +325,8 @@ export function buildNleContextMenuItems(e, clickSec) {
       eff = a1EffDur(clip);
     }
     const canSplit = clickSec > winStart + MIN_CLIP_LEN && clickSec < winStart + eff - MIN_CLIP_LEN;
+    const nextJoin = getJoinableNeighbor(trackType, clip.id, "next");
+    const prevJoin = getJoinableNeighbor(trackType, clip.id, "prev");
 
     const items = [
       {
@@ -330,6 +334,17 @@ export function buildNleContextMenuItems(e, clickSec) {
         kbd: "S",
         disabled: !canSplit,
         onClick: () => splitClipAtTime(trackType, clip, clickSec),
+      },
+      {
+        label: "Join with Next",
+        kbd: "J",
+        disabled: !nextJoin.canJoin,
+        onClick: () => joinClipWithNeighbor(trackType, clip.id, "next"),
+      },
+      {
+        label: "Join with Previous",
+        disabled: !prevJoin.canJoin,
+        onClick: () => joinClipWithNeighbor(trackType, clip.id, "prev"),
       },
       { label: "Duplicate", kbd: "Ctrl+D", onClick: () => duplicateSelected() },
       { label: "Reverse", kbd: "R", checked: Boolean(clip.reverse), onClick: () => toggleReverseSelected() },

@@ -111,6 +111,7 @@ export function makeBaseClipData(path, durationOverride = 0) {
     out_sec: round2(maxDur),
     speed: 1.0,
     volume: 1.0,
+    earrape: 0,
     reverse: false,
   };
 }
@@ -368,6 +369,161 @@ export function splitAtPlayhead() {
     selectItem("fx", right.id);
     emit("render:all");
   }
+}
+
+function getTrackClipList(trackType) {
+  if (trackType === "v1") return state.v1;
+  if (trackType === "v2") return state.v2;
+  if (isAudioTrack(trackType)) return getAudioTrackArray(trackType);
+  return null;
+}
+
+function getJoinFailureReason(trackType, left, right) {
+  if (!left || !right || left.id === right.id) return "No adjacent clip";
+  const list = getTrackClipList(trackType);
+  if (!list || !list.includes(left) || !list.includes(right)) {
+    return "Clips must be on the same track";
+  }
+  if (!left.path || left.path !== right.path) return "Different media source";
+  const leftSpeed = Number(left.speed) || 1;
+  const rightSpeed = Number(right.speed) || 1;
+  if (Math.abs(leftSpeed - rightSpeed) > 0.001) return "Speed mismatch";
+  if (Boolean(left.reverse) !== Boolean(right.reverse)) return "Reverse mismatch";
+  if ((left.repeat || 1) > 1 || left.pingpong || (right.repeat || 1) > 1 || right.pingpong) {
+    return "Expand repeats/ping-pong first";
+  }
+  const rev = Boolean(left.reverse);
+  const gap = rev ? Math.abs(right.out_sec - left.in_sec) : Math.abs(left.out_sec - right.in_sec);
+  if (gap > 0.05) return "Source ranges not contiguous";
+  return "";
+}
+
+/**
+ * Check whether two clips on the same track can be joined seamlessly.
+ */
+export function canJoinClips(trackType, left, right) {
+  return getJoinFailureReason(trackType, left, right) === "";
+}
+
+/**
+ * Find the adjacent neighbor ("next" or "prev") in timeline order and evaluate joinability.
+ */
+export function getJoinableNeighbor(trackType, clipId, direction = "next") {
+  const list = getTrackClipList(trackType);
+  if (!list || list.length < 2) {
+    return { left: null, right: null, canJoin: false, reason: "No adjacent clip" };
+  }
+  const ordered = [...list].sort((a, b) => (a.timeline_start || 0) - (b.timeline_start || 0));
+  const idx = ordered.findIndex((c) => c.id === clipId);
+  if (idx < 0) {
+    return { left: null, right: null, canJoin: false, reason: "Clip not found" };
+  }
+  const neighborIdx = direction === "prev" ? idx - 1 : idx + 1;
+  if (neighborIdx < 0 || neighborIdx >= ordered.length) {
+    return {
+      left: null,
+      right: null,
+      canJoin: false,
+      reason: direction === "prev" ? "No previous clip" : "No next clip",
+    };
+  }
+  const left = direction === "prev" ? ordered[neighborIdx] : ordered[idx];
+  const right = direction === "prev" ? ordered[idx] : ordered[neighborIdx];
+  const reason = getJoinFailureReason(trackType, left, right);
+  return { left, right, canJoin: reason === "", reason };
+}
+
+/**
+ * Join a clip with its adjacent neighbor ("next" or "prev") into the left clip.
+ */
+export function joinClipWithNeighbor(trackType, clipId, direction = "next") {
+  const { left, right, canJoin } = getJoinableNeighbor(trackType, clipId, direction);
+  if (!canJoin || !left || !right) return false;
+
+  pushHistory();
+
+  if (trackType === "v1") {
+    sortV1();
+  }
+  const list = getTrackClipList(trackType);
+  const rightIdx = list ? list.findIndex((c) => c.id === right.id) : -1;
+  const oldRightEnd = trackType === "v1" ? round2(v1ClipEnd(right)) : 0;
+
+  if (Boolean(left.reverse)) {
+    left.in_sec = right.in_sec;
+  } else {
+    left.out_sec = right.out_sec;
+  }
+  if (!left.mosh_after && right.mosh_after) {
+    left.mosh_after = right.mosh_after;
+  }
+
+  if (trackType === "v1") {
+    const newLeftEnd = round2(v1ClipEnd(left));
+    rippleShiftDownstreamV1(rightIdx, round2(newLeftEnd - oldRightEnd), newLeftEnd);
+  }
+  if (list && rightIdx >= 0) {
+    list.splice(rightIdx, 1);
+  }
+
+  selectItem(trackType, left.id);
+  emit("render:all");
+  syncSourcePreviewToPlayhead();
+  showToast("Clips joined");
+  return true;
+}
+
+/**
+ * Join the currently selected clip (or clip under the playhead) with its neighbor.
+ */
+export function joinSelectedClip(direction = "next") {
+  const { type, id } = state.selection || {};
+  let targetType = null;
+  let targetId = null;
+
+  if ((type === "v1" || type === "v2" || isAudioTrack(type)) && id != null) {
+    const list = getTrackClipList(type);
+    if (list?.some((c) => c.id === id)) {
+      targetType = type;
+      targetId = id;
+    }
+  }
+
+  if (!targetType) {
+    const t = clamp(state.playheadSec, 0, getTimelineDuration());
+    const v1Under = getV1ClipAtTime(t);
+    if (v1Under?.clip) {
+      targetType = "v1";
+      targetId = v1Under.clip.id;
+    } else {
+      const v2Under = getV2ClipAtTime(t);
+      if (v2Under) {
+        targetType = "v2";
+        targetId = v2Under.id;
+      } else {
+        for (const track of AUDIO_TRACKS) {
+          const audioUnder = getAudioClipAtTime(track, t);
+          if (audioUnder) {
+            targetType = track;
+            targetId = audioUnder.id;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  if (!targetType || targetId == null) {
+    showToast("Select a clip to join");
+    return false;
+  }
+
+  const { canJoin, reason } = getJoinableNeighbor(targetType, targetId, direction);
+  if (!canJoin) {
+    showToast(reason || "Cannot join clips");
+    return false;
+  }
+  return joinClipWithNeighbor(targetType, targetId, direction);
 }
 
 export function toggleMoshSeam() {
