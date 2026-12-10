@@ -1110,12 +1110,17 @@ export function updatePlayheadUI() {
 }
 
 export function seekSequenceTo(t, autoPlay = false) {
-  state.playheadSec = clamp(t, 0, getTimelineDuration());
+  const prevT = state.playheadSec;
+  const nextT = clamp(t, 0, getTimelineDuration());
+  state.playheadSec = nextT;
   updatePlayheadUI();
   syncAllTracksToPlayhead(state.isPlaying || autoPlay, true);
 
   if (state.syncAB) {
     syncAbOutputVideo(state.isPlaying || autoPlay, true);
+  }
+  if (!state.isPlaying || Math.abs(nextT - prevT) > 0.1) {
+    fxRenderer?.resetTemporal();
   }
   renderPreviewFrame();
   if (autoPlay && !state.isPlaying) {

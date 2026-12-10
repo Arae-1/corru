@@ -506,6 +506,7 @@ export function jumpToGlobalKeyframe(dir) {
     if (!target) target = kfs[kfs.length - 1];
   }
   if (!target) return false;
+  if (Math.abs(target.t - state.playheadSec) <= 0.001) return false;
   emit("playhead:seek", target.t);
   emit("render:all");
   return true;

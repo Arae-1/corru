@@ -1687,6 +1687,10 @@ export class LiveFxRenderer {
     this._interlace2dY = null;
   }
 
+  resetTemporal() {
+    this.resetHistory();
+  }
+
   destroy() {
     if (typeof this.canvas?.removeEventListener === "function") {
       this.canvas.removeEventListener("webglcontextlost", this._onContextLost, false);
