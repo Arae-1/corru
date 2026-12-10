@@ -7,6 +7,7 @@ import { emit } from "../bus.js";
 import {
   state,
   MIN_CLIP_LEN,
+  normalizeClipSpeed,
   isAudioTrack,
   getAudioTrackArray,
   v1EffDur,
@@ -71,12 +72,50 @@ function updateV1ClipWithRipple(clip, mutator) {
   emit("render:all");
 }
 
+/**
+ * Bind data-driven `[data-speed]` and `[data-speed-mul]` quick-action buttons inside a container.
+ */
+export function bindSpeedQuickActions(containerId, getClip, onSpeedSet) {
+  const root = el(containerId);
+  if (!root) return;
+  root.querySelectorAll("[data-speed]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const c = getClip();
+      if (!c) return;
+      onSpeedSet(c, normalizeClipSpeed(btn.dataset.speed));
+    });
+  });
+  root.querySelectorAll("[data-speed-mul]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const c = getClip();
+      if (!c) return;
+      const mul = Number(btn.dataset.speedMul);
+      if (!Number.isFinite(mul) || mul <= 0) return;
+      onSpeedSet(c, normalizeClipSpeed(normalizeClipSpeed(c.speed) * mul));
+    });
+  });
+}
+
+/**
+ * Highlight whichever `[data-speed]` preset button matches the clip's current speed.
+ */
+export function syncSpeedQuickActionsActive(containerId, speed) {
+  const root = el(containerId);
+  if (!root) return;
+  const spd = normalizeClipSpeed(speed);
+  root.querySelectorAll("[data-speed]").forEach((btn) => {
+    const target = Number(btn.dataset.speed);
+    btn.classList.toggle("active", Number.isFinite(target) && Math.abs(spd - target) < 0.01);
+  });
+}
+
 export function renderV1Inspector(clip) {
   const idx = state.v1.findIndex((c) => c.id === clip.id) + 1;
   if (el("v1-inspector-label")) el("v1-inspector-label").textContent = `V1 #${idx} \u00B7 ${clip.name}`;
   if (el("v1-in-input")) el("v1-in-input").value = String(clip.in_sec);
   if (el("v1-out-input")) el("v1-out-input").value = String(clip.out_sec);
   if (el("v1-speed-input")) el("v1-speed-input").value = String(clip.speed);
+  syncSpeedQuickActionsActive("v1-inspector", clip.speed);
   if (el("v1-repeat-input")) el("v1-repeat-input").value = String(clip.repeat);
   if (el("v1-volume-input")) el("v1-volume-input").value = String(clip.volume);
   if (el("v1-fliph-input")) el("v1-fliph-input").checked = Boolean(clip.flip_h);
@@ -95,6 +134,7 @@ export function renderAudioInspector(track, clip) {
   if (el("a1-in-input")) el("a1-in-input").value = String(clip.in_sec);
   if (el("a1-out-input")) el("a1-out-input").value = String(clip.out_sec);
   if (el("a1-speed-input")) el("a1-speed-input").value = String(clip.speed);
+  syncSpeedQuickActionsActive("a1-inspector", clip.speed);
   if (el("a1-volume-input")) el("a1-volume-input").value = String(clip.volume);
   if (el("a1-mute-input")) el("a1-mute-input").checked = Boolean(clip.mute);
 }
@@ -239,8 +279,11 @@ export function renderYtpDock() {
     "ytp-pingpong-btn",
     "ytp-reverse-btn",
     "ytp-earrape-btn",
+    "ytp-quarter-btn",
     "ytp-half-btn",
     "ytp-fast-btn",
+    "ytp-fast4-btn",
+    "ytp-fast8-btn",
     "ytp-fliph-btn",
     "ytp-mute-btn",
     "ytp-split-btn",
@@ -269,8 +312,11 @@ export function renderYtpDock() {
     "ytp-pingpong-btn": Boolean(clip && isV1 && clip.pingpong),
     "ytp-reverse-btn": Boolean(clip && clip.reverse),
     "ytp-earrape-btn": isEarrapeActive(clip),
-    "ytp-half-btn": Boolean(clip && (clip.speed ?? 1) <= 0.6),
-    "ytp-fast-btn": Boolean(clip && (clip.speed ?? 1) >= 1.8),
+    "ytp-quarter-btn": Boolean(clip && Math.abs((clip.speed ?? 1) - 0.25) <= 0.05),
+    "ytp-half-btn": Boolean(clip && Math.abs((clip.speed ?? 1) - 0.5) <= 0.05),
+    "ytp-fast-btn": Boolean(clip && Math.abs((clip.speed ?? 1) - 2.0) <= 0.05),
+    "ytp-fast4-btn": Boolean(clip && Math.abs((clip.speed ?? 1) - 4.0) <= 0.05),
+    "ytp-fast8-btn": Boolean(clip && Math.abs((clip.speed ?? 1) - 8.0) <= 0.05),
     "ytp-fliph-btn": Boolean(clip && !isAudioTrack(trackType) && clip.flip_h),
     "ytp-mute-btn": Boolean(clip && clip.mute),
   };
@@ -332,8 +378,11 @@ function bindYtpDockEvents() {
     ["ytp-pingpong-btn", "pingpong"],
     ["ytp-reverse-btn", "reverse"],
     ["ytp-earrape-btn", "earrape"],
+    ["ytp-quarter-btn", "quarter"],
     ["ytp-half-btn", "half"],
     ["ytp-fast-btn", "fast"],
+    ["ytp-fast4-btn", "fast4"],
+    ["ytp-fast8-btn", "fast8"],
     ["ytp-fliph-btn", "fliph"],
     ["ytp-mute-btn", "mute"],
   ];
@@ -485,7 +534,7 @@ function bindYtpDockEvents() {
     const { clip, trackType } = resolveYtpTargetClip();
     if (!clip || trackType !== "v1") return;
     updateV1ClipWithRipple(clip, (c) => {
-      c.speed = round2(clamp(numOr(el("ytp-clip-speed").value, 1), 0.25, 4.0));
+      c.speed = normalizeClipSpeed(el("ytp-clip-speed").value);
     });
   });
   el("ytp-clip-repeat")?.addEventListener("change", () => {
@@ -555,7 +604,7 @@ export function bindClipInspectorEvents() {
     const c = getV1();
     if (!c) return;
     updateV1ClipWithRipple(c, (clip) => {
-      clip.speed = round2(clamp(numOr(el("v1-speed-input").value, 1), 0.25, 4.0));
+      clip.speed = normalizeClipSpeed(el("v1-speed-input").value);
     });
   });
   el("v1-repeat-input")?.addEventListener("change", () => {
@@ -646,18 +695,9 @@ export function bindClipInspectorEvents() {
 
   // V1 Quick-Actions
   el("v1-qa-rev")?.addEventListener("click", toggleReverseSelected);
-  el("v1-qa-half")?.addEventListener("click", () => {
-    const c = getV1();
-    if (!c) return;
+  bindSpeedQuickActions("v1-inspector", getV1, (c, spd) => {
     updateV1ClipWithRipple(c, (clip) => {
-      clip.speed = 0.5;
-    });
-  });
-  el("v1-qa-double")?.addEventListener("click", () => {
-    const c = getV1();
-    if (!c) return;
-    updateV1ClipWithRipple(c, (clip) => {
-      clip.speed = 2.0;
+      clip.speed = spd;
     });
   });
   el("v1-qa-stutter")?.addEventListener("click", () => {
@@ -713,7 +753,7 @@ export function bindClipInspectorEvents() {
     const c = getA1();
     if (!c) return;
     pushHistory();
-    c.speed = round2(clamp(numOr(el("a1-speed-input").value, 1), 0.25, 4.0));
+    c.speed = normalizeClipSpeed(el("a1-speed-input").value);
     emit("render:all");
   });
   el("a1-volume-input")?.addEventListener("change", () => {
@@ -734,18 +774,9 @@ export function bindClipInspectorEvents() {
   el("a1-delete-btn")?.addEventListener("click", () => deleteSelected(false));
 
   el("a1-qa-rev")?.addEventListener("click", toggleReverseSelected);
-  el("a1-qa-half")?.addEventListener("click", () => {
-    const c = getA1();
-    if (!c) return;
+  bindSpeedQuickActions("a1-inspector", getA1, (c, spd) => {
     pushHistory();
-    c.speed = 0.5;
-    emit("render:all");
-  });
-  el("a1-qa-double")?.addEventListener("click", () => {
-    const c = getA1();
-    if (!c) return;
-    pushHistory();
-    c.speed = 2.0;
+    c.speed = spd;
     emit("render:all");
   });
   el("a1-qa-earrape")?.addEventListener("click", () => {

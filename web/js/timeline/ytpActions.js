@@ -7,6 +7,7 @@ import { emit } from "../bus.js";
 import {
   state,
   MIN_CLIP_LEN,
+  normalizeClipSpeed,
   isAudioTrack,
   getAudioTrackArray,
   v1EffDur,
@@ -61,6 +62,14 @@ function getYtpModeUnsupportedReason(mode, trackType = "v1") {
   return null;
 }
 
+const YTP_SPEED_MODES = {
+  quarter: 0.25,
+  half: 0.5,
+  fast: 2.0,
+  fast4: 4.0,
+  fast8: 8.0,
+};
+
 export function applyYtpModeToClip(clip, mode, trackType = "v1") {
   if (!clip) return { ok: false, reason: "No target clip" };
   const reason = getYtpModeUnsupportedReason(mode, trackType);
@@ -76,10 +85,11 @@ export function applyYtpModeToClip(clip, mode, trackType = "v1") {
     clip.reverse = !clip.reverse;
   } else if (mode === "earrape") {
     toggleClipEarrape(clip);
-  } else if (mode === "half") {
-    clip.speed = (clip.speed ?? 1) <= 0.6 ? 1.0 : 0.5;
-  } else if (mode === "fast") {
-    clip.speed = (clip.speed ?? 1) >= 1.8 ? 1.0 : 2.0;
+  } else if (mode in YTP_SPEED_MODES) {
+    const target = YTP_SPEED_MODES[mode];
+    clip.speed = Math.abs((clip.speed ?? 1) - target) <= 0.05 ? 1.0 : target;
+  } else if (typeof mode === "string" && mode.startsWith("speed:")) {
+    clip.speed = normalizeClipSpeed(mode.slice(6));
   } else if (mode === "fliph") {
     clip.flip_h = !clip.flip_h;
   } else if (mode === "mute") {
@@ -438,7 +448,7 @@ export function expandV1Repeats(clipId) {
   const passes = (clip.pingpong ? 2 : 1) * Math.max(1, Math.round(Number(clip.repeat) || 1));
   const unitDur = Math.max(
     MIN_CLIP_LEN,
-    ((Number(clip.out_sec) || 0) - (Number(clip.in_sec) || 0)) / clamp(Number(clip.speed) || 1, 0.25, 4.0)
+    ((Number(clip.out_sec) || 0) - (Number(clip.in_sec) || 0)) / normalizeClipSpeed(clip.speed)
   );
   const baseStart = v1ClipStart(clip);
   const expanded = [];

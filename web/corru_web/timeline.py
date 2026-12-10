@@ -327,7 +327,7 @@ def _build_video_norm_filters(
 
 
 def atempo_chain(speed: float) -> str:
-    """Build chained FFmpeg atempo filters (each in [0.5, 2.0]) for speed in [0.25, 4.0]."""
+    """Build chained FFmpeg atempo filters (each in [0.5, 2.0]) for speed in [0.05, 16.0]."""
     if abs(speed - 1.0) <= 1e-4:
         return ""
     parts: list[str] = []
@@ -443,7 +443,7 @@ def parse_base_clip(label: str, item: Any) -> dict[str, Any]:
     if out_sec <= in_sec + 0.01:
         raise ValueError(f"{label} out_sec ({out_sec:.3f}) must exceed in_sec ({in_sec:.3f})")
 
-    speed = max(0.25, min(4.0, speed_raw))
+    speed = max(0.05, min(16.0, speed_raw))
     seg_dur = out_sec - in_sec
     min_effective = 0.04
     if seg_dur / speed < min_effective:
@@ -455,7 +455,7 @@ def parse_base_clip(label: str, item: Any) -> dict[str, Any]:
             in_sec = max(0.0, out_sec - needed_seg)
             seg_dur = out_sec - in_sec
         if seg_dur / speed < min_effective:
-            speed = max(0.25, seg_dur / min_effective)
+            speed = max(0.05, seg_dur / min_effective)
 
     return {
         "path": clip_path,

@@ -8,6 +8,7 @@ import {
   state,
   MIN_CLIP_LEN,
   MIN_SEG_LEN,
+  normalizeClipSpeed,
   AUDIO_TRACKS,
   isAudioTrack,
   getAudioTrackArray,
@@ -654,7 +655,7 @@ export function setupTimelineDragListeners() {
 
     if (d.kind === "clip-trim") {
       const c = d.clip;
-      const speed = Math.max(0.25, c.speed || 1);
+      const speed = normalizeClipSpeed(c.speed);
       const mult = d.trackType === "v1" ? Math.max(1, c.repeat || 1) * (c.pingpong ? 2 : 1) : 1;
       const maxDur = Math.max(MIN_CLIP_LEN, c.maxDur || c.out_sec);
       const pts = canSnap ? getSnapPoints({ trackType: d.trackType, id: c.id }) : null;

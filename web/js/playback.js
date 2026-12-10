@@ -9,6 +9,8 @@ import { LiveFxRenderer, LIVE_FX_HOOK_KEYS } from "./webglFx.js";
 import {
   state,
   MIN_CLIP_LEN,
+  CLIP_SPEED_MAX,
+  normalizeClipSpeed,
   AUDIO_TRACKS,
   v1EffDur,
   v2EffDur,
@@ -450,7 +452,7 @@ function hasActiveVisualHooks(hooks) {
 
 function computeV2TargetSec(v2) {
   const localOffset = Math.max(0, state.playheadSec - (Number(v2.timeline_start) || 0));
-  const spd = clamp(Number(v2.speed) || 1, 0.25, 4.0);
+  const spd = normalizeClipSpeed(v2.speed);
   const forward = !v2.reverse;
   const rawTarget = forward
     ? (Number(v2.in_sec) || 0) + localOffset * spd
@@ -463,7 +465,7 @@ function computeClipTargetSec(c, localOffset) {
   const inSec = Number(c.in_sec) || 0;
   const outSec = Number(c.out_sec) || 0;
   const segLen = Math.max(MIN_CLIP_LEN, outSec - inSec);
-  const spd = clamp(Number(c.speed) || 1, 0.25, 4.0);
+  const spd = normalizeClipSpeed(c.speed);
 
   // Fold localOffset * spd across repeat & pingpong passes so preview matches render
   const maxPasses = (c.pingpong ? 2 : 1) * Math.max(1, Number(c.repeat) || 1);
@@ -527,7 +529,7 @@ function syncMediaPlayback(mediaEl, targetSec, forward, spd, volume, isMuted, is
   if (!skipContiguousSeek && (forceSeek || !mediaEl.seeking) && Math.abs(mediaEl.currentTime - clampedTarget) > threshold) {
     mediaEl.currentTime = clampedTarget;
   }
-  mediaEl.playbackRate = spd;
+  mediaEl.playbackRate = clamp(spd, 0.0625, CLIP_SPEED_MAX);
   mediaEl.muted = ytpActive ? true : isMuted;
   if (isPlaying) {
     if (mediaEl.paused) mediaEl.play().catch(() => {});

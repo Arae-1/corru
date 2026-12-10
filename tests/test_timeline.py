@@ -14,6 +14,7 @@ if str(WEB_DIR) not in sys.path:
     sys.path.insert(0, str(WEB_DIR))
 
 from corru_web.timeline import (  # noqa: E402
+    atempo_chain,
     build_audio_prep_chain,
     build_nle_ffmpeg_command,
     expand_segments_spec,
@@ -162,6 +163,46 @@ class TestTimeline(unittest.TestCase):
         self.assertIsNone(err)
         fc = cmd[cmd.index("-filter_complex") + 1]
         self.assertIn("volume=12.0000,asoftclip=type=hard:threshold=1:output=1", fc)
+
+    def test_atempo_chain_and_parse_base_clip_extended_speeds(self) -> None:
+        self.assertEqual(atempo_chain(1.0), "")
+        self.assertEqual(atempo_chain(0.25), "atempo=0.5,atempo=0.500000")
+        self.assertEqual(atempo_chain(0.1), "atempo=0.5,atempo=0.5,atempo=0.5,atempo=0.800000")
+        self.assertEqual(atempo_chain(8.0), "atempo=2.0,atempo=2.0,atempo=2.000000")
+        self.assertEqual(atempo_chain(16.0), "atempo=2.0,atempo=2.0,atempo=2.0,atempo=2.000000")
+
+        details = {
+            "width": 640,
+            "height": 360,
+            "dur": 2.0,
+            "has_video": True,
+            "has_audio": True,
+            "fps": 30.0,
+            "pix_fmt": "yuv420p",
+        }
+        with tempfile.NamedTemporaryFile(suffix=".mp4") as tmp:
+            tmp_path = Path(tmp.name)
+            with (
+                patch("corru_web.timeline.resolve_sample_path", return_value=tmp_path),
+                patch("corru_web.timeline.extract_media_details", return_value=details),
+            ):
+                clip_01 = parse_base_clip("V1 clip 0", {"path": tmp.name, "speed": 0.1})
+                self.assertAlmostEqual(clip_01["speed"], 0.1)
+
+                clip_025 = parse_base_clip("V1 clip 0", {"path": tmp.name, "speed": 0.25})
+                self.assertAlmostEqual(clip_025["speed"], 0.25)
+
+                clip_8 = parse_base_clip("V1 clip 0", {"path": tmp.name, "speed": 8.0})
+                self.assertAlmostEqual(clip_8["speed"], 8.0)
+
+                clip_16 = parse_base_clip("V1 clip 0", {"path": tmp.name, "speed": 16.0})
+                self.assertAlmostEqual(clip_16["speed"], 16.0)
+
+                clip_under = parse_base_clip("V1 clip 0", {"path": tmp.name, "speed": 0.01})
+                self.assertAlmostEqual(clip_under["speed"], 0.05)
+
+                clip_over = parse_base_clip("V1 clip 0", {"path": tmp.name, "speed": 25.0})
+                self.assertAlmostEqual(clip_over["speed"], 16.0)
 
 
 if __name__ == "__main__":

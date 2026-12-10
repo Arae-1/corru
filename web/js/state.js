@@ -25,6 +25,14 @@ export const UNDO_MAX = 50;
 export const MAX_HISTORY = UNDO_MAX;
 export const MIN_SEG_LEN = 0.05;
 export const MIN_CLIP_LEN = 0.05;
+export const CLIP_SPEED_MIN = 0.05;
+export const CLIP_SPEED_MAX = 16.0;
+
+export function normalizeClipSpeed(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return 1.0;
+  return round2(clamp(n, CLIP_SPEED_MIN, CLIP_SPEED_MAX));
+}
 
 export const AUDIO_TRACKS = ["a1", "a2", "a3"];
 export const ALL_TRACKS = ["v2", "v1", "a1", "a2", "a3", "fx"];
@@ -352,19 +360,19 @@ export function setAutosaveReady(ready) {
 export function v1EffDur(c) {
   const seg = Math.max(MIN_CLIP_LEN, (Number(c.out_sec) || 0) - (Number(c.in_sec) || 0));
   const mult = (c.pingpong ? 2 : 1) * (Number(c.repeat) || 1);
-  const spd = clamp(Number(c.speed) || 1, 0.25, 4.0);
+  const spd = normalizeClipSpeed(c.speed);
   return Math.max(MIN_CLIP_LEN, (seg * mult) / spd);
 }
 
 export function v2EffDur(c) {
   const seg = Math.max(MIN_CLIP_LEN, (Number(c.out_sec) || 0) - (Number(c.in_sec) || 0));
-  const spd = clamp(Number(c.speed) || 1, 0.25, 4.0);
+  const spd = normalizeClipSpeed(c.speed);
   return Math.max(MIN_CLIP_LEN, seg / spd);
 }
 
 export function a1EffDur(c) {
   const seg = Math.max(MIN_CLIP_LEN, (Number(c.out_sec) || 0) - (Number(c.in_sec) || 0));
-  const spd = clamp(Number(c.speed) || 1, 0.25, 4.0);
+  const spd = normalizeClipSpeed(c.speed);
   return Math.max(MIN_CLIP_LEN, seg / spd);
 }
 

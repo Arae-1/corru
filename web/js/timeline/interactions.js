@@ -9,6 +9,7 @@ import {
   state,
   MIN_CLIP_LEN,
   MIN_SEG_LEN,
+  normalizeClipSpeed,
   AUDIO_TRACKS,
   ALL_TRACKS,
   isAudioTrack,
@@ -182,7 +183,7 @@ export function rippleShiftDownstreamV1(idx, shift, minCursor) {
 }
 
 function computeSplitSrc(trackType, clip, relTimeline) {
-  const speed = clamp(Number(clip.speed) || 1, 0.25, 4.0);
+  const speed = normalizeClipSpeed(clip.speed);
   const srcSpan = clip.out_sec - clip.in_sec;
   if (srcSpan < MIN_CLIP_LEN * 2) return null;
 

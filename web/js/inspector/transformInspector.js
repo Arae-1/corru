@@ -8,6 +8,7 @@ import {
   state,
   MIN_CLIP_LEN,
   normalizeEase,
+  normalizeClipSpeed,
   v2EffDur,
   interpolateV2Transform,
   toggleClipEarrape,
@@ -17,6 +18,7 @@ import {
 import { snapCoord, snapScale, seekSequenceTo, renderPreviewFrame } from "../playback.js";
 import { renderV2Track } from "../timeline/render.js";
 import { duplicateSelected, deleteSelected, toggleReverseSelected } from "../timeline/interactions.js";
+import { bindSpeedQuickActions, syncSpeedQuickActionsActive } from "./clipInspector.js";
 
 function numOr(val, fallback) {
   const n = Number(val);
@@ -184,6 +186,7 @@ export function renderV2Inspector(clip) {
   if (el("v2-x-input")) el("v2-x-input").value = String(clip.x);
   if (el("v2-y-input")) el("v2-y-input").value = String(clip.y);
   if (el("v2-speed-input")) el("v2-speed-input").value = String(clip.speed);
+  syncSpeedQuickActionsActive("v2-inspector", clip.speed);
   if (el("v2-volume-input")) el("v2-volume-input").value = String(clip.volume);
   if (el("v2-fliph-input")) el("v2-fliph-input").checked = Boolean(clip.flip_h);
   if (el("v2-flipv-input")) el("v2-flipv-input").checked = Boolean(clip.flip_v);
@@ -364,7 +367,7 @@ export function bindTransformInspectorEvents() {
     const c = getV2();
     if (!c) return;
     pushHistory();
-    c.speed = round2(clamp(numOr(el("v2-speed-input").value, 1), 0.25, 4.0));
+    c.speed = normalizeClipSpeed(el("v2-speed-input").value);
     emit("render:all");
   });
   el("v2-volume-input")?.addEventListener("change", () => {
@@ -400,18 +403,9 @@ export function bindTransformInspectorEvents() {
 
   // V2 Quick-Actions
   el("v2-qa-rev")?.addEventListener("click", toggleReverseSelected);
-  el("v2-qa-half")?.addEventListener("click", () => {
-    const c = getV2();
-    if (!c) return;
+  bindSpeedQuickActions("v2-inspector", getV2, (c, spd) => {
     pushHistory();
-    c.speed = 0.5;
-    emit("render:all");
-  });
-  el("v2-qa-double")?.addEventListener("click", () => {
-    const c = getV2();
-    if (!c) return;
-    pushHistory();
-    c.speed = 2.0;
+    c.speed = spd;
     emit("render:all");
   });
   el("v2-qa-earrape")?.addEventListener("click", () => {

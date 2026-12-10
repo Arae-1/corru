@@ -279,8 +279,14 @@
                 </div>
                 <div class="ytp-quick-bar">
                   <button type="button" id="v1-qa-rev" class="btn btn-sm" title="Toggle reverse (R)">Reverse [R]</button>
-                  <button type="button" id="v1-qa-half" class="btn btn-sm" title="Set speed to 0.5x">0.5&times;</button>
-                  <button type="button" id="v1-qa-double" class="btn btn-sm" title="Set speed to 2x">2&times;</button>
+                  <button type="button" class="btn btn-sm" data-speed="0.25" title="Set speed to 0.25x">0.25&times;</button>
+                  <button type="button" id="v1-qa-half" class="btn btn-sm" data-speed="0.5" title="Set speed to 0.5x">0.5&times;</button>
+                  <button type="button" class="btn btn-sm" data-speed="1" title="Reset speed to 1x">1&times;</button>
+                  <button type="button" id="v1-qa-double" class="btn btn-sm" data-speed="2" title="Set speed to 2x">2&times;</button>
+                  <button type="button" class="btn btn-sm" data-speed="4" title="Set speed to 4x">4&times;</button>
+                  <button type="button" class="btn btn-sm" data-speed="8" title="Set speed to 8x">8&times;</button>
+                  <button type="button" class="btn btn-sm" data-speed-mul="0.5" title="Halve current speed (min 0.05x)">&divide;2</button>
+                  <button type="button" class="btn btn-sm" data-speed-mul="2" title="Double current speed (max 16.0x)">&times;2</button>
                   <button type="button" id="v1-qa-stutter" class="btn btn-sm" title="Set repeat to 3x">Stutter 3&times;</button>
                   <button type="button" id="v1-qa-earrape" class="btn btn-sm" title="Toggle Earrape 6.0x (600% overdrive)">Earrape 6.0&times;</button>
                   <button type="button" id="v1-qa-fliph" class="btn btn-sm" title="Toggle horizontal flip">Flip H</button>
@@ -297,7 +303,7 @@
                   </label>
                   <label class="nle-insp-field">
                     <span>Speed</span>
-                    <input type="number" id="v1-speed-input" min="0.25" max="4.0" step="0.05" />
+                    <input type="number" id="v1-speed-input" min="0.05" max="16.0" step="0.05" />
                   </label>
                   <label class="nle-insp-field">
                     <span>Repeat</span>
@@ -325,8 +331,14 @@
                 </div>
                 <div class="ytp-quick-bar">
                   <button type="button" id="v2-qa-rev" class="btn btn-sm" title="Toggle reverse (R)">Reverse [R]</button>
-                  <button type="button" id="v2-qa-half" class="btn btn-sm" title="Set speed to 0.5x">0.5&times;</button>
-                  <button type="button" id="v2-qa-double" class="btn btn-sm" title="Set speed to 2x">2&times;</button>
+                  <button type="button" class="btn btn-sm" data-speed="0.25" title="Set speed to 0.25x">0.25&times;</button>
+                  <button type="button" id="v2-qa-half" class="btn btn-sm" data-speed="0.5" title="Set speed to 0.5x">0.5&times;</button>
+                  <button type="button" class="btn btn-sm" data-speed="1" title="Reset speed to 1x">1&times;</button>
+                  <button type="button" id="v2-qa-double" class="btn btn-sm" data-speed="2" title="Set speed to 2x">2&times;</button>
+                  <button type="button" class="btn btn-sm" data-speed="4" title="Set speed to 4x">4&times;</button>
+                  <button type="button" class="btn btn-sm" data-speed="8" title="Set speed to 8x">8&times;</button>
+                  <button type="button" class="btn btn-sm" data-speed-mul="0.5" title="Halve current speed (min 0.05x)">&divide;2</button>
+                  <button type="button" class="btn btn-sm" data-speed-mul="2" title="Double current speed (max 16.0x)">&times;2</button>
                   <button type="button" id="v2-qa-earrape" class="btn btn-sm" title="Toggle Earrape 6.0x (600% overdrive)">Earrape 6.0&times;</button>
                   <button type="button" id="v2-qa-fliph" class="btn btn-sm" title="Toggle horizontal flip">Flip H</button>
                 </div>
@@ -383,7 +395,7 @@
                   </label>
                   <label class="nle-insp-field">
                     <span>Speed</span>
-                    <input type="number" id="v2-speed-input" min="0.25" max="4.0" step="0.05" />
+                    <input type="number" id="v2-speed-input" min="0.05" max="16.0" step="0.05" />
                   </label>
                   <label class="nle-insp-field">
                     <span>Volume</span>
@@ -420,8 +432,14 @@
                 </div>
                 <div class="ytp-quick-bar">
                   <button type="button" id="a1-qa-rev" class="btn btn-sm" title="Toggle reverse (R)">Reverse [R]</button>
-                  <button type="button" id="a1-qa-half" class="btn btn-sm" title="Set speed to 0.5x">0.5&times;</button>
-                  <button type="button" id="a1-qa-double" class="btn btn-sm" title="Set speed to 2x">2&times;</button>
+                  <button type="button" class="btn btn-sm" data-speed="0.25" title="Set speed to 0.25x">0.25&times;</button>
+                  <button type="button" id="a1-qa-half" class="btn btn-sm" data-speed="0.5" title="Set speed to 0.5x">0.5&times;</button>
+                  <button type="button" class="btn btn-sm" data-speed="1" title="Reset speed to 1x">1&times;</button>
+                  <button type="button" id="a1-qa-double" class="btn btn-sm" data-speed="2" title="Set speed to 2x">2&times;</button>
+                  <button type="button" class="btn btn-sm" data-speed="4" title="Set speed to 4x">4&times;</button>
+                  <button type="button" class="btn btn-sm" data-speed="8" title="Set speed to 8x">8&times;</button>
+                  <button type="button" class="btn btn-sm" data-speed-mul="0.5" title="Halve current speed (min 0.05x)">&divide;2</button>
+                  <button type="button" class="btn btn-sm" data-speed-mul="2" title="Double current speed (max 16.0x)">&times;2</button>
                   <button type="button" id="a1-qa-earrape" class="btn btn-sm" title="Toggle Earrape 6.0x (600% overdrive)">Earrape 6.0&times;</button>
                 </div>
                 <div class="insp-grid">
@@ -439,7 +457,7 @@
                   </label>
                   <label class="nle-insp-field">
                     <span>Speed</span>
-                    <input type="number" id="a1-speed-input" min="0.25" max="4.0" step="0.05" />
+                    <input type="number" id="a1-speed-input" min="0.05" max="16.0" step="0.05" />
                   </label>
                   <label class="nle-insp-field">
                     <span>Volume</span>
@@ -671,8 +689,11 @@
                   <button type="button" id="ytp-pingpong-btn" class="btn btn-sm">Ping-Pong</button>
                   <button type="button" id="ytp-reverse-btn" class="btn btn-sm">Reverse</button>
                   <button type="button" id="ytp-earrape-btn" class="btn btn-sm" title="Toggle Earrape 6.0x (600% overdrive)">Earrape 6.0&times;</button>
+                  <button type="button" id="ytp-quarter-btn" class="btn btn-sm">0.25&times; Slow</button>
                   <button type="button" id="ytp-half-btn" class="btn btn-sm">0.5&times; Slow</button>
                   <button type="button" id="ytp-fast-btn" class="btn btn-sm">2.0&times; Fast</button>
+                  <button type="button" id="ytp-fast4-btn" class="btn btn-sm">4.0&times; Fast</button>
+                  <button type="button" id="ytp-fast8-btn" class="btn btn-sm">8.0&times; Hyper</button>
                   <button type="button" id="ytp-fliph-btn" class="btn btn-sm">Flip H</button>
                   <button type="button" id="ytp-mute-btn" class="btn btn-sm">Mute</button>
                   <button type="button" id="ytp-split-btn" class="btn btn-sm">Split at Playhead</button>
@@ -710,7 +731,7 @@
                 <div class="ytp-override-grid">
                   <label class="nle-insp-field">
                     <span>Speed</span>
-                    <input type="number" id="ytp-clip-speed" min="0.25" max="4.0" step="0.05" />
+                    <input type="number" id="ytp-clip-speed" min="0.05" max="16.0" step="0.05" />
                   </label>
                   <label class="nle-insp-field">
                     <span>Repeat</span>

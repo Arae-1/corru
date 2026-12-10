@@ -9,6 +9,7 @@ import {
   state,
   SNAP_STORAGE_KEY,
   LIVE_FX_STORAGE_KEY,
+  normalizeClipSpeed,
   isAudioTrack,
   undo,
   redo,
@@ -190,7 +191,7 @@ function expandTargetV1Repeats() {
   const clip = sel || state.v1.find((c) => {
     const start = Math.max(0, Number(c.timeline_start) || 0);
     const passes = (c.pingpong ? 2 : 1) * Math.max(1, Math.round(Number(c.repeat) || 1));
-    const dur = (((Number(c.out_sec) || 0) - (Number(c.in_sec) || 0)) / Math.max(0.25, Number(c.speed) || 1)) * passes;
+    const dur = (((Number(c.out_sec) || 0) - (Number(c.in_sec) || 0)) / normalizeClipSpeed(c.speed)) * passes;
     return state.playheadSec >= start - 0.02 && state.playheadSec <= start + dur + 0.02;
   }) || state.v1[0] || null;
   if (clip) expandV1Repeats(clip.id);
