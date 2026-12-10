@@ -37,20 +37,31 @@ import {
 
 const V1_ONLY_YTP_MODES = new Set(["stutter3", "stutter4", "pingpong"]);
 const VIDEO_ONLY_YTP_MODES = new Set(["fliph"]);
+const YTP_SPEED_MODES = {
+  quarter: 0.25,
+  half: 0.5,
+  fast: 2.0,
+  fast4: 4.0,
+  fast8: 8.0,
+};
 const ALL_YTP_MODES = new Set([
   "stutter3",
   "stutter4",
   "pingpong",
   "reverse",
   "earrape",
-  "half",
-  "fast",
+  ...Object.keys(YTP_SPEED_MODES),
   "fliph",
   "mute",
 ]);
 
 function getYtpModeUnsupportedReason(mode, trackType = "v1") {
-  if (!ALL_YTP_MODES.has(mode)) {
+  const isCustomSpeed =
+    typeof mode === "string" &&
+    mode.startsWith("speed:") &&
+    Number.isFinite(Number(mode.slice(6))) &&
+    Number(mode.slice(6)) > 0;
+  if (!isCustomSpeed && !ALL_YTP_MODES.has(mode)) {
     return `Unsupported YTP action: ${mode}`;
   }
   if (trackType !== "v1" && V1_ONLY_YTP_MODES.has(mode)) {
@@ -61,14 +72,6 @@ function getYtpModeUnsupportedReason(mode, trackType = "v1") {
   }
   return null;
 }
-
-const YTP_SPEED_MODES = {
-  quarter: 0.25,
-  half: 0.5,
-  fast: 2.0,
-  fast4: 4.0,
-  fast8: 8.0,
-};
 
 export function applyYtpModeToClip(clip, mode, trackType = "v1") {
   if (!clip) return { ok: false, reason: "No target clip" };
