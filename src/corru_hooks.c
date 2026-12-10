@@ -897,12 +897,12 @@ int sws_scale(struct SwsContext *c, const uint8_t *const srcSlice[],
     int out_h = real_sws_scale(c, srcSlice, srcStride, srcSliceY, srcSliceH, dst, dstStride);
     if (out_h <= 0 || !dst || !dstStride) return out_h;
 
+    atomic_store_explicit(&g_sws_active, 1, memory_order_relaxed);
     if (!atomic_load_explicit(&g_video_pts_seen, memory_order_relaxed)) {
         corru_update_video_time(AV_NOPTS_VALUE, (AVRational){0, 0});
     }
     const CorruConfig *cfg = corru_active_cfg(atomic_load_explicit(&g_cur_video_sec, memory_order_relaxed));
     if (video_hooks_enabled(cfg)) {
-        atomic_store_explicit(&g_sws_active, 1, memory_order_relaxed);
         int dst_w = 0, dst_h = 0, dst_fmt = AV_PIX_FMT_NONE;
         if (!lookup_sws(c, &dst_w, &dst_h, &dst_fmt)) {
             dst_w = 0;
@@ -949,10 +949,10 @@ int swr_convert(struct SwrContext *s, uint8_t *const *out, int out_count,
         int channels = 0;
         int rate = 48000;
         if (lookup_swr(s, &fmt, &channels, &rate)) {
+            atomic_store(&g_swr_active, 1);
             double t_sec = corru_update_audio_time(ret, rate);
             const CorruConfig *cfg = corru_active_cfg(t_sec);
             if (audio_hooks_enabled(cfg)) {
-                atomic_store(&g_swr_active, 1);
                 corru_apply_audio_buffers(cfg, out, ret, fmt, channels);
             }
         }
@@ -967,11 +967,11 @@ int swr_convert_frame(struct SwrContext *swr, AVFrame *output, const AVFrame *in
     int ret = real_swr_convert_frame(swr, output, input);
     if (ret >= 0 && output && output->nb_samples > 0 &&
         output->ch_layout.nb_channels > 0) {
+        atomic_store(&g_swr_active, 1);
         int rate = output->sample_rate > 0 ? output->sample_rate : 48000;
         double t_sec = corru_update_audio_time(output->nb_samples, rate);
         const CorruConfig *cfg = corru_active_cfg(t_sec);
         if (audio_hooks_enabled(cfg)) {
-            atomic_store(&g_swr_active, 1);
             uint8_t *const *adata = output->extended_data ? output->extended_data : output->data;
             corru_apply_audio_buffers(cfg, adata, output->nb_samples,
                                       (enum AVSampleFormat)output->format,
@@ -1035,8 +1035,24 @@ int avcodec_send_frame(AVCodecContext *avctx, const AVFrame *frame) {
         t_sec = corru_update_video_time(frame->pts, tb);
     } else if (frame->nb_samples > 0 && frame->width == 0) {
         if (!atomic_load(&g_swr_active)) {
-            int sr = frame->sample_rate > 0 ? frame->sample_rate : (avctx ? avctx->sample_rate : 48000);
-            t_sec = corru_update_audio_time(frame->nb_samples, sr);
+            int sr = frame->sample_rate > 0 ? frame->sample_rate
+                                            : ((avctx && avctx->sample_rate > 0) ? avctx->sample_rate : 48000);
+            AVRational tb = (frame->time_base.den > 0 && frame->time_base.num > 0)
+                                ? frame->time_base
+                                : ((avctx && avctx->time_base.den > 0 && avctx->time_base.num > 0)
+                                       ? avctx->time_base
+                                       : (AVRational){1, sr});
+            if (frame->pts != AV_NOPTS_VALUE && tb.den > 0 && tb.num > 0) {
+                double pts_sec = (double)frame->pts * (double)tb.num / (double)tb.den;
+                if (pts_sec >= 0.0) {
+                    t_sec = pts_sec;
+                    atomic_store_explicit(&g_cur_audio_sec, t_sec, memory_order_relaxed);
+                } else {
+                    t_sec = corru_update_audio_time(frame->nb_samples, sr);
+                }
+            } else {
+                t_sec = corru_update_audio_time(frame->nb_samples, sr);
+            }
         } else {
             t_sec = atomic_load(&g_cur_audio_sec);
         }
