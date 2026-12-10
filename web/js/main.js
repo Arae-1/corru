@@ -3,7 +3,7 @@
  * 6 accent themes, Friendly Names, ELF & Codec controls, drag-drop upload, and init().
  */
 
-import { el, formatBytes, setStatus, showToast, showConfirm } from "./dom.js";
+import { el, round2, formatBytes, setStatus, showToast, showConfirm } from "./dom.js";
 import { on } from "./bus.js";
 import {
   state,
@@ -11,6 +11,8 @@ import {
   LIVE_FX_STORAGE_KEY,
   normalizeClipSpeed,
   isAudioTrack,
+  v1EffDur,
+  sortV1,
   undo,
   redo,
   pushHistory,
@@ -526,12 +528,27 @@ function wireEventBus() {
     jumpToV1Clip,
     splitAtPlayhead,
     joinSelectedClip,
+    closeV1Gaps: () => {
+      if (state.v1.length === 0) return;
+      pushHistory();
+      sortV1();
+      let cursor = 0;
+      for (const c of state.v1) {
+        c.timeline_start = round2(cursor);
+        cursor += v1EffDur(c);
+      }
+      renderAll();
+    },
     toggleMoshSeam,
     toggleReverseSelected,
     toggleMuteSelected,
     toggleFlipHSelected,
     toggleFlipVSelected,
     addFxSegment,
+    selectGlobalFx: () => {
+      selectItem(null, null);
+      switchDockTab("hooks");
+    },
     addYtpMarkerAt: (t) => addYtpMarkerWithRange(t),
     deleteYtpMarkerAtPlayhead: deleteYtpMarkerFromPlayhead,
     jumpToYtpMarker,
@@ -545,8 +562,13 @@ function wireEventBus() {
       applyLiveFxState(!state.liveFx);
       renderPreviewFrame();
     },
+    toggleSyncAB,
     toggleSnap: () => applySnapState(!state.snap, true, true),
     adjustTimelineZoom: (factor) => setTimelineZoom(state.zoom * factor),
+    resetTimelineZoom: () => {
+      setTimelineZoom(1.0);
+      renderTimeline();
+    },
     promptAndSaveProject,
     duplicateSelected,
     deleteSelected,

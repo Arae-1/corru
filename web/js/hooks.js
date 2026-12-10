@@ -485,25 +485,30 @@ export function deleteGlobalKeyframeAtPlayhead() {
 }
 
 export function jumpToGlobalKeyframe(dir) {
-  if (!Array.isArray(state.globalKeyframes) || state.globalKeyframes.length === 0) return;
+  if (!Array.isArray(state.globalKeyframes) || state.globalKeyframes.length === 0) return false;
   const kfs = state.globalKeyframes;
   let target = null;
   if (dir < 0) {
     for (let i = kfs.length - 1; i >= 0; i--) {
-      if (kfs[i].t < state.playheadSec - 0.05) {
+      if (kfs[i].t < state.playheadSec - 0.02) {
         target = kfs[i];
         break;
       }
     }
+    if (!target) target = kfs[0];
   } else {
     for (let i = 0; i < kfs.length; i++) {
-      if (kfs[i].t > state.playheadSec + 0.05) {
+      if (kfs[i].t > state.playheadSec + 0.02) {
         target = kfs[i];
         break;
       }
     }
+    if (!target) target = kfs[kfs.length - 1];
   }
-  if (target) emit("playhead:seek", target.t);
+  if (!target) return false;
+  emit("playhead:seek", target.t);
+  emit("render:all");
+  return true;
 }
 
 export function loadHooksIntoUI(hooks, forceDisable = false) {

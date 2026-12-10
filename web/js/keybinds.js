@@ -5,7 +5,7 @@
 
 import { el } from "./dom.js";
 import { state, totalDuration, undo, redo } from "./state.js";
-import { addOrUpdateGlobalKeyframe, deleteGlobalKeyframeAtPlayhead } from "./hooks.js";
+import { addOrUpdateGlobalKeyframe, deleteGlobalKeyframeAtPlayhead, jumpToGlobalKeyframe } from "./hooks.js";
 
 export const KEYBINDS_STORAGE_KEY = "corru_keybinds";
 
@@ -25,13 +25,18 @@ export const KEYBIND_DEFS = [
   { id: "next_clip", label: "Next V1 Clip", defaultCombo: "BracketRight" },
   { id: "split", label: "Split at Playhead", defaultCombo: "KeyS" },
   { id: "join_next", label: "Join with Next", defaultCombo: "KeyJ" },
+  { id: "join_prev", label: "Join with Previous", defaultCombo: "Shift+KeyJ" },
+  { id: "close_gaps", label: "Close V1 Gaps", defaultCombo: "KeyC" },
   { id: "mosh_seam", label: "Toggle Datamosh Seam", defaultCombo: "KeyM" },
   { id: "reverse", label: "Toggle Reverse", defaultCombo: "KeyR" },
   { id: "mute", label: "Toggle Mute", defaultCombo: "KeyU" },
   { id: "flip_h", label: "Toggle Flip H", defaultCombo: "KeyH" },
   { id: "add_fx", label: "Add FX Segment", defaultCombo: "KeyF" },
+  { id: "select_global_fx", label: "Select Global FX", defaultCombo: "KeyG" },
   { id: "add_keyframe", label: "Add Global Keyframe", defaultCombo: "KeyK" },
   { id: "delete_keyframe", label: "Delete Keyframe at Playhead", defaultCombo: "Shift+KeyK" },
+  { id: "prev_keyframe", label: "Previous Global Keyframe", defaultCombo: "Ctrl+BracketLeft" },
+  { id: "next_keyframe", label: "Next Global Keyframe", defaultCombo: "Ctrl+BracketRight" },
   { id: "add_ytp_marker", label: "Add YTP Keyframe", defaultCombo: "KeyY" },
   { id: "del_ytp_marker", label: "Delete YTP Keyframe at Playhead", defaultCombo: "Shift+KeyY" },
   { id: "prev_ytp_marker", label: "Previous YTP Keyframe", defaultCombo: "Alt+BracketLeft" },
@@ -42,10 +47,12 @@ export const KEYBIND_DEFS = [
   { id: "ytp_expand", label: "Expand Repeats into Clips", defaultCombo: "Shift+KeyE" },
   { id: "toggle_loop", label: "Toggle Loop Playback", defaultCombo: "KeyL" },
   { id: "toggle_live_fx", label: "Toggle Live-FX Preview", defaultCombo: "Shift+KeyF" },
+  { id: "toggle_sync_ab", label: "Toggle Sync A/B Compare", defaultCombo: "KeyB" },
   { id: "toggle_snap", label: "Toggle Timeline Snap", defaultCombo: "KeyN" },
   { id: "toggle_flip_v", label: "Toggle Flip V", defaultCombo: "KeyV" },
   { id: "zoom_in", label: "Timeline Zoom In", defaultCombo: "Equal" },
   { id: "zoom_out", label: "Timeline Zoom Out", defaultCombo: "Minus" },
+  { id: "zoom_reset", label: "Reset Timeline Zoom", defaultCombo: "Digit0" },
   { id: "save_project", label: "Save Project", defaultCombo: "Ctrl+KeyS" },
   { id: "dock_inspector", label: "Dock: Inspector", defaultCombo: "Digit1" },
   { id: "dock_hooks", label: "Dock: Hooks", defaultCombo: "Digit2" },
@@ -69,12 +76,14 @@ const actionCallbacks = {
   jumpToV1Clip: () => {},
   splitAtPlayhead: () => {},
   joinSelectedClip: () => {},
+  closeV1Gaps: () => {},
   toggleMoshSeam: () => {},
   toggleReverseSelected: () => {},
   toggleMuteSelected: () => {},
   toggleFlipHSelected: () => {},
   toggleFlipVSelected: () => {},
   addFxSegment: () => {},
+  selectGlobalFx: () => {},
   addYtpMarkerAt: () => {},
   deleteYtpMarkerAtPlayhead: () => {},
   jumpToYtpMarker: () => {},
@@ -82,8 +91,10 @@ const actionCallbacks = {
   expandV1Repeats: () => {},
   toggleLoop: () => {},
   toggleLiveFx: () => {},
+  toggleSyncAB: () => {},
   toggleSnap: () => {},
   adjustTimelineZoom: () => {},
+  resetTimelineZoom: () => {},
   promptAndSaveProject: () => {},
   duplicateSelected: () => {},
   deleteSelected: () => {},
@@ -344,6 +355,12 @@ export function runKeybindAction(actionId) {
     case "join_next":
       actionCallbacks.joinSelectedClip("next");
       break;
+    case "join_prev":
+      actionCallbacks.joinSelectedClip("prev");
+      break;
+    case "close_gaps":
+      actionCallbacks.closeV1Gaps();
+      break;
     case "mosh_seam":
       actionCallbacks.toggleMoshSeam();
       break;
@@ -362,11 +379,20 @@ export function runKeybindAction(actionId) {
     case "add_fx":
       actionCallbacks.addFxSegment();
       break;
+    case "select_global_fx":
+      actionCallbacks.selectGlobalFx();
+      break;
     case "add_keyframe":
       addOrUpdateGlobalKeyframe();
       break;
     case "delete_keyframe":
       deleteGlobalKeyframeAtPlayhead();
+      break;
+    case "prev_keyframe":
+      jumpToGlobalKeyframe(-1);
+      break;
+    case "next_keyframe":
+      jumpToGlobalKeyframe(1);
       break;
     case "add_ytp_marker":
       actionCallbacks.addYtpMarkerAt(state.playheadSec);
@@ -398,6 +424,9 @@ export function runKeybindAction(actionId) {
     case "toggle_live_fx":
       actionCallbacks.toggleLiveFx();
       break;
+    case "toggle_sync_ab":
+      actionCallbacks.toggleSyncAB();
+      break;
     case "toggle_snap":
       actionCallbacks.toggleSnap();
       break;
@@ -406,6 +435,9 @@ export function runKeybindAction(actionId) {
       break;
     case "zoom_out":
       actionCallbacks.adjustTimelineZoom(1 / 1.25);
+      break;
+    case "zoom_reset":
+      actionCallbacks.resetTimelineZoom();
       break;
     case "save_project":
       actionCallbacks.promptAndSaveProject();
