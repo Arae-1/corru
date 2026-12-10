@@ -103,6 +103,7 @@ typedef struct {
     int is_none;
     int ease_mode;
     int has_ramp;
+    int has_intensity;
     CorruConfig cfg;
     CorruSegField overrides[CORRU_MAX_SEG_FIELDS];
     int num_overrides;

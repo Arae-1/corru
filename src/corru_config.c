@@ -146,6 +146,10 @@ static void corru_parse_segments(const char *env_str) {
                 const CorruFieldMeta *f = corru_find_field(kv);
                 if (!f) continue;
 
+                if (strcmp(kv, "intensity") == 0) {
+                    seg->has_intensity = 1;
+                }
+
                 v_start = clamp_d(v_start, f->lo, f->hi);
                 v_end = clamp_d(v_end, f->lo, f->hi);
                 double *base_ptr = (double *)((char *)&seg->cfg + f->offset);
@@ -270,6 +274,9 @@ const CorruConfig *corru_active_cfg(double t_sec) {
     CorruConfig seg_tmp;
     CorruConfig out = g_cfg;
     int matched = 0;
+    int any_explicit_intensity = 0;
+    int any_implicit_active = 0;
+    double max_explicit_intensity = 0.0;
     const size_t n_fields = sizeof(g_corru_fields) / sizeof(g_corru_fields[0]);
 
     for (int i = 0; i < g_num_segments; i++) {
@@ -279,7 +286,11 @@ const CorruConfig *corru_active_cfg(double t_sec) {
         }
         matched = 1;
         if (seg->is_none) {
-            continue;
+            memset(&tls_cfg, 0, sizeof(tls_cfg));
+            tls_cfg.seed = g_cfg.seed;
+            tls_cfg.verbose = g_cfg.verbose;
+            tls_cfg.mosh_cut = -1.0;
+            return &tls_cfg;
         }
         const CorruConfig *sc = eval_segment(seg, t_sec, &seg_tmp);
         if (sc->seed != g_cfg.seed) {
@@ -303,13 +314,38 @@ const CorruConfig *corru_active_cfg(double t_sec) {
                 }
             }
         }
-        if (seg_has_active && sc->intensity > out.intensity) {
-            out.intensity = sc->intensity;
+        if (seg_has_active) {
+            if (seg->has_intensity) {
+                if (!any_explicit_intensity || sc->intensity > max_explicit_intensity) {
+                    max_explicit_intensity = sc->intensity;
+                }
+                any_explicit_intensity = 1;
+            } else {
+                any_implicit_active = 1;
+            }
         }
     }
 
     if (!matched) {
         return &g_cfg;
+    }
+    if (any_explicit_intensity) {
+        int g_has_active = 0;
+        for (size_t f = 0; f < n_fields; f++) {
+            size_t off = g_corru_fields[f].offset;
+            if (off == offsetof(CorruConfig, intensity) || off == offsetof(CorruConfig, mosh_cut)) {
+                continue;
+            }
+            if (*(const double *)((const char *)&g_cfg + off) > 0.0) {
+                g_has_active = 1;
+                break;
+            }
+        }
+        if (!any_implicit_active && !g_has_active) {
+            out.intensity = max_explicit_intensity;
+        } else if (max_explicit_intensity > out.intensity) {
+            out.intensity = max_explicit_intensity;
+        }
     }
     tls_cfg = out;
     return &tls_cfg;

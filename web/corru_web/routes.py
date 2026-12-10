@@ -831,6 +831,12 @@ class CorruHandler(BaseHTTPRequestHandler):
             except (TypeError, ValueError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid segments: {exc}"})
                 return
+            if (
+                segments_str
+                and isinstance(body.get("global_keyframes"), list)
+                and len(body.get("global_keyframes")) > 0
+            ):
+                hooks = {"intensity": 0.0}
 
         job_id = uuid.uuid4().hex[:12]
         with JOBS_LOCK:

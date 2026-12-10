@@ -225,7 +225,10 @@ export function getSelectedFxSegment() {
 
 export function getActiveTargetHooks() {
   const seg = getSelectedFxSegment();
-  return seg ? seg.hooks : state.globalHooks;
+  if (seg) return seg.hooks;
+  return Array.isArray(state.globalKeyframes) && state.globalKeyframes.length >= 1
+    ? interpolateGlobalKeyframes(state.playheadSec)
+    : state.globalHooks;
 }
 
 export function countActiveHooks(hooks) {
@@ -914,8 +917,33 @@ export function getEffectiveHooksAtTime(t) {
       : cloneHooks(state.globalHooks);
 
   const matching = (state.segments || []).filter((s) => t >= s.start && t <= s.end);
+  if (matching.some((s) => s.mode === "none")) {
+    return createDefaultHooks(1.0);
+  }
   for (const seg of matching) {
-    if (seg.mode === "none" || seg.mode !== "custom") continue;
+    let segHooks = null;
+    if (seg.mode === "custom") {
+      segHooks = seg.hooks || {};
+    } else if (seg.mode === "preset" && seg.preset && state.presets?.[seg.preset]) {
+      const p = state.presets[seg.preset];
+      if (p.use_hooks === false) {
+        return createDefaultHooks(1.0);
+      }
+      const rawIntensity = p.hooks
+        ? (p.hooks.intensity !== undefined ? p.hooks.intensity : p.hooks.CORRU_INTENSITY)
+        : undefined;
+      segHooks = createDefaultHooks(rawIntensity !== undefined ? Number(rawIntensity) : 1.0);
+      if (p.hooks) {
+        for (const [k, v] of Object.entries(p.hooks)) {
+          const normKey = k.replace(/^CORRU_/, "").toLowerCase();
+          if (normKey in segHooks) segHooks[normKey] = Number(v);
+        }
+      }
+      if (seg.intensity !== undefined && seg.intensity !== null) {
+        segHooks.intensity = Number(seg.intensity);
+      }
+    }
+    if (!segHooks) continue;
     const segLen = Math.max(0.0001, seg.end - seg.start);
     let fi = Math.max(0, Number(seg.fade_in) || 0);
     let fo = Math.max(0, Number(seg.fade_out) || 0);
@@ -931,7 +959,7 @@ export function getEffectiveHooksAtTime(t) {
       env = clamp((seg.end - t) / fo, 0, 1);
     }
     let segHasActive = false;
-    for (const [k, v] of Object.entries(seg.hooks || {})) {
+    for (const [k, v] of Object.entries(segHooks)) {
       if (k === "intensity") continue;
       const segVal = (Number(v) || 0) * env;
       if (segVal > 0) {
@@ -939,8 +967,8 @@ export function getEffectiveHooksAtTime(t) {
         out[k] = Math.max(Number(out[k]) || 0, segVal);
       }
     }
-    if (segHasActive && seg.hooks && seg.hooks.intensity !== undefined) {
-      out.intensity = Math.max(Number(out.intensity) || 0, Number(seg.hooks.intensity) || 0);
+    if (segHasActive && segHooks.intensity !== undefined) {
+      out.intensity = Math.max(Number(out.intensity) || 0, Number(segHooks.intensity) || 0);
     }
   }
   return out;

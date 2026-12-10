@@ -161,8 +161,13 @@ def _requires_premuxed_input(
         if val is not None and float(val) > 0.0:
             return True
     if segments_str:
+        presets = json.loads(PRESETS_PATH.read_text(encoding="utf-8")) if PRESETS_PATH.exists() else {}
+        try:
+            expanded = expand_segments_spec(segments_str, presets)
+        except ValueError:
+            expanded = segments_str
         for key in _PREMUX_HOOKS:
-            if key in segments_str:
+            if key in expanded:
                 return True
     return False
 

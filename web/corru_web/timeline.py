@@ -99,7 +99,7 @@ def serialize_segments(
             ease_val = "linear"
         raw_kfs.append((t_val, kf_hooks, ease_val))
 
-    if len(raw_kfs) <= 1 and len(raw_segments) == 0:
+    if not raw_kfs and not raw_segments:
         return ""
 
     explicit_segs: list[tuple[float, float, str]] = []

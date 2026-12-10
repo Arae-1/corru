@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+import ctypes
+import json
+import os
 import sys
 import tempfile
 import unittest
@@ -13,6 +16,7 @@ WEB_DIR = REPO_ROOT / "web"
 if str(WEB_DIR) not in sys.path:
     sys.path.insert(0, str(WEB_DIR))
 
+from corru_web.jobs import _requires_premuxed_input  # noqa: E402
 from corru_web.timeline import (  # noqa: E402
     atempo_chain,
     build_audio_prep_chain,
@@ -222,6 +226,98 @@ class TestTimeline(unittest.TestCase):
         parts = spec.split(";")
         self.assertIn("0-4:audio_crush=0~0.8", parts)
         self.assertIn("1-3:chroma_shift=0.6", parts)
+
+    def test_serialize_segments_single_global_keyframe_emits_flat_span(self) -> None:
+        global_keyframes = [
+            {"t": 0.0, "hooks": {"audio_crush": 0.7}, "ease": "linear"},
+        ]
+        spec = serialize_segments([], {}, global_keyframes=global_keyframes, total_dur=4.0)
+        self.assertEqual(spec, "0-4:audio_crush=0.7")
+
+    def test_requires_premuxed_input_expands_preset_segments(self) -> None:
+        presets = {
+            "bitstream-rot": {
+                "use_hooks": True,
+                "hooks": {"CORRU_NAL_SMASH": 0.6},
+            },
+            "clean": {
+                "use_hooks": False,
+                "hooks": {"CORRU_NAL_SMASH": 0.9},
+            },
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8") as tmp:
+            json.dump(presets, tmp)
+            tmp.flush()
+            with patch("corru_web.jobs.PRESETS_PATH", Path(tmp.name)):
+                self.assertTrue(
+                    _requires_premuxed_input(
+                        True, {}, "0-2:preset=bitstream-rot", None, None, False
+                    )
+                )
+                self.assertFalse(
+                    _requires_premuxed_input(
+                        True, {}, "0-2:preset=clean", None, None, False
+                    )
+                )
+
+    def test_corru_active_cfg_none_segment_suppresses_g_cfg_and_ramps(self) -> None:
+        lib_path = REPO_ROOT / "build" / "libcorru.so"
+        if not lib_path.exists():
+            self.skipTest("build/libcorru.so not built")
+
+        hook_fields = [
+            "chroma_shift", "luma_quant", "color_matrix", "slice_jitter",
+            "temporal_echo", "bitplane_rot", "block_scramble", "scanline_tear",
+            "frame_chaos", "header_pts", "header_meta", "audio_drift",
+            "audio_crush", "audio_stutter", "audio_feedback", "audio_fold",
+            "audio_stereo", "audio_pitch", "packet_nibble", "chroma_swap",
+            "feedback_trail", "edge_ring", "pixel_melt", "interlace_hell",
+            "audio_robot", "audio_reverse", "audio_clip", "demux_rot",
+            "decode_skip", "nal_smash", "ref_desync", "bitstream_chop",
+            "mem_poison", "datamosh",
+        ]
+
+        class CorruConfig(ctypes.Structure):
+            _fields_ = (
+                [("seed", ctypes.c_uint64), ("intensity", ctypes.c_double)]
+                + [(f, ctypes.c_double) for f in hook_fields]
+                + [("mosh_cut", ctypes.c_double), ("verbose", ctypes.c_int)]
+            )
+
+        lib = ctypes.CDLL(str(lib_path))
+        lib.corru_init_config.argtypes = []
+        lib.corru_init_config.restype = None
+        lib.corru_active_cfg.argtypes = [ctypes.c_double]
+        lib.corru_active_cfg.restype = ctypes.POINTER(CorruConfig)
+
+        prev_crush = os.environ.get("CORRU_AUDIO_CRUSH")
+        prev_segs = os.environ.get("CORRU_SEGMENTS")
+        try:
+            os.environ["CORRU_AUDIO_CRUSH"] = "0.8"
+            os.environ["CORRU_SEGMENTS"] = "0-4:audio_crush=0~0.8;1-2:none"
+            lib.corru_init_config()
+
+            cfg_before = lib.corru_active_cfg(0.5).contents
+            self.assertAlmostEqual(cfg_before.audio_crush, 0.8)
+
+            cfg_none = lib.corru_active_cfg(1.5).contents
+            for f in hook_fields:
+                self.assertEqual(getattr(cfg_none, f), 0.0, msg=f"expected {f} == 0.0")
+            self.assertEqual(cfg_none.mosh_cut, -1.0)
+            self.assertEqual(cfg_none.seed, 0x434F525255)
+
+            cfg_after = lib.corru_active_cfg(2.5).contents
+            self.assertAlmostEqual(cfg_after.audio_crush, 0.8)
+        finally:
+            if prev_crush is None:
+                os.environ.pop("CORRU_AUDIO_CRUSH", None)
+            else:
+                os.environ["CORRU_AUDIO_CRUSH"] = prev_crush
+            if prev_segs is None:
+                os.environ.pop("CORRU_SEGMENTS", None)
+            else:
+                os.environ["CORRU_SEGMENTS"] = prev_segs
+            lib.corru_init_config()
 
 
 if __name__ == "__main__":
