@@ -908,36 +908,42 @@ export function applyPreset(name) {
 export function getEffectiveHooksAtTime(t) {
   const useHooksEl = el("use-hooks-input");
   if (!useHooksEl || !useHooksEl.checked) return null;
-  const seg = state.segments.find((s) => t >= s.start && t <= s.end);
-  if (seg) {
-    if (seg.mode === "none") return null;
-    if (seg.mode === "custom") {
-      const segLen = Math.max(0.0001, seg.end - seg.start);
-      let fi = Math.max(0, Number(seg.fade_in) || 0);
-      let fo = Math.max(0, Number(seg.fade_out) || 0);
-      if (fi + fo > segLen) {
-        const scale = segLen / (fi + fo);
-        fi *= scale;
-        fo *= scale;
+  const out =
+    Array.isArray(state.globalKeyframes) && state.globalKeyframes.length >= 1
+      ? cloneHooks(interpolateGlobalKeyframes(t))
+      : cloneHooks(state.globalHooks);
+
+  const matching = (state.segments || []).filter((s) => t >= s.start && t <= s.end);
+  for (const seg of matching) {
+    if (seg.mode === "none" || seg.mode !== "custom") continue;
+    const segLen = Math.max(0.0001, seg.end - seg.start);
+    let fi = Math.max(0, Number(seg.fade_in) || 0);
+    let fo = Math.max(0, Number(seg.fade_out) || 0);
+    if (fi + fo > segLen) {
+      const scale = segLen / (fi + fo);
+      fi *= scale;
+      fo *= scale;
+    }
+    let env = 1;
+    if (fi > 0 && t < seg.start + fi) {
+      env = clamp((t - seg.start) / fi, 0, 1);
+    } else if (fo > 0 && t > seg.end - fo) {
+      env = clamp((seg.end - t) / fo, 0, 1);
+    }
+    let segHasActive = false;
+    for (const [k, v] of Object.entries(seg.hooks || {})) {
+      if (k === "intensity") continue;
+      const segVal = (Number(v) || 0) * env;
+      if (segVal > 0) {
+        segHasActive = true;
+        out[k] = Math.max(Number(out[k]) || 0, segVal);
       }
-      let env = 1;
-      if (fi > 0 && t < seg.start + fi) {
-        env = clamp((t - seg.start) / fi, 0, 1);
-      } else if (fo > 0 && t > seg.end - fo) {
-        env = clamp((seg.end - t) / fo, 0, 1);
-      }
-      if (env >= 0.9999) return seg.hooks;
-      const scaled = {};
-      for (const [k, v] of Object.entries(seg.hooks || {})) {
-        scaled[k] = k === "intensity" ? v : (Number(v) || 0) * env;
-      }
-      return scaled;
+    }
+    if (segHasActive && seg.hooks && seg.hooks.intensity !== undefined) {
+      out.intensity = Math.max(Number(out.intensity) || 0, Number(seg.hooks.intensity) || 0);
     }
   }
-  if (Array.isArray(state.globalKeyframes) && state.globalKeyframes.length >= 1) {
-    return interpolateGlobalKeyframes(t);
-  }
-  return state.globalHooks;
+  return out;
 }
 
 export const getActiveHooksAtTime = getEffectiveHooksAtTime;

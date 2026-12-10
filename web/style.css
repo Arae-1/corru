@@ -1005,8 +1005,9 @@ input[type="range"]::-moz-range-thumb {
 }
 
 #sequence-canvas {
-  width: 100%;
-  height: 190px;
+  width: auto;
+  height: auto;
+  max-width: 100%;
   max-height: 240px;
   background: #000000;
   border-radius: var(--radius);
@@ -3177,7 +3178,6 @@ input[type="range"]::-moz-range-thumb {
     height: 100%;
   }
 
-  #sequence-canvas,
   .player-card video {
     flex: 1;
     min-height: 0;
@@ -3187,6 +3187,7 @@ input[type="range"]::-moz-range-thumb {
     object-fit: contain;
   }
 
+  #sequence-canvas,
   #output-player-card #output-video {
     flex: 0 1 auto;
     width: auto;

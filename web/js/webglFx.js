@@ -1,9 +1,12 @@
 /**
  * WebGL2 Live-FX Renderer with automatic 2D Canvas fallback.
  *
- * Replaces the CPU getImageData/putImageData pixel loop for real-time preview
- * of Corru's visual glitch/corruption hooks using GPU fragment shaders and
- * ping-pong framebuffers for temporal effects.
+ * Aligns real-time browser preview with Corru's C DSP in src/corru_dsp.c,
+ * src/corru_hooks.c, and src/corru_internal.h:
+ * - fast_corru_eff strength curve
+ * - YUV-space plane separation (Y-only vs U/V-only vs reduced chroma factors)
+ * - C execution order and per-hook math
+ * - Ping-pong framebuffers for temporal effects
  */
 
 export const LIVE_FX_HOOK_KEYS = new Set([
@@ -29,7 +32,9 @@ function clamp(v, min, max) {
 }
 
 export function effHookStrength(raw, intensity = 1.0) {
-  return Math.pow(clamp((Number(raw) || 0) * (Number(intensity) || 0), 0, 1), 1.45);
+  const x = clamp((Number(raw) || 0) * (Number(intensity) || 0), 0, 1);
+  if (x <= 0) return 0;
+  return x * (0.13 + 0.87 * Math.sqrt(x));
 }
 
 function hasAnyActiveHook(hooks, intensity) {
@@ -40,13 +45,38 @@ function hasAnyActiveHook(hooks, intensity) {
   return false;
 }
 
-function makeFramePrng(timeSec, baseSeed = 42) {
-  let a = ((Math.floor((Number(timeSec) || 0) * 30) + (baseSeed | 0)) | 0) >>> 0;
+function makePrng(seedInt) {
+  let a = seedInt >>> 0;
   return function nextRand() {
     a = (a + 0x6d2b79f5) | 0;
     let z = Math.imul(a ^ (a >>> 15), 1 | a);
     z = (z + Math.imul(z ^ (z >>> 7), 61 | z)) ^ z;
     return ((z ^ (z >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function makeFramePrng(timeSec, baseSeed = 42) {
+  const frameIdx = Math.floor((Number(timeSec) || 0) * 30);
+  return makePrng((frameIdx + (baseSeed | 0)) | 0);
+}
+
+function computeColorMatrixParams(seed, eColor) {
+  if (eColor <= 0) {
+    return { bright: 0, contrast: 1, sat: 1, skewU: 0, skewV: 0 };
+  }
+  const rng = makePrng(((seed | 0) ^ 0x55aa55aa) | 0);
+  const bOff = (rng() * 2 - 1) * eColor * 0.1875;
+  const cOff = eColor * 0.15625;
+  const sSign = rng() < 0.5 ? 1.0 : -0.6;
+  const sOff = eColor * 0.375 * sSign;
+  const skewU = (rng() * 2 - 1) * eColor * 0.18;
+  const skewV = (rng() * 2 - 1) * eColor * 0.18;
+  return {
+    bright: bOff,
+    contrast: 1.0 + cOff,
+    sat: Math.max(0, 1.0 + sOff),
+    skewU,
+    skewV,
   };
 }
 
@@ -76,6 +106,7 @@ uniform sampler2D u_v2Tex;
 
 uniform vec2 u_resolution;
 uniform float u_frameSeed;
+uniform int u_frameIdx;
 uniform int u_hasPrev;
 uniform int u_freeze;
 uniform int u_compositeMode;
@@ -112,23 +143,21 @@ uniform float u_eTrail;
 uniform float u_eInterlace;
 uniform float u_ePoison;
 
-// Per-frame PRNG parameters
+// Stable seeded color_matrix parameters
+uniform vec3 u_cmBCS;        // bright, contrast, sat
+uniform vec2 u_cmSkew;       // skewU, skewV
+
+// Per-frame parameters
 uniform float u_tearPhase;
 uniform float u_tearFreq;
 uniform float u_tearAmp;
-uniform float u_tearBandY;
-uniform float u_tearBandH;
-uniform float u_tearBandShift;
+uniform float u_tearMod;
 
-uniform float u_cA;
-uniform float u_cB;
-uniform int u_xorMask;
-uniform float u_bitProb;
-uniform float u_interlaceJitter;
+uniform vec2 u_trailDrift;   // dx, dy in pixels
 
 uniform int u_poisonCount;
-uniform vec4 u_poisonGeom[36];   // x0, x1, y, mode
-uniform vec3 u_poisonColor[36];  // r, g, b (0..255)
+uniform vec4 u_poisonDst[16]; // dx0, dx1, dy, dstPlane (0=Y,1=U,2=V)
+uniform vec4 u_poisonSrc[16]; // sx0, sy, srcPlane, unused
 
 float hash11(float p) {
   p = fract(p * 0.1031);
@@ -143,56 +172,21 @@ float hash21(vec2 p) {
   return fract((p3.x + p3.y) * p3.z);
 }
 
-// Compute warped UV coordinates (top-down pixel space -> UV space)
-vec2 warpUV(vec2 uv) {
-  float w = u_resolution.x;
-  float h = u_resolution.y;
-  float px = clamp(floor(uv.x * w), 0.0, w - 1.0);
-  float pyTop = clamp(floor((1.0 - uv.y) * h), 0.0, h - 1.0);
+vec3 rgbToYuv(vec3 rgb) {
+  float y = dot(rgb, vec3(0.299, 0.587, 0.114));
+  float u = (rgb.b - y) * 0.56433408;
+  float v = (rgb.r - y) * 0.71326676;
+  return vec3(y, u, v);
+}
 
-  // 1. Macroblock scramble (16x16 blocks)
-  if (u_eBlock > 0.0) {
-    float cols = floor(w / 16.0);
-    float rows = floor(h / 16.0);
-    if (cols * rows > 1.0) {
-      float bx = floor(px / 16.0);
-      float by = floor(pyTop / 16.0);
-      if (bx < cols && by < rows) {
-        float hSwap = hash21(vec2(bx + u_frameSeed * 7.13, by + u_frameSeed * 3.71));
-        if (hSwap < u_eBlock * 0.65) {
-          float tx = floor(hash21(vec2(bx * 1.9 + u_frameSeed, by * 2.3)) * cols);
-          float ty = floor(hash21(vec2(by * 3.1 + u_frameSeed, bx * 1.3)) * rows);
-          px = tx * 16.0 + mod(px, 16.0);
-          pyTop = ty * 16.0 + mod(pyTop, 16.0);
-        }
-      }
-    }
-  }
-
-  // 2. Horizontal slice jitter
-  if (u_eSlice > 0.0) {
-    float sliceCount = max(6.0, floor(10.0 + u_eSlice * 28.0));
-    float sliceH = max(2.0, floor(h / sliceCount));
-    float sliceIdx = floor(pyTop / sliceH);
-    float maxShift = max(1.0, floor(w * 0.18 * u_eSlice));
-    if (hash11(sliceIdx + u_frameSeed * 17.3) <= 0.25 + u_eSlice * 0.65) {
-      float dx = floor((hash11(sliceIdx * 1.7 + u_frameSeed * 31.1) * 2.0 - 1.0) * maxShift + 0.5);
-      px = mod(px - dx + w, w);
-    }
-  }
-
-  // 3. VHS scanline tear
-  if (u_eTear > 0.0) {
-    float shift = floor(sin(pyTop * u_tearFreq + u_tearPhase) * u_tearAmp + 0.5);
-    if (pyTop >= u_tearBandY && pyTop < u_tearBandY + u_tearBandH) {
-      shift += u_tearBandShift;
-    } else if (hash11(pyTop + u_frameSeed * 13.7) < u_eTear * 0.08) {
-      shift += floor((hash11(pyTop * 2.3 + u_frameSeed * 5.9) * 2.0 - 1.0) * w * 0.08 * u_eTear + 0.5);
-    }
-    px = mod(px - shift + w, w);
-  }
-
-  return vec2((px + 0.5) / w, 1.0 - (pyTop + 0.5) / h);
+vec3 yuvToRgb(vec3 yuv) {
+  float y = yuv.x;
+  float u = yuv.y;
+  float v = yuv.z;
+  float r = y + 1.402 * v;
+  float g = y - 0.344136 * u - 0.714136 * v;
+  float b = y + 1.772 * u;
+  return clamp(vec3(r, g, b), 0.0, 1.0);
 }
 
 vec3 blendV2(vec3 base, vec3 top, int mode) {
@@ -274,45 +268,107 @@ vec3 sampleComposite(vec2 uv) {
   return col;
 }
 
-vec3 sampleBase(vec2 uv) {
-  vec2 wuv = warpUV(uv);
-  vec3 rgb = sampleComposite(wuv);
+// Non-wrapping spatial warps (slice_jitter, scanline_tear, local block_scramble)
+// Applied in reverse order of C's forward memmove/swap so inverse sampling matches C.
+vec2 warpPlanePixel(float px, float pyTop, float eSlice, float eTear, float eBlock, float maxBs, float seedOff) {
+  float w = u_resolution.x;
+  float h = u_resolution.y;
+  float seed = u_frameSeed + seedOff;
 
-  // 4. Gravity pixel melt (luma-driven downward drip)
-  if (u_eMelt > 0.0) {
-    float px = floor(uv.x * u_resolution.x);
-    float colStep = u_eMelt > 0.4 ? 1.0 : 2.0;
-    if (mod(px, colStep) < 0.5 && hash11(px + u_frameSeed * 19.1) <= 0.35 + u_eMelt * 0.65) {
-      float maxDrip = max(2.0, floor(u_eMelt * 28.0));
-      float dyStep = 1.0 / u_resolution.y;
-      for (int d = 1; d <= 28; d++) {
-        if (float(d) > maxDrip) break;
-        vec2 aboveUv = vec2(uv.x, uv.y + float(d) * dyStep);
-        if (aboveUv.y > 1.0) break;
-        vec3 aboveRgb = sampleComposite(warpUV(aboveUv));
-        float luma = dot(aboveRgb, vec3(0.299, 0.587, 0.114));
-        if (luma > 0.549) {
-          float dripLen = floor(((luma - 0.549) / 0.451) * maxDrip);
-          if (dripLen >= float(d)) {
-            rgb = mix(rgb, aboveRgb, 0.75);
-            break;
-          }
+  // 3. Local pairwise block_scramble
+  if (eBlock > 0.0 && w >= 32.0 && h >= 32.0) {
+    float bs = (eBlock > 0.45 && maxBs >= 16.0) ? 16.0 : 8.0;
+    float cols = floor(w / bs);
+    float rows = floor(h / bs);
+    if (cols >= 2.0 && rows >= 2.0) {
+      float bx = floor(px / bs);
+      float by = floor(pyTop / bs);
+      if (bx < cols && by < rows) {
+        float hSwap = hash21(vec2(bx + seed * 7.13, by + seed * 3.71));
+        if (hSwap < eBlock * 0.28) {
+          float dx = floor(hash21(vec2(bx * 1.9 + seed, by * 2.3)) * 9.0) - 4.0;
+          float dy = floor(hash21(vec2(by * 3.1 + seed, bx * 1.3)) * 7.0) - 3.0;
+          float tx = clamp(bx + dx, 0.0, cols - 1.0);
+          float ty = clamp(by + dy, 0.0, rows - 1.0);
+          px = tx * bs + mod(px, bs);
+          pyTop = ty * bs + mod(pyTop, bs);
         }
       }
     }
   }
 
-  return rgb;
+  // 2. scanline_tear (sine + periodic bursts, non-wrapping)
+  if (eTear > 0.0 && w >= 16.0 && h >= 8.0) {
+    float maxShift = min(floor(w / 3.0), 256.0);
+    float shift = floor(sin(pyTop * u_tearFreq + u_tearPhase) * (eTear * 32.0) + 0.5);
+    float modIdx = floor(pyTop / u_tearMod);
+    float posInMod = mod(pyTop, u_tearMod);
+    if (hash11(modIdx + seed * 11.7) < eTear * 0.45) {
+      float burstLen = 2.0 + floor(hash11(modIdx * 2.1 + seed) * 6.0);
+      if (posInMod < burstLen) {
+        float mag = 1.0 + floor(hash11(modIdx * 3.7 + seed) * maxShift);
+        float sgn = hash11(modIdx * 5.3 + seed) < 0.5 ? -1.0 : 1.0;
+        shift += sgn * mag;
+      }
+    }
+    shift = clamp(shift, -maxShift, maxShift);
+    px = clamp(px - shift, 0.0, w - 1.0);
+  }
+
+  // 1. slice_jitter (variable-height bands, non-wrapping)
+  if (eSlice > 0.0 && w >= 16.0 && h >= 4.0) {
+    float maxShift = min(floor(w / 4.0), max(1.0, ceil(eSlice * 18.0)));
+    float sliceIdx = floor(pyTop / 13.0);
+    if (hash11(sliceIdx + seed * 17.3) < eSlice * 0.55) {
+      float mag = 1.0 + floor(hash11(sliceIdx * 1.7 + seed * 31.1) * maxShift);
+      float sgn = hash11(sliceIdx * 2.9 + seed * 19.7) < 0.5 ? -1.0 : 1.0;
+      px = clamp(px - sgn * mag, 0.0, w - 1.0);
+    }
+  }
+
+  return vec2(px, pyTop);
 }
 
-vec3 sampleShifted(vec2 uv) {
-  vec3 rgb = sampleBase(uv);
-  if (u_eShift > 0.0) {
-    float shiftUv = max(1.0, floor(u_eShift * 18.0 + 0.5)) / u_resolution.x;
-    rgb.r = sampleBase(vec2(min(1.0 - 0.5 / u_resolution.x, uv.x + shiftUv), uv.y)).r;
-    rgb.b = sampleBase(vec2(max(0.5 / u_resolution.x, uv.x - shiftUv), uv.y)).b;
+vec2 pixToUv(float px, float pyTop) {
+  return vec2((clamp(px, 0.0, u_resolution.x - 1.0) + 0.5) / u_resolution.x,
+              1.0 - (clamp(pyTop, 0.0, u_resolution.y - 1.0) + 0.5) / u_resolution.y);
+}
+
+float sampleYWarped(float px, float pyTop) {
+  vec2 wp = warpPlanePixel(px, pyTop, u_eSlice, u_eTear, u_eBlock, 16.0, 0.0);
+  return rgbToYuv(sampleComposite(pixToUv(wp.x, wp.y))).x;
+}
+
+vec2 sampleChromaWarped(float px, float pyTop) {
+  vec2 wp = warpPlanePixel(px, pyTop, u_eSlice * 0.5, u_eTear * 0.7, u_eBlock * 0.7, 8.0, 41.7);
+  return rgbToYuv(sampleComposite(pixToUv(wp.x, wp.y))).yz;
+}
+
+int applyBitplaneByte(int v, float strength, int px, int pyTop, int planeId, float seedOff) {
+  int solarThresh = max(64, 256 - int(floor(strength * 180.0)));
+  int solarXor = 0x80 | (((u_frameIdx + planeId) & 1) == 1 ? 0x40 : 0x20);
+  if (v >= solarThresh) {
+    v ^= solarXor;
   }
-  return rgb;
+
+  float seed = u_frameSeed + seedOff;
+  float bandIdx = floor(float(pyTop) / 14.0);
+  if (hash11(bandIdx + seed * 23.1) < strength * 0.65) {
+    int keepMask = strength > 0.7 ? 0xF3 : 0xFF;
+    int rIdx = int(floor(hash11(bandIdx * 3.1 + seed) * 4.0)) & 3;
+    int bandMask = (rIdx == 0) ? 0x15 : (rIdx == 1) ? 0x2A : (rIdx == 2) ? 0x0F : 0x33;
+    if (hash11(bandIdx * 5.7 + seed) < 0.5) {
+      v = (v & keepMask) ^ bandMask;
+    } else if (((px + pyTop) & 3) == 0) {
+      v ^= (bandMask << 1) & 0xFF;
+    }
+  }
+
+  if (hash21(vec2(float(px) + seed * 11.3, float(pyTop) + seed * 7.9)) < strength * 0.18) {
+    int bit = int(floor(hash21(vec2(float(px) * 1.7 + seed, float(pyTop) * 2.3)) * 7.0));
+    v ^= (1 << bit);
+  }
+  return clamp(v, 0, 255);
 }
 
 void main() {
@@ -321,105 +377,200 @@ void main() {
     return;
   }
 
-  vec3 rgb = sampleShifted(v_uv);
   float w = u_resolution.x;
   float h = u_resolution.y;
-  int px = int(floor(v_uv.x * w));
-  int pyTop = int(floor((1.0 - v_uv.y) * h));
+  float fpx = clamp(floor(v_uv.x * w), 0.0, w - 1.0);
+  float fpy = clamp(floor((1.0 - v_uv.y) * h), 0.0, h - 1.0);
+  int px = int(fpx);
+  int pyTop = int(fpy);
 
-  // 6. DCT 8x8 block edge ringing
-  if (u_eEdge > 0.0) {
-    bool isRowEdge = (pyTop & 7) == 0;
-    bool isColEdge = (px & 7) == 0;
-    if (isRowEdge || isColEdge) {
-      vec2 nUv = isRowEdge
-        ? vec2(v_uv.x, min(1.0 - 0.5 / h, v_uv.y + 1.0 / h))
-        : vec2(max(0.5 / w, v_uv.x - 1.0 / w), v_uv.y);
-      vec3 nRgb = sampleShifted(nUv);
-      rgb = clamp(rgb + (rgb - nRgb) * (u_eEdge * 1.45), 0.0, 1.0);
-    }
-  }
-
-  // 7a. Color matrix skew
-  if (u_eColor > 0.0) {
-    float nr = rgb.r * (1.0 - abs(u_cA) * 0.4) + rgb.g * u_cA - rgb.b * u_cB * 0.5;
-    float ng = rgb.g * (1.0 - abs(u_cB) * 0.4) + rgb.b * u_cB - rgb.r * u_cA * 0.5;
-    float nb = rgb.b * (1.0 - abs(u_cA + u_cB) * 0.25) + rgb.r * (u_cA - u_cB) * 0.5;
-    rgb = clamp(vec3(nr, ng, nb), 0.0, 1.0);
-  }
-
-  // 7b. Chroma swap
-  if (u_eSwap > 0.0) {
-    float luma = dot(rgb, vec3(0.299, 0.587, 0.114));
-    vec3 swapped = vec3(
-      luma + (rgb.b - luma) * 1.1,
-      luma + (rgb.r - luma) * 0.8,
-      luma + (rgb.g - luma) * 1.1
-    );
-    rgb = clamp(mix(rgb, swapped, u_eSwap), 0.0, 1.0);
-  }
-
-  // 7c. Luma quantization
-  if (u_eQuant > 0.0) {
-    float quantStep = max(1.0, floor(u_eQuant * 64.0 + 0.5)) / 255.0;
-    rgb = clamp(floor(rgb / quantStep + 0.5) * quantStep, 0.0, 1.0);
-  }
-
-  // 7d. Bitplane rotation / XOR
-  if (u_eBit > 0.0 && ((px ^ pyTop) & 7) < int(u_bitProb * 8.0)) {
-    ivec3 irgb = clamp(ivec3(floor(rgb * 255.0 + 0.5)), 0, 255);
-    irgb.r ^= u_xorMask;
-    irgb.g ^= (u_xorMask >> 1);
-    irgb.b ^= ((u_xorMask << 1) & 255);
-    rgb = vec3(irgb) / 255.0;
-  }
-
-  // 7e. Temporal effects using ping-pong previous frame texture
-  if (u_hasPrev == 1) {
-    if (u_eEcho > 0.0) {
-      vec3 prevRgb = texture(u_prevTex, v_uv).rgb;
-      rgb = mix(rgb, prevRgb, u_eEcho * 0.72);
-    }
-    if (u_eTrail > 0.0) {
-      vec3 prevTrail = texture(u_prevTex, v_uv).rgb * (u_eTrail * 0.88);
-      if (prevTrail.r > rgb.r) rgb.r = rgb.r * 0.35 + prevTrail.r * 0.65;
-      if (prevTrail.g > rgb.g) rgb.g = rgb.g * 0.35 + prevTrail.g * 0.65;
-      if (prevTrail.b > rgb.b) rgb.b = rgb.b * 0.35 + prevTrail.b * 0.65;
-    }
-    if (u_eInterlace > 0.0 && (pyTop & 1) == 1) {
-      float jx = clamp(float(px) + u_interlaceJitter, 0.0, w - 1.0);
-      vec3 prevInterlace = texture(u_prevTex, vec2((jx + 0.5) / w, v_uv.y)).rgb;
-      rgb = mix(rgb, prevInterlace, u_eInterlace * 0.85);
-    }
-  }
-
-  // 8. Decoder memory poison streaks
-  if (u_ePoison > 0.0 && u_poisonCount > 0) {
-    ivec3 irgb = clamp(ivec3(floor(rgb * 255.0 + 0.5)), 0, 255);
-    bool poisoned = false;
-    for (int s = 0; s < 36; s++) {
-      if (s >= u_poisonCount) break;
-      vec4 g = u_poisonGeom[s];
-      if (pyTop == int(g.z) && float(px) >= g.x && float(px) < g.y) {
-        ivec3 fill = ivec3(u_poisonColor[s]);
-        if (g.w < 0.35) {
-          irgb ^= fill;
-        } else if (g.w < 0.7) {
-          irgb = fill;
-        } else {
-          irgb.r = (irgb.r + fill.r) & 255;
-          irgb.g = fill.g;
-          irgb.b = irgb.b ^ 255;
-        }
-        poisoned = true;
+  // Sample Y plane (with optional interlace_hell horizontal jitter)
+  float yReadX = fpx;
+  if (u_eInterlace > 0.0 && h >= 2.0) {
+    int targetParity = u_frameIdx & 1;
+    if ((pyTop & 1) != targetParity || u_eInterlace > 0.5) {
+      float maxJit = min(w - 1.0, floor(u_eInterlace * 16.0 + 0.5));
+      if (maxJit > 0.0) {
+        float jit = floor(hash11(fpy + u_frameSeed * 29.3) * (maxJit + 1.0));
+        if ((pyTop & 1) == 1) jit = -jit;
+        yReadX = mod(fpx - jit + w, w);
       }
     }
-    if (poisoned) {
-      rgb = vec3(irgb) / 255.0;
+  }
+
+  float y = sampleYWarped(yReadX, fpy);
+
+  // 8. edge_ring on Y (5-tap horizontal kernel + 8x8 DC offset)
+  if (u_eEdge > 0.0 && w >= 8.0 && h >= 8.0) {
+    float l2 = sampleYWarped(max(0.0, yReadX - 2.0), fpy);
+    float r2 = sampleYWarped(min(w - 1.0, yReadX + 2.0), fpy);
+    float l4 = sampleYWarped(max(0.0, yReadX - 4.0), fpy);
+    float r4 = sampleYWarped(min(w - 1.0, yReadX + 4.0), fpy);
+    float edge = 2.0 * y - l2 - r2;
+    float ring = (l2 + r2) - (l4 + r4);
+
+    float bx = floor(fpx / 8.0);
+    float by = floor(fpy / 8.0);
+    float bh = hash21(vec2(bx + u_frameSeed * 13.1, by + u_frameSeed * 7.7));
+    float dcBase = (bh * 2.0 - 1.0) * (u_eEdge * 40.0 / 255.0);
+    float boundDc = (u_eEdge * 28.0 / 255.0) * (hash21(vec2(bx * 3.1 + u_frameSeed, by * 2.7)) < 0.5 ? -1.0 : 1.0);
+    float dc = ((px & 7) == 0 || (pyTop & 7) == 0) ? (dcBase + boundDc) : dcBase;
+
+    y = clamp(y + edge * (u_eEdge * 1.15) - ring * (u_eEdge * 0.70) + dc, 0.0, 1.0);
+  }
+
+  // 9. pixel_melt on Y (downward bright column propagation)
+  if (u_eMelt > 0.0 && h >= 2.0) {
+    float thresh = max(24.0, 248.0 - floor(u_eMelt * 216.0)) / 255.0;
+    float maxDrip = clamp(u_eMelt * 0.96, 0.0, 0.96);
+    float decay = maxDrip;
+    for (int d = 1; d <= 16; d++) {
+      float ay = fpy - float(d);
+      if (ay < 0.0) break;
+      float xShift = 0.0;
+      if (u_eMelt > 0.30 && hash11(ay + u_frameSeed * 43.1) < u_eMelt * 0.35) {
+        xShift = hash11(ay * 2.3 + u_frameSeed) < 0.5 ? -1.0 : 1.0;
+      }
+      float aboveY = sampleYWarped(clamp(yReadX + xShift, 0.0, w - 1.0), ay);
+      if (aboveY > thresh && aboveY > y) {
+        float a = clamp(maxDrip * aboveY * pow(decay, float(d - 1) * 0.35), 0.0, 0.96);
+        y = mix(y, aboveY, a);
+      }
     }
   }
 
-  outColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
+  // 4. luma_quant on Y (bitmask + spatial dither)
+  if (u_eQuant > 0.0) {
+    float shiftBits = clamp(1.0 + floor(u_eQuant * 4.5), 1.0, 5.0);
+    float qStep = exp2(shiftBits);
+    float halfStep = qStep * 0.5;
+    float y255 = floor(y * 255.0 + 0.5);
+    float qBase = floor(y255 / qStep) * qStep + halfStep;
+    float ditherAmp = floor(u_eQuant * 8.0);
+    float dither = (hash21(vec2(fpx + u_frameSeed * 5.3, fpy + u_frameSeed * 9.7)) * 2.0 - 1.0) * ditherAmp;
+    float qMix = clamp(u_eQuant * 0.95, 0.0, 1.0);
+    y = clamp(mix(y255, qBase + dither, qMix) / 255.0, 0.0, 1.0);
+  }
+
+  // 5. bitplane_rot on Y
+  if (u_eBit > 0.0) {
+    int y8 = clamp(int(floor(y * 255.0 + 0.5)), 0, 255);
+    y8 = applyBitplaneByte(y8, u_eBit, px, pyTop, 0, 0.0);
+    y = float(y8) / 255.0;
+  }
+
+  // 6, 7, 10. Temporal hooks on Y (temporal_echo, feedback_trail, interlace_hell comb)
+  if (u_hasPrev == 1) {
+    if (u_eEcho > 0.0) {
+      vec2 echoUv = pixToUv(max(0.0, fpx - 2.0), fpy);
+      float prevY = rgbToYuv(texture(u_prevTex, echoUv).rgb).x;
+      float alpha = clamp(u_eEcho * 0.72, 0.0, 0.78);
+      y = mix(y, prevY, alpha);
+    }
+    if (u_eTrail > 0.0) {
+      vec2 trailUv = pixToUv(clamp(fpx - u_trailDrift.x, 0.0, w - 1.0),
+                             clamp(fpy - u_trailDrift.y, 0.0, h - 1.0));
+      float prevY = rgbToYuv(texture(u_prevTex, trailUv).rgb).x;
+      float decay = 0.35 + 0.62 * u_eTrail;
+      float persisted = clamp(prevY * (0.45 + 0.52 * prevY * prevY) * decay, 0.0, 1.0);
+      float nextT = max(y, persisted);
+      float tBlend = clamp(u_eTrail * 0.88, 0.0, 0.88);
+      y = mix(y, nextT, tBlend);
+    }
+    if (u_eInterlace > 0.0 && (pyTop & 1) == (u_frameIdx & 1)) {
+      float prevY = rgbToYuv(texture(u_prevTex, v_uv).rgb).x;
+      y = mix(y, prevY, clamp(u_eInterlace, 0.0, 1.0));
+    }
+  }
+
+  // Sample U/V planes (chroma_shift applies opposite U/V shifts + gain/bias)
+  float uX = fpx;
+  float vX = fpx;
+  if (u_eShift > 0.0 && w >= 8.0) {
+    float maxDx = floor(w / 4.0);
+    float baseDx = clamp(floor(u_eShift * 14.0 + 0.5), 0.0, maxDx);
+    float uJit = hash11(fpy + u_frameSeed * 3.7) < u_eShift ? (floor(hash11(fpy * 2.1 + u_frameSeed) * 3.0) - 1.0) : 0.0;
+    float vJit = hash11(fpy + u_frameSeed * 7.3) < u_eShift ? (floor(hash11(fpy * 3.1 + u_frameSeed) * 3.0) - 1.0) : 0.0;
+    uX = clamp(fpx - (baseDx + uJit), 0.0, w - 1.0);
+    vX = clamp(fpx + (baseDx + vJit), 0.0, w - 1.0);
+  }
+
+  float u = sampleChromaWarped(uX, fpy).x;
+  float v = sampleChromaWarped(vX, fpy).y;
+
+  // chroma_shift gain & bias
+  if (u_eShift > 0.0) {
+    float fid = float(u_frameIdx);
+    float gainU = 1.0 + 0.22 * u_eShift * sin(fid * 0.09);
+    float gainV = 1.0 - 0.22 * u_eShift * sin(fid * 0.09);
+    float biasU = (14.0 / 255.0) * u_eShift * cos(fid * 0.05);
+    float biasV = -(14.0 / 255.0) * u_eShift * cos(fid * 0.05);
+    u = clamp(u * gainU + biasU, -0.5, 0.5);
+    v = clamp(v * gainV + biasV, -0.5, 0.5);
+  }
+
+  // chroma_swap (time-varying UV rotation + axis swap + luma-to-chroma bleed)
+  if (u_eSwap > 0.0) {
+    float angle = u_eSwap * 2.4 + mod(float(u_frameIdx), 360.0) * 0.02 * u_eSwap;
+    float ca = cos(angle);
+    float sa = sin(angle);
+    float swapMix = u_eSwap > 0.35 ? clamp((u_eSwap - 0.35) / 0.65, 0.0, 1.0) : 0.0;
+    float oneM = 1.0 - swapMix;
+    float m00 = oneM * ca - swapMix * sa;
+    float m01 = -oneM * sa - swapMix * ca;
+    float m10 = oneM * sa - swapMix * ca;
+    float m11 = oneM * ca + swapMix * sa;
+    float lumaBleed = u_eSwap > 0.25 ? (u_eSwap - 0.25) * 0.70 : 0.0;
+    float ln = y - 0.5;
+    float nu = u * m00 + v * m01 + ln * (lumaBleed * ca);
+    float nv = u * m10 + v * m11 + ln * (-lumaBleed * sa);
+    u = clamp(nu, -0.5, 0.5);
+    v = clamp(nv, -0.5, 0.5);
+  }
+
+  // bitplane_rot on U/V (0.45x)
+  if (u_eBit > 0.0) {
+    int u8 = clamp(int(floor(u * 255.0 + 128.0 + 0.5)), 0, 255);
+    int v8 = clamp(int(floor(v * 255.0 + 128.0 + 0.5)), 0, 255);
+    u8 = applyBitplaneByte(u8, u_eBit * 0.45, px, pyTop, 1, 17.3);
+    v8 = applyBitplaneByte(v8, u_eBit * 0.45, px, pyTop, 2, 31.9);
+    u = (float(u8) - 128.0) / 255.0;
+    v = (float(v8) - 128.0) / 255.0;
+  }
+
+  // mem_poison (copy slices/rows from other frame locations across Y/U/V planes)
+  if (u_ePoison > 0.0 && u_poisonCount > 0) {
+    for (int s = 0; s < 16; s++) {
+      if (s >= u_poisonCount) break;
+      vec4 dst = u_poisonDst[s];
+      if (pyTop == int(dst.z) && fpx >= dst.x && fpx < dst.y) {
+        vec4 src = u_poisonSrc[s];
+        float sx = src.x + (fpx - dst.x);
+        vec3 srcYuv = rgbToYuv(sampleComposite(pixToUv(sx, src.y)));
+        int sp = int(src.z);
+        int dp = int(dst.w);
+        float srcByte = (sp == 0) ? srcYuv.x : (sp == 1) ? (srcYuv.y + 0.5) : (srcYuv.z + 0.5);
+        if (dp == 0) {
+          y = clamp(srcByte, 0.0, 1.0);
+        } else if (dp == 1) {
+          u = clamp(srcByte - 0.5, -0.5, 0.5);
+        } else {
+          v = clamp(srcByte - 0.5, -0.5, 0.5);
+        }
+      }
+    }
+  }
+
+  // color_matrix (stable seeded YUV transform)
+  if (u_eColor > 0.0) {
+    y = clamp((y - 0.5) * u_cmBCS.y + 0.5 + u_cmBCS.x, 0.0, 1.0);
+    float cu = u * u_cmBCS.z + v * u_cmSkew.x;
+    float cv = v * u_cmBCS.z + u * u_cmSkew.y;
+    u = clamp(cu, -0.5, 0.5);
+    v = clamp(cv, -0.5, 0.5);
+  }
+
+  outColor = vec4(yuvToRgb(vec3(y, u, v)), 1.0);
 }
 `;
 
@@ -479,10 +630,19 @@ export class LiveFxRenderer {
     this._hasPrev = false;
     this._fboWidth = 0;
     this._fboHeight = 0;
+    this._freezeRem = 0;
 
     // 2D fallback buffers
     this._prev2dData = null;
-    this._scratch2dData = null;
+    this._prev2dY = null;
+    this._trail2dY = null;
+    this._interlace2dY = null;
+    this._y2d = null;
+    this._u2d = null;
+    this._v2d = null;
+    this._scratchPlane = null;
+    this._prev2dW = 0;
+    this._prev2dH = 0;
     this._fallbackCompositeCanvas = null;
     this._fallbackCompositeCtx = null;
 
@@ -491,6 +651,7 @@ export class LiveFxRenderer {
       this._hasPrev = false;
       this._hasV1Tex = false;
       this._hasV2Tex = false;
+      this._freezeRem = 0;
     };
     this._onContextRestored = () => {
       if (this.isWebGL) {
@@ -574,16 +735,17 @@ export class LiveFxRenderer {
 
     const uniformNames = [
       "u_sourceTex", "u_prevTex", "u_v1Tex", "u_v2Tex",
-      "u_resolution", "u_frameSeed", "u_hasPrev", "u_freeze", "u_compositeMode",
+      "u_resolution", "u_frameSeed", "u_frameIdx", "u_hasPrev", "u_freeze", "u_compositeMode",
       "u_hasV1", "u_v1Rect", "u_v1Flip",
       "u_hasV2", "u_v2Rect", "u_v2Flip", "u_v2Rotation", "u_v2Opacity", "u_v2Blend",
       "u_showV2Sel", "u_v2SelRect", "u_snapGuides",
       "u_eColor", "u_eSwap", "u_eShift", "u_eQuant", "u_eBit", "u_eTear",
       "u_eSlice", "u_eBlock", "u_eMelt", "u_eEdge", "u_eEcho", "u_eTrail",
       "u_eInterlace", "u_ePoison",
-      "u_tearPhase", "u_tearFreq", "u_tearAmp", "u_tearBandY", "u_tearBandH", "u_tearBandShift",
-      "u_cA", "u_cB", "u_xorMask", "u_bitProb", "u_interlaceJitter",
-      "u_poisonCount", "u_poisonGeom[0]", "u_poisonColor[0]",
+      "u_cmBCS", "u_cmSkew",
+      "u_tearPhase", "u_tearFreq", "u_tearAmp", "u_tearMod",
+      "u_trailDrift",
+      "u_poisonCount", "u_poisonDst[0]", "u_poisonSrc[0]",
     ];
     this._uniforms = {};
     for (const name of uniformNames) {
@@ -650,6 +812,24 @@ export class LiveFxRenderer {
     this._v2Tex = null;
     this._hasV1Tex = false;
     this._hasV2Tex = false;
+  }
+
+  _shouldHoldFrameChaos(eChaos, hasPrev, rand) {
+    if (eChaos <= 0 || !hasPrev) {
+      this._freezeRem = 0;
+      return false;
+    }
+    if (this._freezeRem > 0) {
+      this._freezeRem -= 1;
+      return true;
+    }
+    if (rand() < eChaos * 0.18) {
+      return true;
+    }
+    if (rand() < eChaos * 0.22) {
+      this._freezeRem = 1 + Math.floor(rand() * (1 + Math.floor(eChaos * 4)));
+    }
+    return false;
   }
 
   renderFrame(sourceCanvasOrVideo, width, height, hooks = {}, timeSec = 0, opts = {}) {
@@ -744,8 +924,9 @@ export class LiveFxRenderer {
     const ePoison = active ? effHookStrength(hooks.mem_poison, intensity) : 0;
     const eChaos = active ? effHookStrength(hooks.frame_chaos, intensity) : 0;
 
+    const frameIdx = Math.floor((Number(timeSec) || 0) * 30);
     const rand = makeFramePrng(timeSec, seed);
-    const freezeFrame = eChaos > 0 && this._hasPrev && rand() < eChaos * 0.72 ? 1 : 0;
+    const freezeFrame = this._shouldHoldFrameChaos(eChaos, this._hasPrev, rand) ? 1 : 0;
 
     const compositeMode = layers ? 1 : 0;
     const isVideoReady = (src) =>
@@ -850,7 +1031,8 @@ export class LiveFxRenderer {
     }
 
     gl.uniform2f(this._uniforms.u_resolution, w, h);
-    gl.uniform1f(this._uniforms.u_frameSeed, ((Math.floor(timeSec * 30) + seed) & 0xffff) * 0.01);
+    gl.uniform1f(this._uniforms.u_frameSeed, ((frameIdx + seed) & 0xffff) * 0.01);
+    gl.uniform1i(this._uniforms.u_frameIdx, frameIdx & 0x7fffffff);
     gl.uniform1i(this._uniforms.u_hasPrev, this._hasPrev ? 1 : 0);
     gl.uniform1i(this._uniforms.u_freeze, freezeFrame);
 
@@ -869,50 +1051,55 @@ export class LiveFxRenderer {
     gl.uniform1f(this._uniforms.u_eInterlace, eInterlace);
     gl.uniform1f(this._uniforms.u_ePoison, ePoison);
 
+    const cm = computeColorMatrixParams(seed, eColor);
+    gl.uniform3f(this._uniforms.u_cmBCS, cm.bright, cm.contrast, cm.sat);
+    gl.uniform2f(this._uniforms.u_cmSkew, cm.skewU, cm.skewV);
+
     if (eTear > 0) {
-      gl.uniform1f(this._uniforms.u_tearPhase, rand() * Math.PI * 2);
-      gl.uniform1f(this._uniforms.u_tearFreq, 0.04 + eTear * 0.14);
-      gl.uniform1f(this._uniforms.u_tearAmp, eTear * w * 0.06);
-      gl.uniform1f(this._uniforms.u_tearBandY, Math.floor(rand() * h));
-      gl.uniform1f(this._uniforms.u_tearBandH, Math.max(4, Math.floor(h * (0.04 + eTear * 0.12))));
-      gl.uniform1f(this._uniforms.u_tearBandShift, Math.round((rand() * 2 - 1) * w * 0.2 * eTear));
+      gl.uniform1f(this._uniforms.u_tearPhase, frameIdx * 0.41 + rand() * 1.5);
+      gl.uniform1f(this._uniforms.u_tearFreq, 0.035 + eTear * 0.11);
+      gl.uniform1f(this._uniforms.u_tearAmp, eTear * 32.0);
+      gl.uniform1f(this._uniforms.u_tearMod, 13 + Math.floor(rand() * 19));
     }
 
-    const xorMask =
-      eBit > 0
-        ? (Math.floor(rand() * 255) & Math.min(255, Math.floor(eBit * 192))) |
-          (eBit > 0.5 ? 0x24 : 0x08)
-        : 0;
-    gl.uniform1i(this._uniforms.u_xorMask, xorMask);
-    gl.uniform1f(this._uniforms.u_bitProb, eBit * 0.65);
+    if (eTrail > 0) {
+      const dx = Math.round(eTrail * 6.0 * Math.cos(frameIdx * 0.05));
+      const dy = Math.round(eTrail * 5.0 * Math.sin(frameIdx * 0.04));
+      gl.uniform2f(this._uniforms.u_trailDrift, dx, dy);
+    } else {
+      gl.uniform2f(this._uniforms.u_trailDrift, 0, 0);
+    }
 
-    const interlaceJitter = eInterlace > 0 ? Math.round((rand() * 2 - 1) * eInterlace * 10) : 0;
-    gl.uniform1f(this._uniforms.u_interlaceJitter, interlaceJitter);
-
-    const cA = (rand() * 2 - 1) * eColor * 0.75;
-    const cB = (rand() * 2 - 1) * eColor * 0.75;
-    gl.uniform1f(this._uniforms.u_cA, cA);
-    gl.uniform1f(this._uniforms.u_cB, cB);
-
-    if (ePoison > 0) {
-      const streaks = Math.min(36, Math.max(2, Math.floor(ePoison * 36)));
-      const geom = new Float32Array(streaks * 4);
-      const colors = new Float32Array(streaks * 3);
-      for (let s = 0; s < streaks; s++) {
+    if (ePoison > 0 && w >= 32 && h >= 4 && rand() < clamp(ePoison * 5.0, 0, 1)) {
+      const nCopies = Math.min(16, 1 + Math.floor(ePoison * 12));
+      const dstArr = new Float32Array(nCopies * 4);
+      const srcArr = new Float32Array(nCopies * 4);
+      const maxC = Math.min(256, Math.floor(w / 2));
+      let count = 0;
+      for (let s = 0; s < nCopies; s++) {
+        if (maxC < 16) continue;
+        const clen = 16 + Math.floor(rand() * (maxC - 15));
+        const dp = Math.floor(rand() * 3);
+        const sp = Math.floor(rand() * 3);
+        const dy = Math.floor(rand() * h);
         const sy = Math.floor(rand() * h);
-        const sx = Math.floor(rand() * w);
-        const runLen = Math.max(8, Math.floor(rand() * w * (0.1 + ePoison * 0.35)));
-        geom[s * 4] = sx;
-        geom[s * 4 + 1] = Math.min(w, sx + runLen);
-        geom[s * 4 + 2] = sy;
-        geom[s * 4 + 3] = rand();
-        colors[s * 3] = Math.floor(rand() * 256);
-        colors[s * 3 + 1] = Math.floor(rand() * 256);
-        colors[s * 3 + 2] = Math.floor(rand() * 256);
+        const dx = w > clen ? Math.floor(rand() * (w - clen)) : 0;
+        const sx = w > clen ? Math.floor(rand() * (w - clen)) : 0;
+        dstArr[count * 4] = dx;
+        dstArr[count * 4 + 1] = dx + clen;
+        dstArr[count * 4 + 2] = dy;
+        dstArr[count * 4 + 3] = dp;
+        srcArr[count * 4] = sx;
+        srcArr[count * 4 + 1] = sy;
+        srcArr[count * 4 + 2] = sp;
+        srcArr[count * 4 + 3] = 0;
+        count++;
       }
-      gl.uniform1i(this._uniforms.u_poisonCount, streaks);
-      gl.uniform4fv(this._uniforms["u_poisonGeom[0]"], geom);
-      gl.uniform3fv(this._uniforms["u_poisonColor[0]"], colors);
+      gl.uniform1i(this._uniforms.u_poisonCount, count);
+      if (count > 0) {
+        gl.uniform4fv(this._uniforms["u_poisonDst[0]"], dstArr.subarray(0, count * 4));
+        gl.uniform4fv(this._uniforms["u_poisonSrc[0]"], srcArr.subarray(0, count * 4));
+      }
     } else {
       gl.uniform1i(this._uniforms.u_poisonCount, 0);
     }
@@ -929,25 +1116,474 @@ export class LiveFxRenderer {
     this._hasPrev = true;
   }
 
+  _ensure2dBuffers(w, h) {
+    const pxCount = w * h;
+    if (this._prev2dW !== w || this._prev2dH !== h) {
+      this._prev2dData = null;
+      this._prev2dY = null;
+      this._trail2dY = null;
+      this._interlace2dY = null;
+      this._prev2dW = w;
+      this._prev2dH = h;
+    }
+    if (!this._y2d || this._y2d.length !== pxCount) {
+      this._y2d = new Uint8Array(pxCount);
+      this._u2d = new Uint8Array(pxCount);
+      this._v2d = new Uint8Array(pxCount);
+      this._scratchPlane = new Uint8Array(pxCount);
+    }
+  }
+
+  _shiftPlaneRowNonWrap(plane, rowOff, w, shift) {
+    if (shift === 0) return;
+    if (shift > 0) {
+      const s = Math.min(shift, w - 1);
+      plane.copyWithin(rowOff + s, rowOff, rowOff + w - s);
+    } else {
+      const s = Math.min(-shift, w - 1);
+      plane.copyWithin(rowOff, rowOff + s, rowOff + w);
+    }
+  }
+
+  _applySliceJitter2D(plane, w, h, strength, rand) {
+    if (w < 16 || h < 4 || strength <= 0) return;
+    const maxShift = Math.min(Math.floor(w / 4), Math.max(1, Math.ceil(strength * 18)));
+    const jitProb = clamp(strength * 0.55, 0, 1);
+    let bandRem = 4 + Math.floor(rand() * 16);
+    let curShift = 0;
+
+    for (let y = 0; y < h; y++) {
+      if (bandRem <= 0) {
+        bandRem = 4 + Math.floor(rand() * 20);
+        if (rand() < jitProb) {
+          const mag = 1 + Math.floor(rand() * maxShift);
+          curShift = rand() < 0.5 ? -mag : mag;
+        } else {
+          curShift = 0;
+        }
+      }
+      bandRem--;
+      if (curShift !== 0) {
+        this._shiftPlaneRowNonWrap(plane, y * w, w, curShift);
+      }
+    }
+  }
+
+  _applyScanlineTear2D(plane, w, h, strength, frameIdx, rand) {
+    if (w < 16 || h < 8 || strength <= 0) return;
+    const maxShift = Math.min(Math.floor(w / 3), 256);
+    if (maxShift < 2) return;
+
+    let phase = frameIdx * 0.41 + rand() * 1.5;
+    const freq = 0.035 + strength * 0.11;
+    const amp = strength * 32.0;
+    const tearRowMod = 13 + Math.floor(rand() * 19);
+    const tearProb = clamp(strength * 0.45, 0, 1);
+    let tearActive = 0;
+    let tearShift = 0;
+    let tearRem = 0;
+
+    for (let y = 0; y < h; y++) {
+      if (tearRem <= 0) {
+        tearRem = tearRowMod;
+        if (rand() < tearProb) {
+          tearActive = 2 + Math.floor(rand() * 6);
+          const mag = 1 + Math.floor(rand() * maxShift);
+          tearShift = rand() < 0.5 ? -mag : mag;
+        }
+      }
+      tearRem--;
+
+      let shift = Math.round(Math.sin(phase) * amp);
+      phase += freq;
+      if (tearActive > 0) {
+        shift += tearShift;
+        tearActive--;
+      }
+      shift = clamp(shift, -maxShift, maxShift);
+      if (shift !== 0) {
+        this._shiftPlaneRowNonWrap(plane, y * w, w, shift);
+      }
+    }
+  }
+
+  _applyBlockScramble2D(plane, w, h, strength, maxBs, rand) {
+    if (w < 32 || h < 32 || strength <= 0) return;
+    const bs = clamp(strength > 0.45 && maxBs >= 16 ? 16 : 8, 8, maxBs);
+    const cols = Math.floor(w / bs);
+    const rows = Math.floor(h / bs);
+    if (cols < 2 || rows < 2) return;
+
+    const fSwaps = strength * cols * rows * 0.28;
+    let nSwaps = Math.floor(fSwaps);
+    if (rand() < fSwaps - nSwaps) nSwaps++;
+    if (nSwaps > 512) nSwaps = 512;
+
+    const tmp = new Uint8Array(bs);
+    for (let i = 0; i < nSwaps; i++) {
+      const bx1 = Math.floor(rand() * cols);
+      const by1 = Math.floor(rand() * rows);
+      const bx2 = clamp(bx1 + Math.floor(rand() * 9) - 4, 0, cols - 1);
+      const by2 = clamp(by1 + Math.floor(rand() * 7) - 3, 0, rows - 1);
+      if (bx1 === bx2 && by1 === by2) continue;
+
+      const p1 = by1 * bs * w + bx1 * bs;
+      const p2 = by2 * bs * w + bx2 * bs;
+      for (let r = 0; r < bs; r++) {
+        const o1 = p1 + r * w;
+        const o2 = p2 + r * w;
+        tmp.set(plane.subarray(o1, o1 + bs));
+        plane.copyWithin(o1, o2, o2 + bs);
+        plane.set(tmp, o2);
+      }
+    }
+  }
+
+  _applyLumaQuant2D(plane, w, h, strength, rand) {
+    if (strength <= 0) return;
+    const shiftBits = clamp(1 + Math.floor(strength * 4.5), 1, 5);
+    const mask = (0xff << shiftBits) & 0xff;
+    const halfStep = 1 << (shiftBits - 1);
+    const ditherAmp = Math.floor(strength * 8.0);
+    const mix = clamp(strength * 0.95, 0, 1);
+    const inv = 1 - mix;
+    const len = w * h;
+
+    if (ditherAmp <= 0) {
+      for (let i = 0; i < len; i++) {
+        const v = plane[i];
+        const q = (v & mask) + halfStep;
+        plane[i] = clamp(Math.round(inv * v + mix * q), 0, 255);
+      }
+      return;
+    }
+
+    const ditherSpan = 2 * ditherAmp + 1;
+    for (let i = 0; i < len; i++) {
+      const v = plane[i];
+      const q = (v & mask) + halfStep;
+      const n = Math.floor(rand() * ditherSpan) - ditherAmp;
+      plane[i] = clamp(Math.round(inv * v + mix * (q + n)), 0, 255);
+    }
+  }
+
+  _applyBitplaneRot2D(plane, w, h, strength, frameIdx, rand) {
+    if (strength <= 0) return;
+    const solarThresh = Math.max(64, 256 - Math.floor(strength * 180));
+    const solarXor = 0x80 | ((frameIdx & 1) ? 0x40 : 0x20);
+    const rotMasks = [0x15, 0x2a, 0x0f, 0x33];
+    const keepMask = strength > 0.7 ? 0xf3 : 0xff;
+    const bandProb = clamp(strength * 0.65, 0, 1);
+    const pixProb = clamp(strength * 0.18, 0, 1);
+
+    let bandRem = 6 + Math.floor(rand() * 18);
+    let bandMode = 0;
+    let bandMask = 0;
+
+    for (let y = 0; y < h; y++) {
+      if (bandRem <= 0) {
+        bandRem = 4 + Math.floor(rand() * 24);
+        if (rand() < bandProb) {
+          bandMode = 1 + (rand() < 0.5 ? 0 : 1);
+          bandMask = rotMasks[Math.floor(rand() * 4)];
+        } else {
+          bandMode = 0;
+          bandMask = 0;
+        }
+      }
+      bandRem--;
+
+      const rowOff = y * w;
+      if (bandMode === 0) {
+        for (let x = 0; x < w; x++) {
+          let v = plane[rowOff + x];
+          if (v >= solarThresh) v ^= solarXor;
+          plane[rowOff + x] = v;
+        }
+      } else if (bandMode === 1) {
+        for (let x = 0; x < w; x++) {
+          let v = plane[rowOff + x];
+          if (v >= solarThresh) v ^= solarXor;
+          plane[rowOff + x] = (v & keepMask) ^ bandMask;
+        }
+      } else {
+        const b2 = (bandMask << 1) & 0xff;
+        const targetMod = (4 - (y & 3)) & 3;
+        for (let x = 0; x < w; x++) {
+          let v = plane[rowOff + x];
+          if (v >= solarThresh) v ^= solarXor;
+          if ((x & 3) === targetMod) v ^= b2;
+          plane[rowOff + x] = v;
+        }
+      }
+
+      if (pixProb > 0) {
+        for (let x = 0; x < w; x++) {
+          if (rand() < pixProb) {
+            const bit = Math.floor(rand() * 7);
+            plane[rowOff + x] ^= 1 << bit;
+          }
+        }
+      }
+    }
+  }
+
+  _applyTemporalEcho2D(plane, w, h, strength) {
+    if (strength <= 0) return;
+    const len = w * h;
+    if (!this._prev2dY || this._prev2dY.length !== len) {
+      this._prev2dY = new Uint8Array(plane);
+      return;
+    }
+    const alpha = clamp(strength * 0.72, 0, 0.78);
+    const inv = 1 - alpha;
+    const ebuf = this._prev2dY;
+    for (let y = 0; y < h; y++) {
+      const rowOff = y * w;
+      const xLim = Math.min(w, 2);
+      for (let x = 0; x < xLim; x++) {
+        const cv = Math.round(inv * plane[rowOff + x] + alpha * ebuf[rowOff + x]);
+        plane[rowOff + x] = cv;
+        ebuf[rowOff + x] = cv;
+      }
+      for (let x = 2; x < w; x++) {
+        const cv = Math.round(inv * plane[rowOff + x] + alpha * ebuf[rowOff + x - 2]);
+        plane[rowOff + x] = cv;
+        ebuf[rowOff + x] = cv;
+      }
+    }
+  }
+
+  _applyFeedbackTrail2D(plane, w, h, strength, frameIdx) {
+    if (strength <= 0) return;
+    const len = w * h;
+    if (!this._trail2dY || this._trail2dY.length !== len) {
+      this._trail2dY = new Uint8Array(plane);
+      return;
+    }
+    const dx = Math.round(strength * 6.0 * Math.cos(frameIdx * 0.05));
+    const dy = Math.round(strength * 5.0 * Math.sin(frameIdx * 0.04));
+    const decay = 0.35 + 0.62 * strength;
+    const blend = clamp(strength * 0.88, 0, 0.88);
+    const inv = 1 - blend;
+    const tbuf = this._trail2dY;
+
+    const yStart = dy >= 0 ? h - 1 : 0;
+    const yEnd = dy >= 0 ? -1 : h;
+    const yStep = dy >= 0 ? -1 : 1;
+    const xStart = dx >= 0 ? w - 1 : 0;
+    const xEnd = dx >= 0 ? -1 : w;
+    const xStep = dx >= 0 ? -1 : 1;
+
+    for (let y = yStart; y !== yEnd; y += yStep) {
+      const py = clamp(y - dy, 0, h - 1);
+      const rowOff = y * w;
+      const srcOff = py * w;
+      for (let x = xStart; x !== xEnd; x += xStep) {
+        const px = clamp(x - dx, 0, w - 1);
+        const cur = plane[rowOff + x];
+        const p = tbuf[srcOff + px];
+        const bw = (p / 255) * (p / 255);
+        const persisted = clamp(Math.round(p * (0.45 + 0.52 * bw) * decay), 0, 255);
+        const nextT = cur > persisted ? cur : persisted;
+        tbuf[rowOff + x] = nextT;
+        plane[rowOff + x] = Math.round(inv * cur + blend * nextT);
+      }
+    }
+  }
+
+  _applyEdgeRing2D(plane, w, h, strength, frameIdx, seed) {
+    if (w < 8 || h < 8 || strength <= 0) return;
+    const edgeGain = strength * 1.15;
+    const ringGain = strength * 0.7;
+    const dcScale = strength * 40.0;
+    const boundDc = Math.floor(strength * 28.0);
+    const frameSeed = ((frameIdx * 83492791) ^ (seed | 0)) | 0;
+    const rowCopy = this._scratchPlane;
+
+    for (let y = 0; y < h; y++) {
+      const rowOff = y * w;
+      rowCopy.set(plane.subarray(rowOff, rowOff + w));
+      const byHash = ((y >> 3) * 19349663) ^ frameSeed;
+      const yBound = (y & 7) === 0;
+
+      for (let x0 = 0; x0 < w; x0 += 8) {
+        const bx = x0 >> 3;
+        let bh = Math.imul(bx, 73856093) ^ byHash;
+        bh ^= bh >>> 13;
+        const dcBase = Math.trunc(((bh & 0xff) / 127.5 - 1.0) * dcScale);
+        const boundOff = (bh & 0x100) !== 0 ? boundDc : -boundDc;
+        const dcInner = dcBase + (yBound ? boundOff : 0);
+        const dcFirst = dcBase + boundOff;
+
+        const xEnd = Math.min(w, x0 + 8);
+        for (let x = x0; x < xEnd; x++) {
+          const l2 = rowCopy[x >= 2 ? x - 2 : 0];
+          const r2 = rowCopy[x + 2 < w ? x + 2 : w - 1];
+          const l4 = rowCopy[x >= 4 ? x - 4 : 0];
+          const r4 = rowCopy[x + 4 < w ? x + 4 : w - 1];
+          const c = rowCopy[x];
+          const edge = 2 * c - l2 - r2;
+          const ring = l2 + r2 - (l4 + r4);
+          const dc = x === x0 ? dcFirst : dcInner;
+          plane[rowOff + x] = clamp(Math.round(c + edge * edgeGain - ring * ringGain + dc), 0, 255);
+        }
+      }
+    }
+  }
+
+  _applyPixelMelt2D(plane, w, h, strength, rand) {
+    if (h < 2 || strength <= 0) return;
+    const thresh = Math.max(24, 248 - Math.floor(strength * 216));
+    const maxDrip = clamp(strength * 0.96, 0, 0.96);
+    const shiftProb = strength > 0.3 ? strength * 0.35 : 0;
+
+    for (let y = 1; y < h; y++) {
+      const prevOff = (y - 1) * w;
+      const curOff = y * w;
+      let xShift = 0;
+      if (shiftProb > 0 && rand() < shiftProb) {
+        xShift = rand() < 0.5 ? -1 : 1;
+      }
+      for (let x = 0; x < w; x++) {
+        const sx = clamp(x + xShift, 0, w - 1);
+        const p = plane[prevOff + sx];
+        const c = plane[curOff + x];
+        if (p > thresh && p > c) {
+          const a = maxDrip * (p / 255);
+          plane[curOff + x] = Math.round((1 - a) * c + a * p);
+        }
+      }
+    }
+  }
+
+  _applyInterlaceHell2D(plane, w, h, strength, frameIdx, rand) {
+    if (h < 2 || strength <= 0) return;
+    const len = w * h;
+    const havePrev = this._interlace2dY !== null && this._interlace2dY.length === len;
+    if (!havePrev) {
+      this._interlace2dY = new Uint8Array(plane);
+    }
+    const ibuf = this._interlace2dY;
+    const comb = clamp(strength, 0, 1);
+    const invComb = 1 - comb;
+    const targetParity = frameIdx & 1;
+    const maxJit = Math.min(w - 1, Math.round(strength * 16));
+    const tmp = this._scratchPlane;
+
+    for (let y = 0; y < h; y++) {
+      const rowOff = y * w;
+      if (havePrev && (y & 1) === targetParity) {
+        tmp.set(plane.subarray(rowOff, rowOff + w));
+        for (let x = 0; x < w; x++) {
+          plane[rowOff + x] = Math.round(invComb * plane[rowOff + x] + comb * ibuf[rowOff + x]);
+        }
+        ibuf.set(tmp.subarray(0, w), rowOff);
+      } else {
+        ibuf.set(plane.subarray(rowOff, rowOff + w), rowOff);
+      }
+
+      if (maxJit > 0 && ((y & 1) !== targetParity || strength > 0.5)) {
+        let jit = Math.floor(rand() * (maxJit + 1));
+        if (y & 1) jit = -jit;
+        this._shiftPlaneRowNonWrap(plane, rowOff, w, jit);
+      }
+    }
+  }
+
+  _applyChromaSwap2D(uPlane, vPlane, yPlane, w, h, strength, frameIdx) {
+    if (strength <= 0) return;
+    const angle = strength * 2.4 + (frameIdx % 360) * 0.02 * strength;
+    const ca = Math.cos(angle);
+    const sa = Math.sin(angle);
+    const swapMix = strength > 0.35 ? clamp((strength - 0.35) / 0.65, 0, 1) : 0;
+    const oneM = 1 - swapMix;
+    const m00 = oneM * ca - swapMix * sa;
+    const m01 = -oneM * sa - swapMix * ca;
+    const m10 = oneM * sa - swapMix * ca;
+    const m11 = oneM * ca + swapMix * sa;
+    const lumaBleed = strength > 0.25 ? (strength - 0.25) * 0.7 : 0;
+    const lbU = lumaBleed * ca;
+    const lbV = -lumaBleed * sa;
+    const len = w * h;
+
+    for (let i = 0; i < len; i++) {
+      const u = uPlane[i] - 128;
+      const v = vPlane[i] - 128;
+      const ln = lumaBleed > 0 ? yPlane[i] - 128 : 0;
+      uPlane[i] = clamp(Math.round(128 + u * m00 + v * m01 + ln * lbU), 0, 255);
+      vPlane[i] = clamp(Math.round(128 + u * m10 + v * m11 + ln * lbV), 0, 255);
+    }
+  }
+
+  _applyChromaShift2D(plane, w, h, strength, dir, frameIdx, rand) {
+    if (w < 8 || h < 2 || strength <= 0) return;
+    const dx = clamp(Math.round(strength * 14.0), 0, Math.floor(w / 4)) * dir;
+    const gain = 1.0 + dir * 0.22 * strength * Math.sin(frameIdx * 0.09);
+    const bias = Math.round(dir * 14.0 * strength * Math.cos(frameIdx * 0.05));
+    const lut = new Uint8Array(256);
+    for (let v = 0; v < 256; v++) {
+      lut[v] = clamp(Math.round((v - 128) * gain) + 128 + bias, 0, 255);
+    }
+    for (let y = 0; y < h; y++) {
+      let rowDx = dx;
+      if (rand() < strength) {
+        rowDx += Math.floor(rand() * 3) - 1;
+      }
+      const rowOff = y * w;
+      this._shiftPlaneRowNonWrap(plane, rowOff, w, rowDx);
+      for (let x = 0; x < w; x++) {
+        plane[rowOff + x] = lut[plane[rowOff + x]];
+      }
+    }
+  }
+
+  _applyMemPoison2D(planes, w, h, strength, rand) {
+    if (w < 32 || h < 4 || strength <= 0) return;
+    if (rand() >= clamp(strength * 5.0, 0, 1)) return;
+    const nCopies = 1 + Math.floor(strength * 12);
+    const maxC = Math.min(256, Math.floor(w / 2));
+    if (maxC < 16) return;
+
+    for (let i = 0; i < nCopies; i++) {
+      const dp = Math.floor(rand() * 3);
+      const sp = Math.floor(rand() * 3);
+      const clen = 16 + Math.floor(rand() * (maxC - 15));
+      const dy = Math.floor(rand() * h);
+      const sy = Math.floor(rand() * h);
+      const dx = w > clen ? Math.floor(rand() * (w - clen)) : 0;
+      const sx = w > clen ? Math.floor(rand() * (w - clen)) : 0;
+      const dstOff = dy * w + dx;
+      const srcOff = sy * w + sx;
+      planes[dp].set(planes[sp].subarray(srcOff, srcOff + clen), dstOff);
+    }
+  }
+
   _render2D(source, w, h, hooks, intensity, timeSec, seed) {
+    this._ensure2dBuffers(w, h);
     const ctx = this.ctx2d;
     const active = hasAnyActiveHook(hooks, intensity);
+    const frameIdx = Math.floor((Number(timeSec) || 0) * 30);
     const rand = makeFramePrng(timeSec, seed);
     const eChaos = active ? effHookStrength(hooks.frame_chaos, intensity) : 0;
+    const hasPrevFrame = this._prev2dData !== null && this._prev2dData.length === w * h * 4;
 
-    if (eChaos > 0 && this._prev2dData && this._prev2dData.length === w * h * 4 && rand() < eChaos * 0.72) {
+    if (this._shouldHoldFrameChaos(eChaos, hasPrevFrame, rand)) {
       const held = new ImageData(new Uint8ClampedArray(this._prev2dData), w, h);
       ctx.putImageData(held, 0, 0);
       return;
     }
 
     ctx.drawImage(source, 0, 0, w, h);
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const data = imgData.data;
+    const len = data.length;
+
     if (!active) {
-      const imgData = ctx.getImageData(0, 0, w, h);
-      if (!this._prev2dData || this._prev2dData.length !== imgData.data.length) {
-        this._prev2dData = new Uint8ClampedArray(imgData.data.length);
+      if (!this._prev2dData || this._prev2dData.length !== len) {
+        this._prev2dData = new Uint8ClampedArray(len);
       }
-      this._prev2dData.set(imgData.data);
+      this._prev2dData.set(data);
       return;
     }
 
@@ -966,285 +1602,73 @@ export class LiveFxRenderer {
     const eInterlace = effHookStrength(hooks.interlace_hell, intensity);
     const ePoison = effHookStrength(hooks.mem_poison, intensity);
 
-    const imgData = ctx.getImageData(0, 0, w, h);
-    const data = imgData.data;
-    const len = data.length;
-    const rowStride = w * 4;
+    const yPlane = this._y2d;
+    const uPlane = this._u2d;
+    const vPlane = this._v2d;
+    const pxCount = w * h;
 
-    if (eTear > 0 || eSlice > 0 || eBlock > 0 || eMelt > 0 || eShift > 0 || eEdge > 0) {
-      if (!this._scratch2dData || this._scratch2dData.length !== len) {
-        this._scratch2dData = new Uint8ClampedArray(len);
-      }
-    }
-    const scratch = this._scratch2dData;
-
-    if (eBlock > 0) {
-      scratch.set(data);
-      const bw = 16;
-      const bh = 16;
-      const cols = Math.floor(w / bw);
-      const rows = Math.floor(h / bh);
-      const totalBlocks = cols * rows;
-      if (totalBlocks > 1) {
-        const swaps = Math.max(1, Math.floor(totalBlocks * eBlock * 0.45));
-        for (let s = 0; s < swaps; s++) {
-          const b1 = Math.floor(rand() * totalBlocks);
-          const b2 = Math.floor(rand() * totalBlocks);
-          const x1 = (b1 % cols) * bw;
-          const y1 = Math.floor(b1 / cols) * bh;
-          const x2 = (b2 % cols) * bw;
-          const y2 = Math.floor(b2 / cols) * bh;
-          for (let py = 0; py < bh; py++) {
-            const off1 = ((y1 + py) * w + x1) * 4;
-            const off2 = ((y2 + py) * w + x2) * 4;
-            for (let px = 0; px < bw * 4; px++) {
-              data[off1 + px] = scratch[off2 + px];
-            }
-          }
-        }
-      }
+    for (let i = 0, p = 0; p < pxCount; i += 4, p++) {
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const y = 0.299 * r + 0.587 * g + 0.114 * b;
+      yPlane[p] = clamp(Math.round(y), 0, 255);
+      uPlane[p] = clamp(Math.round((b - y) * 0.56433408 + 128), 0, 255);
+      vPlane[p] = clamp(Math.round((r - y) * 0.71326676 + 128), 0, 255);
     }
 
-    if (eSlice > 0) {
-      scratch.set(data);
-      const sliceCount = Math.max(6, Math.floor(10 + eSlice * 28));
-      const sliceH = Math.max(2, Math.floor(h / sliceCount));
-      const maxShift = Math.max(1, Math.floor(w * 0.18 * eSlice));
-      for (let sy = 0; sy < h; sy += sliceH) {
-        if (rand() > 0.25 + eSlice * 0.65) continue;
-        const dx = Math.round((rand() * 2 - 1) * maxShift);
-        if (dx === 0) continue;
-        const yEnd = Math.min(h, sy + sliceH);
-        for (let y = sy; y < yEnd; y++) {
-          const rowOff = y * rowStride;
-          for (let x = 0; x < w; x++) {
-            let sx = (x - dx) % w;
-            if (sx < 0) sx += w;
-            const dst = rowOff + x * 4;
-            const src = rowOff + sx * 4;
-            data[dst] = scratch[src];
-            data[dst + 1] = scratch[src + 1];
-            data[dst + 2] = scratch[src + 2];
-          }
-        }
+    // Y plane hooks (exact C order)
+    if (eSlice > 0) this._applySliceJitter2D(yPlane, w, h, eSlice, rand);
+    if (eTear > 0) this._applyScanlineTear2D(yPlane, w, h, eTear, frameIdx, rand);
+    if (eBlock > 0) this._applyBlockScramble2D(yPlane, w, h, eBlock, 16, rand);
+    if (eQuant > 0) this._applyLumaQuant2D(yPlane, w, h, eQuant, rand);
+    if (eBit > 0) this._applyBitplaneRot2D(yPlane, w, h, eBit, frameIdx, rand);
+    if (eEcho > 0) this._applyTemporalEcho2D(yPlane, w, h, eEcho);
+    if (eTrail > 0) this._applyFeedbackTrail2D(yPlane, w, h, eTrail, frameIdx);
+    if (eEdge > 0) this._applyEdgeRing2D(yPlane, w, h, eEdge, frameIdx, seed);
+    if (eMelt > 0) this._applyPixelMelt2D(yPlane, w, h, eMelt, rand);
+    if (eInterlace > 0) this._applyInterlaceHell2D(yPlane, w, h, eInterlace, frameIdx, rand);
+
+    // Chroma swap on U/V + Y bleed
+    if (eSwap > 0) this._applyChromaSwap2D(uPlane, vPlane, yPlane, w, h, eSwap, frameIdx);
+
+    // U/V plane hooks (exact C order & reduced factors)
+    if (eShift > 0 || eSlice > 0 || eTear > 0 || eBlock > 0 || eBit > 0 || eMelt > 0) {
+      const uvPlanes = [uPlane, vPlane];
+      for (let p = 0; p < 2; p++) {
+        const cp = uvPlanes[p];
+        const dir = p === 0 ? 1 : -1;
+        if (eShift > 0) this._applyChromaShift2D(cp, w, h, eShift, dir, frameIdx, rand);
+        if (eSlice > 0) this._applySliceJitter2D(cp, w, h, eSlice * 0.5, rand);
+        if (eTear > 0) this._applyScanlineTear2D(cp, w, h, eTear * 0.7, frameIdx, rand);
+        if (eBlock > 0) this._applyBlockScramble2D(cp, w, h, eBlock * 0.7, 8, rand);
+        if (eBit > 0) this._applyBitplaneRot2D(cp, w, h, eBit * 0.45, frameIdx + p + 1, rand);
+        if (eMelt > 0) this._applyPixelMelt2D(cp, w, h, eMelt * 0.8, rand);
       }
     }
 
-    if (eTear > 0) {
-      scratch.set(data);
-      const phase = rand() * Math.PI * 2;
-      const freq = 0.04 + eTear * 0.14;
-      const amp = eTear * w * 0.06;
-      const tearBandY = Math.floor(rand() * h);
-      const tearBandH = Math.max(4, Math.floor(h * (0.04 + eTear * 0.12)));
-      const tearBandShift = Math.round((rand() * 2 - 1) * w * 0.2 * eTear);
-      for (let y = 0; y < h; y++) {
-        let shift = Math.round(Math.sin(y * freq + phase) * amp);
-        if (y >= tearBandY && y < tearBandY + tearBandH) {
-          shift += tearBandShift;
-        } else if (rand() < eTear * 0.08) {
-          shift += Math.round((rand() * 2 - 1) * w * 0.08 * eTear);
-        }
-        if (shift === 0) continue;
-        const rowOff = y * rowStride;
-        for (let x = 0; x < w; x++) {
-          let sx = (x - shift) % w;
-          if (sx < 0) sx += w;
-          const dst = rowOff + x * 4;
-          const src = rowOff + sx * 4;
-          data[dst] = scratch[src];
-          data[dst + 1] = scratch[src + 1];
-          data[dst + 2] = scratch[src + 2];
-        }
-      }
-    }
-
-    if (eMelt > 0) {
-      scratch.set(data);
-      const maxDrip = Math.max(2, Math.floor(eMelt * 28));
-      const colStep = eMelt > 0.4 ? 1 : 2;
-      for (let x = 0; x < w; x += colStep) {
-        if (rand() > 0.35 + eMelt * 0.65) continue;
-        let carryR = scratch[x * 4];
-        let carryG = scratch[x * 4 + 1];
-        let carryB = scratch[x * 4 + 2];
-        let dripLeft = 0;
-        for (let y = 0; y < h; y++) {
-          const idx = (y * w + x) * 4;
-          const r = scratch[idx];
-          const g = scratch[idx + 1];
-          const b = scratch[idx + 2];
-          const luma = (r * 77 + g * 150 + b * 29) >> 8;
-          if (luma > 140 && dripLeft === 0) {
-            carryR = r;
-            carryG = g;
-            carryB = b;
-            dripLeft = Math.floor(((luma - 140) / 115) * maxDrip);
-          } else if (dripLeft > 0) {
-            data[idx] = (r + carryR * 3) >> 2;
-            data[idx + 1] = (g + carryG * 3) >> 2;
-            data[idx + 2] = (b + carryB * 3) >> 2;
-            dripLeft -= 1;
-          }
-        }
-      }
-    }
-
-    if (eShift > 0) {
-      scratch.set(data);
-      const shiftPx = Math.max(1, Math.round(eShift * 18));
-      for (let y = 0; y < h; y++) {
-        const rowOff = y * rowStride;
-        for (let x = 0; x < w; x++) {
-          const rx = Math.min(w - 1, x + shiftPx);
-          const bx = Math.max(0, x - shiftPx);
-          const dst = rowOff + x * 4;
-          data[dst] = scratch[rowOff + rx * 4];
-          data[dst + 2] = scratch[rowOff + bx * 4 + 2];
-        }
-      }
-    }
-
-    if (eEdge > 0) {
-      scratch.set(data);
-      const ringGain = eEdge * 1.45;
-      for (let y = 0; y < h; y++) {
-        const isRowEdge = (y & 7) === 0;
-        const rowOff = y * rowStride;
-        const prevRowOff = Math.max(0, y - 1) * rowStride;
-        for (let x = 0; x < w; x++) {
-          if (!isRowEdge && (x & 7) !== 0) continue;
-          const idx = rowOff + x * 4;
-          const nIdx = isRowEdge ? prevRowOff + x * 4 : rowOff + Math.max(0, x - 1) * 4;
-          for (let c = 0; c < 3; c++) {
-            const diff = scratch[idx + c] - scratch[nIdx + c];
-            data[idx + c] = clamp(Math.round(scratch[idx + c] + diff * ringGain), 0, 255);
-          }
-        }
-      }
-    }
-
-    const hasPrev = this._prev2dData !== null && this._prev2dData.length === len;
-    if (
-      eColor > 0 ||
-      eSwap > 0 ||
-      eQuant > 0 ||
-      eBit > 0 ||
-      (hasPrev && (eEcho > 0 || eTrail > 0 || eInterlace > 0))
-    ) {
-      const quantStep = eQuant > 0 ? Math.max(1, Math.round(eQuant * 64)) : 1;
-      const xorMask =
-        eBit > 0
-          ? (Math.floor(rand() * 255) & Math.min(255, Math.floor(eBit * 192))) |
-            (eBit > 0.5 ? 0x24 : 0x08)
-          : 0;
-      const bitProb = eBit * 0.65;
-      const echoAlpha = eEcho * 0.72;
-      const trailWeight = eTrail * 0.88;
-      const interlaceMix = eInterlace * 0.85;
-      const interlaceJitter = eInterlace > 0 ? Math.round((rand() * 2 - 1) * eInterlace * 10) : 0;
-      const cA = (rand() * 2 - 1) * eColor * 0.75;
-      const cB = (rand() * 2 - 1) * eColor * 0.75;
-
-      for (let y = 0; y < h; y++) {
-        const isOddRow = (y & 1) === 1;
-        const rowOff = y * rowStride;
-        for (let x = 0; x < w; x++) {
-          const i = rowOff + x * 4;
-          let r = data[i];
-          let g = data[i + 1];
-          let b = data[i + 2];
-
-          if (eColor > 0) {
-            const nr = r * (1 - Math.abs(cA) * 0.4) + g * cA - b * cB * 0.5;
-            const ng = g * (1 - Math.abs(cB) * 0.4) + b * cB - r * cA * 0.5;
-            const nb = b * (1 - Math.abs(cA + cB) * 0.25) + r * (cA - cB) * 0.5;
-            r = nr;
-            g = ng;
-            b = nb;
-          }
-
-          if (eSwap > 0) {
-            const luma = 0.299 * r + 0.587 * g + 0.114 * b;
-            const sr = luma + (b - luma) * 1.1;
-            const sg = luma + (r - luma) * 0.8;
-            const sb = luma + (g - luma) * 1.1;
-            r = r + (sr - r) * eSwap;
-            g = g + (sg - g) * eSwap;
-            b = b + (sb - b) * eSwap;
-          }
-
-          if (eQuant > 0) {
-            r = Math.round(r / quantStep) * quantStep;
-            g = Math.round(g / quantStep) * quantStep;
-            b = Math.round(b / quantStep) * quantStep;
-          }
-
-          if (eBit > 0 && ((x ^ y) & 7) < bitProb * 8) {
-            r = (r | 0) ^ xorMask;
-            g = (g | 0) ^ (xorMask >> 1);
-            b = (b | 0) ^ ((xorMask << 1) & 255);
-          }
-
-          if (hasPrev) {
-            if (eEcho > 0) {
-              r = r * (1 - echoAlpha) + this._prev2dData[i] * echoAlpha;
-              g = g * (1 - echoAlpha) + this._prev2dData[i + 1] * echoAlpha;
-              b = b * (1 - echoAlpha) + this._prev2dData[i + 2] * echoAlpha;
-            }
-            if (eTrail > 0) {
-              const pr = this._prev2dData[i] * trailWeight;
-              const pg = this._prev2dData[i + 1] * trailWeight;
-              const pb = this._prev2dData[i + 2] * trailWeight;
-              if (pr > r) r = r * 0.35 + pr * 0.65;
-              if (pg > g) g = g * 0.35 + pg * 0.65;
-              if (pb > b) b = b * 0.35 + pb * 0.65;
-            }
-            if (eInterlace > 0 && isOddRow) {
-              const jx = clamp(x + interlaceJitter, 0, w - 1);
-              const pi = rowOff + jx * 4;
-              r = r * (1 - interlaceMix) + this._prev2dData[pi] * interlaceMix;
-              g = g * (1 - interlaceMix) + this._prev2dData[pi + 1] * interlaceMix;
-              b = b * (1 - interlaceMix) + this._prev2dData[pi + 2] * interlaceMix;
-            }
-          }
-
-          data[i] = r;
-          data[i + 1] = g;
-          data[i + 2] = b;
-        }
-      }
-    }
-
+    // mem_poison across Y/U/V planes
     if (ePoison > 0) {
-      const streaks = Math.max(2, Math.floor(ePoison * 36));
-      for (let s = 0; s < streaks; s++) {
-        const sy = Math.floor(rand() * h);
-        const sx = Math.floor(rand() * w);
-        const runLen = Math.max(8, Math.floor(rand() * w * (0.1 + ePoison * 0.35)));
-        const mode = rand();
-        const fillR = Math.floor(rand() * 256);
-        const fillG = Math.floor(rand() * 256);
-        const fillB = Math.floor(rand() * 256);
-        const endX = Math.min(w, sx + runLen);
-        const rowOff = sy * rowStride;
-        for (let x = sx; x < endX; x++) {
-          const i = rowOff + x * 4;
-          if (mode < 0.35) {
-            data[i] ^= fillR;
-            data[i + 1] ^= fillG;
-            data[i + 2] ^= fillB;
-          } else if (mode < 0.7) {
-            data[i] = fillR;
-            data[i + 1] = fillG;
-            data[i + 2] = fillB;
-          } else {
-            data[i] = (data[i] + fillR) & 255;
-            data[i + 1] = fillG;
-            data[i + 2] = data[i + 2] ^ 0xff;
-          }
-        }
+      this._applyMemPoison2D([yPlane, uPlane, vPlane], w, h, ePoison, rand);
+    }
+
+    const cm = computeColorMatrixParams(seed, eColor);
+    const cmBright255 = cm.bright * 255;
+
+    for (let i = 0, p = 0; p < pxCount; i += 4, p++) {
+      let y = yPlane[p];
+      let u = uPlane[p] - 128;
+      let v = vPlane[p] - 128;
+      if (eColor > 0) {
+        y = clamp((y - 128) * cm.contrast + 128 + cmBright255, 0, 255);
+        const nu = u * cm.sat + v * cm.skewU;
+        const nv = v * cm.sat + u * cm.skewV;
+        u = clamp(nu, -128, 127);
+        v = clamp(nv, -128, 127);
       }
+      data[i] = clamp(Math.round(y + 1.402 * v), 0, 255);
+      data[i + 1] = clamp(Math.round(y - 0.344136 * u - 0.714136 * v), 0, 255);
+      data[i + 2] = clamp(Math.round(y + 1.772 * u), 0, 255);
     }
 
     ctx.putImageData(imgData, 0, 0);
@@ -1256,7 +1680,11 @@ export class LiveFxRenderer {
 
   resetHistory() {
     this._hasPrev = false;
+    this._freezeRem = 0;
     this._prev2dData = null;
+    this._prev2dY = null;
+    this._trail2dY = null;
+    this._interlace2dY = null;
   }
 
   destroy() {
@@ -1268,7 +1696,16 @@ export class LiveFxRenderer {
     this.gl = null;
     this.ctx2d = null;
     this._prev2dData = null;
-    this._scratch2dData = null;
+    this._prev2dY = null;
+    this._trail2dY = null;
+    this._interlace2dY = null;
+    this._y2d = null;
+    this._u2d = null;
+    this._v2d = null;
+    this._scratchPlane = null;
+    this._prev2dW = 0;
+    this._prev2dH = 0;
+    this._freezeRem = 0;
     this._hasPrev = false;
   }
 }

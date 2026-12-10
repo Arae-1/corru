@@ -20,6 +20,7 @@ from corru_web.timeline import (  # noqa: E402
     expand_segments_spec,
     is_nle_fast_path,
     parse_base_clip,
+    serialize_segments,
 )
 
 
@@ -203,6 +204,24 @@ class TestTimeline(unittest.TestCase):
 
                 clip_over = parse_base_clip("V1 clip 0", {"path": tmp.name, "speed": 25.0})
                 self.assertAlmostEqual(clip_over["speed"], 16.0)
+
+    def test_serialize_segments_preserves_global_keyframes_under_fx_segment(self) -> None:
+        global_keyframes = [
+            {"t": 0.0, "hooks": {"audio_crush": 0.0}, "ease": "linear"},
+            {"t": 4.0, "hooks": {"audio_crush": 0.8}, "ease": "linear"},
+        ]
+        raw_segments = [
+            {
+                "start": 1.0,
+                "end": 3.0,
+                "mode": "custom",
+                "hooks": {"chroma_shift": 0.6},
+            }
+        ]
+        spec = serialize_segments(raw_segments, {}, global_keyframes=global_keyframes, total_dur=4.0)
+        parts = spec.split(";")
+        self.assertIn("0-4:audio_crush=0~0.8", parts)
+        self.assertIn("1-3:chroma_shift=0.6", parts)
 
 
 if __name__ == "__main__":

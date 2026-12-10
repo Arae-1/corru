@@ -267,21 +267,52 @@ const CorruConfig *corru_active_cfg(double t_sec) {
     }
 
     static _Thread_local CorruConfig tls_cfg;
-    if (g_num_segments == 1) {
-        const CorruSegment *seg = &g_segments[0];
-        if (t_sec >= seg->start_sec && t_sec < seg->end_sec) {
-            return eval_segment(seg, t_sec, &tls_cfg);
-        }
-        return &g_cfg;
-    }
+    CorruConfig seg_tmp;
+    CorruConfig out = g_cfg;
+    int matched = 0;
+    const size_t n_fields = sizeof(g_corru_fields) / sizeof(g_corru_fields[0]);
 
     for (int i = 0; i < g_num_segments; i++) {
         const CorruSegment *seg = &g_segments[i];
-        if (t_sec >= seg->start_sec && t_sec < seg->end_sec) {
-            return eval_segment(seg, t_sec, &tls_cfg);
+        if (t_sec < seg->start_sec || t_sec >= seg->end_sec) {
+            continue;
+        }
+        matched = 1;
+        if (seg->is_none) {
+            continue;
+        }
+        const CorruConfig *sc = eval_segment(seg, t_sec, &seg_tmp);
+        if (sc->seed != g_cfg.seed) {
+            out.seed = sc->seed;
+        }
+        if (sc->mosh_cut >= 0.0) {
+            out.mosh_cut = (out.mosh_cut < 0.0) ? sc->mosh_cut : fmax(out.mosh_cut, sc->mosh_cut);
+        }
+        int seg_has_active = 0;
+        for (size_t f = 0; f < n_fields; f++) {
+            size_t off = g_corru_fields[f].offset;
+            if (off == offsetof(CorruConfig, intensity) || off == offsetof(CorruConfig, mosh_cut)) {
+                continue;
+            }
+            double sv = *(const double *)((const char *)sc + off);
+            if (sv > 0.0) {
+                seg_has_active = 1;
+                double *ov = (double *)((char *)&out + off);
+                if (sv > *ov) {
+                    *ov = sv;
+                }
+            }
+        }
+        if (seg_has_active && sc->intensity > out.intensity) {
+            out.intensity = sc->intensity;
         }
     }
-    return &g_cfg;
+
+    if (!matched) {
+        return &g_cfg;
+    }
+    tls_cfg = out;
+    return &tls_cfg;
 }
 
 double corru_update_video_time(int64_t pts, AVRational tb) {

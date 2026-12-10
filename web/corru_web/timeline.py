@@ -191,21 +191,6 @@ def serialize_segments(
         if kfs[-1][0] < end_dur - 1e-4:
             base_spans.append((kfs[-1][0], end_dur, kfs[-1][1], kfs[-1][1], "linear"))
 
-    for seg_s, seg_e, _ in explicit_segs:
-        next_spans: list[tuple[float, float, dict[str, Any], dict[str, Any], str]] = []
-        for a, b, ha, hb, ez in base_spans:
-            if seg_e <= a + 1e-4 or seg_s >= b - 1e-4:
-                next_spans.append((a, b, ha, hb, ez))
-                continue
-            span = b - a
-            if a < seg_s - 1e-4:
-                u_s = apply_ease((seg_s - a) / span, ez)
-                next_spans.append((a, seg_s, ha, lerp_hooks(ha, hb, u_s), ez))
-            if seg_e < b - 1e-4:
-                u_e = apply_ease((seg_e - a) / span, ez)
-                next_spans.append((seg_e, b, lerp_hooks(ha, hb, u_e), hb, ez))
-        base_spans = next_spans
-
     combined: list[tuple[float, str]] = []
     for a, b, ha, hb, ez in base_spans:
         if b - a > 1e-4:

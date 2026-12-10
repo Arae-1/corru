@@ -685,9 +685,80 @@ export function syncAllTracksToPlayhead(isPlaying, forceSeek = false) {
   }
 }
 
+const MAX_PREVIEW_SIDE = 960;
+
+export function getSequenceCanvasDimensions() {
+  const srcVid = el("source-video");
+  const v2Vid = el("v2-preview-video");
+  let srcW = 0;
+  let srcH = 0;
+
+  const firstV1 = state.v1?.[0];
+  if (firstV1) {
+    const meta = getInputMetaByPath(firstV1.path);
+    if (meta && Number(meta.width) > 0 && Number(meta.height) > 0) {
+      srcW = Number(meta.width);
+      srcH = Number(meta.height);
+    } else if (srcVid && srcVid.videoWidth > 0 && srcVid.videoHeight > 0) {
+      srcW = srcVid.videoWidth;
+      srcH = srcVid.videoHeight;
+    }
+  }
+
+  if (srcW <= 0 || srcH <= 0) {
+    const firstV2 = state.v2?.[0];
+    if (firstV2) {
+      const meta = getInputMetaByPath(firstV2.path);
+      if (meta && Number(meta.width) > 0 && Number(meta.height) > 0) {
+        srcW = Number(meta.width);
+        srcH = Number(meta.height);
+      } else if (v2Vid && v2Vid.videoWidth > 0 && v2Vid.videoHeight > 0) {
+        srcW = v2Vid.videoWidth;
+        srcH = v2Vid.videoHeight;
+      }
+    }
+  }
+
+  if (srcW <= 0 || srcH <= 0) {
+    return { width: 640, height: 360 };
+  }
+
+  const longest = Math.max(srcW, srcH);
+  const scale = longest > MAX_PREVIEW_SIDE ? MAX_PREVIEW_SIDE / longest : 1;
+  const toEven = (val) => Math.max(64, Math.round(val / 2) * 2);
+  return {
+    width: toEven(srcW * scale),
+    height: toEven(srcH * scale),
+  };
+}
+
+function syncAbOverlayBounds() {
+  const overlay = el("ab-compare-overlay");
+  const canvas = el("sequence-canvas");
+  if (!overlay || !canvas || overlay.classList.contains("hidden")) return;
+  const w = canvas.offsetWidth;
+  const h = canvas.offsetHeight;
+  if (w <= 0 || h <= 0) return;
+  overlay.style.left = `${canvas.offsetLeft}px`;
+  overlay.style.top = `${canvas.offsetTop}px`;
+  overlay.style.width = `${w}px`;
+  overlay.style.height = `${h}px`;
+  overlay.style.right = "auto";
+  overlay.style.bottom = "auto";
+}
+
 export function renderPreviewFrame() {
   const canvas = el("sequence-canvas");
-  if (!canvas || !ensureRenderers(canvas)) return;
+  if (!canvas) return;
+
+  const { width: targetW, height: targetH } = getSequenceCanvasDimensions();
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+    if (state.syncAB) syncAbOverlayBounds();
+  }
+
+  if (!ensureRenderers(canvas)) return;
 
   const W = canvas.width;
   const H = canvas.height;
@@ -1104,6 +1175,7 @@ export function toggleSyncAB() {
   const overlay = el("ab-compare-overlay");
   if (overlay) overlay.classList.toggle("hidden", !state.syncAB);
   if (state.syncAB) {
+    syncAbOverlayBounds();
     setAbSplitPct(abSplitPct);
     syncAbOutputVideo(state.isPlaying, true);
     showToast("Sync A/B enabled");
@@ -1322,6 +1394,12 @@ export function setupTransportAndVideos() {
   el("transport-sync-btn")?.addEventListener("click", toggleSyncAB);
   const abOverlay = el("ab-compare-overlay");
   const abDivider = el("ab-divider");
+  const seqCanvas = el("sequence-canvas");
+  if (seqCanvas && typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(() => syncAbOverlayBounds());
+    ro.observe(seqCanvas);
+  }
+  window.addEventListener("resize", syncAbOverlayBounds);
   if (abOverlay && abDivider) {
     let abDragging = false;
     const updateFromClientX = (clientX) => {
