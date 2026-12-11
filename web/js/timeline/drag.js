@@ -558,68 +558,6 @@ export function startFxKeyframeDrag(e, seg, kf, diamond) {
   window.addEventListener("mouseup", onUp);
 }
 
-export function startFxTrackKeyframeDrag(e, track, kf, diamond) {
-  const area = el("nle-tracks-inner");
-  const rect = area ? area.getBoundingClientRect() : { left: 0, width: 1 };
-  const dur = getTimelineDuration();
-  const startX = e.clientX;
-  let moved = false;
-  let pushedHistory = false;
-
-  const onMove = (me) => {
-    if (!moved && Math.abs(me.clientX - startX) < 3) return;
-    moved = true;
-    if (!pushedHistory) {
-      pushHistory();
-      pushedHistory = true;
-      diamond.classList.add("dragging");
-    }
-    let nextT = clamp(timeFromClientX(me.clientX, rect), 0, dur);
-    if (state.snap && !me.altKey) {
-      const pts = getSnapPoints({ trackType: "fxkf" });
-      const snapped = snapTime(nextT, pts, 10, rect.width, dur);
-      nextT = clamp(snapped.time, 0, dur);
-      if (snapped.snappedTo !== null) showSnapLine(snapped.snappedTo);
-      else hideSnapLine();
-    } else {
-      hideSnapLine();
-    }
-    kf.t = round2(nextT);
-    if (state.selectedKeyframe && state.selectedKeyframe.kind === "fx-track" && state.selectedKeyframe.trackId === track.id) {
-      state.selectedKeyframe.t = kf.t;
-    }
-    const pct = dur > 0 ? clamp((kf.t / dur) * 100, 0, 100) : 0;
-    diamond.style.left = `${pct.toFixed(3)}%`;
-    diamond.dataset.kfT = String(kf.t);
-    diamond.title = formatKfTooltip(kf);
-    showDragTooltip(me.clientX, me.clientY, `\u25C6 ${kf.t.toFixed(2)}s`);
-    const trackSvg = diamond.closest(".nle-fx-track")?.querySelector(".fx-track-ramp-svg");
-    if (trackSvg) renderFxTrackRampSvg(track, trackSvg);
-    syncSlidersToPlayhead();
-    renderPreviewFrame();
-  };
-
-  const onUp = () => {
-    window.removeEventListener("mousemove", onMove);
-    window.removeEventListener("mouseup", onUp);
-    hideSnapLine();
-    hideDragTooltip();
-    diamond.classList.remove("dragging");
-    if (!moved) {
-      seekSequenceTo(round2(kf.t));
-      return;
-    }
-    if (Array.isArray(track.keyframes)) track.keyframes.sort((a, b) => a.t - b.t);
-    renderFxTrack();
-    syncSlidersToPlayhead();
-    renderPreviewFrame();
-    scheduleAutosave();
-  };
-
-  window.addEventListener("mousemove", onMove);
-  window.addEventListener("mouseup", onUp);
-}
-
 export function bindTrackDrop(trackEl, trackType) {
   if (!trackEl) return;
   trackEl.addEventListener("dragover", (e) => {
