@@ -238,6 +238,15 @@ export function getActiveFxTrack() {
   return state.fxTracks.find((t) => t.id === state.activeFxTrackId) || state.fxTracks[0] || null;
 }
 
+export function getFxTrackDisplayName(trackOrId) {
+  const tracks = Array.isArray(state.fxTracks) ? state.fxTracks : [];
+  const idx =
+    trackOrId && typeof trackOrId === "object"
+      ? tracks.indexOf(trackOrId)
+      : tracks.findIndex((t) => t.id === trackOrId);
+  return `FX ${idx >= 0 ? idx + 1 : 1}`;
+}
+
 export function setActiveFxTrack(trackId) {
   state.activeFxTrackId = trackId;
   state.lastClickedTrack = `fx-${trackId}`;
@@ -265,12 +274,9 @@ export function stepActiveFxTrack(delta) {
 export function addFxTrack() {
   pushHistory();
   if (!Array.isArray(state.fxTracks)) state.fxTracks = [];
-  const usedNames = new Set(state.fxTracks.map((t) => String(t.name || "").trim()));
-  let n = 1;
-  while (usedNames.has(`FX ${n}`)) n += 1;
   const track = {
     id: state.nextId++,
-    name: `FX ${n}`,
+    name: `FX ${state.fxTracks.length + 1}`,
     muted: false,
     keyframes: [],
   };
@@ -1206,7 +1212,7 @@ export function updateHooksTargetUI() {
   } else {
     const track = getActiveFxTrack();
     if (badge) {
-      badge.textContent = track ? `Global · ${track.name}` : "Global";
+      badge.textContent = track ? `Global · ${getFxTrackDisplayName(track)}` : "Global";
       badge.classList.remove("segment-mode");
       badge.style.borderColor = "";
       badge.style.color = "";

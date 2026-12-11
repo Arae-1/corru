@@ -27,6 +27,7 @@ import {
   HOOK_DEFS,
   countActiveHooks,
   updateGlobalKeyframeControlsState,
+  getFxTrackDisplayName,
   setActiveFxTrack,
   addFxTrack,
   deleteFxTrack,
@@ -584,7 +585,7 @@ export function renderFxTrack() {
         labelEl.className = "nle-track-label nle-label-fx nle-label-fx-baby";
         if (isActiveTrack) labelEl.classList.add("active-fx-track");
         labelEl.dataset.fxTrackId = String(track.id);
-        labelEl.title = `${track.name} Segments`;
+        labelEl.title = `FX ${idx + 1}`;
         labelEl.addEventListener("click", (e) => {
           if (e.target.closest(".fx-lane-btn")) return;
           setActiveFxTrack(track.id);
@@ -592,7 +593,7 @@ export function renderFxTrack() {
 
         const nameSpan = document.createElement("span");
         nameSpan.className = "fx-track-name";
-        nameSpan.textContent = track.name || `FX ${idx + 1}`;
+        nameSpan.textContent = `FX ${idx + 1}`;
 
         const btnsWrap = document.createElement("div");
         btnsWrap.className = "fx-label-btns";
