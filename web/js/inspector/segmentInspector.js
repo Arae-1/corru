@@ -248,7 +248,11 @@ function getFxFillRanges(target) {
     ? { start: round2(target.gapStart), end: round2(target.gapEnd) }
     : null;
 
-  const sortedKfs = [];
+  const targetTrack =
+    state.fxTracks.find((tr) => tr.id === target.trackId) || getActiveFxTrack();
+  const sortedKfs = Array.isArray(targetTrack?.keyframes)
+    ? targetTrack.keyframes.slice().sort((a, b) => a.t - b.t)
+    : [];
   let prevKfObj = null;
   let nextKfObj = null;
   for (const kf of sortedKfs) {
