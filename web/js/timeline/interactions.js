@@ -34,6 +34,7 @@ import {
   updateHooksEditability,
   updateGlobalKeyframeControlsState,
   syncSlidersToPlayhead,
+  addFxTrack,
 } from "../hooks.js";
 import { getInputMetaByPath } from "../projects.js";
 import {
@@ -893,6 +894,13 @@ export function deleteSelected(ripple = false) {
 
 
 export function setupTimelineInteractions() {
+  const addFxTrackBtn = el("add-fx-track-btn");
+  if (addFxTrackBtn) {
+    addFxTrackBtn.addEventListener("click", () => {
+      addFxTrack();
+    });
+  }
+
   const scrollEl = el("nle-tracks-scroll");
   const labelsEl = document.querySelector(".nle-track-labels");
   if (scrollEl && labelsEl) {

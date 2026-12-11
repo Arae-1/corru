@@ -1383,7 +1383,7 @@ input[type="range"]:disabled {
 
 .nle-timeline {
   display: grid;
-  grid-template-columns: 64px 1fr;
+  grid-template-columns: 82px 1fr;
   grid-template-rows: minmax(0, 1fr);
   background: var(--bg-well);
   border: 1px solid var(--seam);
@@ -1411,7 +1411,36 @@ input[type="range"]:disabled {
 .nle-label-spacer {
   height: 22px;
   flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
   border-bottom: 1px solid var(--seam);
+}
+
+.fx-add-track-btn {
+  width: 100%;
+  height: 16px;
+  padding: 0 4px;
+  border: 1px solid var(--border-ctrl);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--track-fx);
+  font-family: var(--sans);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.fx-add-track-btn:hover {
+  color: var(--text-main);
+  background: var(--bg-hover);
+  border-color: var(--track-fx);
 }
 
 .nle-track-label {
@@ -1446,10 +1475,8 @@ input[type="range"]:disabled {
 }
 
 .fx-track-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .fx-label-btns {

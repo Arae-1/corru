@@ -25,7 +25,6 @@ import {
   HOOK_DEFS,
   countActiveHooks,
   updateGlobalKeyframeControlsState,
-  addFxTrack,
   deleteFxTrack,
   toggleFxTrackMuted,
 } from "../hooks.js";
@@ -482,19 +481,6 @@ export function renderFxTrack() {
 
       const btnsWrap = document.createElement("div");
       btnsWrap.className = "fx-label-btns";
-
-      if (idx === 0) {
-        const addBtn = document.createElement("button");
-        addBtn.type = "button";
-        addBtn.className = "fx-lane-btn";
-        addBtn.textContent = "+";
-        addBtn.title = "Add FX Track";
-        addBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          addFxTrack();
-        });
-        btnsWrap.appendChild(addBtn);
-      }
 
       const muteBtn = document.createElement("button");
       muteBtn.type = "button";
