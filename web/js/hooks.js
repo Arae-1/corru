@@ -495,6 +495,13 @@ export function updateGlobalKeyframeControlsState() {
   updateHooksEditability();
 }
 
+export function toggleAutoGlobalKeyframe() {
+  state.autoGlobalKeyframe = !state.autoGlobalKeyframe;
+  updateGlobalKeyframeControlsState();
+  updateHooksEditability();
+  showToast(state.autoGlobalKeyframe ? "Auto-Key ON" : "Auto-Key OFF");
+}
+
 export function syncSlidersToPlayhead() {
   if (!getSelectedFxSegment() && Array.isArray(state.globalKeyframes) && state.globalKeyframes.length > 0) {
     syncHooksUI(interpolateGlobalKeyframes(state.playheadSec));

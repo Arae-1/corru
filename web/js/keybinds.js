@@ -5,7 +5,7 @@
 
 import { el } from "./dom.js";
 import { state, totalDuration, undo, redo } from "./state.js";
-import { addOrUpdateGlobalKeyframe, deleteGlobalKeyframeAtPlayhead, jumpToGlobalKeyframe } from "./hooks.js";
+import { addOrUpdateGlobalKeyframe, deleteGlobalKeyframeAtPlayhead, jumpToGlobalKeyframe, toggleAutoGlobalKeyframe } from "./hooks.js";
 
 export const KEYBINDS_STORAGE_KEY = "corru_keybinds";
 
@@ -37,6 +37,7 @@ export const KEYBIND_DEFS = [
   { id: "delete_keyframe", label: "Delete Keyframe at Playhead", defaultCombo: "Shift+KeyK" },
   { id: "prev_keyframe", label: "Previous Global Keyframe", defaultCombo: "Ctrl+BracketLeft" },
   { id: "next_keyframe", label: "Next Global Keyframe", defaultCombo: "Ctrl+BracketRight" },
+  { id: "toggle_auto_keyframe", label: "Toggle Auto-Key", defaultCombo: "KeyA" },
   { id: "add_ytp_marker", label: "Add YTP Keyframe", defaultCombo: "KeyY" },
   { id: "del_ytp_marker", label: "Delete YTP Keyframe at Playhead", defaultCombo: "Shift+KeyY" },
   { id: "prev_ytp_marker", label: "Previous YTP Keyframe", defaultCombo: "Alt+BracketLeft" },
@@ -394,6 +395,9 @@ export function runKeybindAction(actionId) {
     case "next_keyframe":
       jumpToGlobalKeyframe(1);
       break;
+    case "toggle_auto_keyframe":
+      toggleAutoGlobalKeyframe();
+      return true;
     case "add_ytp_marker":
       actionCallbacks.addYtpMarkerAt(state.playheadSec);
       break;
