@@ -68,6 +68,7 @@ export const KEYBIND_DEFS = [
   { id: "zoom_out", label: "Timeline Zoom Out", defaultCombo: "Minus" },
   { id: "zoom_reset", label: "Reset Timeline Zoom", defaultCombo: "Digit0" },
   { id: "save_project", label: "Save Project", defaultCombo: "Ctrl+KeyS" },
+  { id: "save_project_as", label: "Save Project As", defaultCombo: "Ctrl+Shift+KeyS" },
   { id: "dock_inspector", label: "Dock: Inspector", defaultCombo: "Digit1" },
   { id: "dock_hooks", label: "Dock: Hooks", defaultCombo: "Digit2" },
   { id: "dock_elf", label: "Dock: ELF & Codec", defaultCombo: "Digit3" },
@@ -110,6 +111,7 @@ const actionCallbacks = {
   adjustTimelineZoom: () => {},
   resetTimelineZoom: () => {},
   promptAndSaveProject: () => {},
+  saveProjectAs: () => {},
   duplicateSelected: () => {},
   deleteSelected: () => {},
   runTranscode: () => {},
@@ -473,6 +475,9 @@ export function runKeybindAction(actionId) {
     case "save_project":
       actionCallbacks.promptAndSaveProject();
       break;
+    case "save_project_as":
+      actionCallbacks.saveProjectAs?.();
+      return true;
     case "dock_inspector":
       actionCallbacks.switchDockTab("inspector");
       break;
@@ -586,7 +591,7 @@ export function setupKeyboardShortcuts() {
 
       if (isBlockedControl) {
         const allowCtrlEnter = combo === "Ctrl+Enter";
-        const allowCtrlSave = combo === "Ctrl+KeyS";
+        const allowCtrlSave = combo === "Ctrl+KeyS" || combo === "Ctrl+Shift+KeyS";
         const allowHistory = HISTORY_COMBOS.has(combo) && !isTextInput;
         if (!allowCtrlEnter && !allowCtrlSave && !allowHistory) {
           return;

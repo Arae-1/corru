@@ -404,6 +404,7 @@ export async function saveCurrentProject(explicitName = null) {
       setStatus("save failed", "err");
       return;
     }
+    state.currentProjectName = name;
     showToast(`Saved "${name}"`, "ok");
     await loadProjectsList();
   } catch {
@@ -429,6 +430,22 @@ export async function promptAndSaveProject() {
   if (!trimmed) return;
   if (input) input.value = trimmed;
   saveCurrentProject(trimmed);
+}
+
+export async function saveProjectAs() {
+  const input = el("project-name-input");
+  const currentName = state.currentProjectName || input?.value?.trim() || "";
+  const entered = await showPrompt({
+    title: "Save Project As",
+    label: "New project name",
+    defaultValue: currentName ? `${currentName} copy` : "untitled",
+    confirmText: "Save As",
+  });
+  if (entered === null) return;
+  const trimmed = entered.trim();
+  if (!trimmed) return;
+  if (input) input.value = trimmed;
+  await saveCurrentProject(trimmed);
 }
 
 export async function loadServerProject(nameOrFile) {

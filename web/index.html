@@ -77,6 +77,7 @@
             <button type="button" class="menu-action" data-action="upload-media" role="menuitem">Upload Media...</button>
             <div class="menu-sep"></div>
             <button type="button" class="menu-action" id="menu-save-project-btn" data-action="save-project" role="menuitem">Save Project...</button>
+            <button type="button" class="menu-action" id="menu-save-project-as-btn" data-action="save-project-as" role="menuitem"><span>Save Project As...</span><kbd>Ctrl+Shift+S</kbd></button>
             <button type="button" class="menu-action" id="menu-open-projects-btn" data-action="open-projects" role="menuitem">Open Projects</button>
             <button type="button" class="menu-action" id="menu-import-project-btn" data-action="import-project" role="menuitem">Import Project JSON...</button>
             <button type="button" class="menu-action" id="menu-export-project-btn" data-action="export-project" role="menuitem">Export Project JSON</button>
@@ -859,6 +860,7 @@
         <div class="projects-toolbar">
           <input type="text" id="project-name-input" class="projects-name-input" placeholder="Project name..." />
           <button type="button" id="save-project-btn" class="btn btn-primary btn-sm">Save Current Project</button>
+          <button type="button" id="save-project-as-btn" class="btn btn-sm">Save As...</button>
           <button type="button" id="import-project-btn" class="btn btn-sm">Import .json</button>
           <input type="file" id="import-project-input" accept=".json,application/json" hidden />
           <button type="button" id="refresh-projects-btn" class="btn btn-sm">Refresh</button>

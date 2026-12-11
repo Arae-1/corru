@@ -55,6 +55,7 @@ import {
   uploadFiles,
   saveCurrentProject,
   promptAndSaveProject,
+  saveProjectAs,
   exportCurrentProjectJson,
   importProjectFile,
   loadProjectsList,
@@ -314,6 +315,9 @@ function handleMenuAction(action) {
     case "save-project":
       promptAndSaveProject();
       break;
+    case "save-project-as":
+      saveProjectAs();
+      break;
     case "open-projects":
       switchTab("projects");
       break;
@@ -330,7 +334,8 @@ function handleMenuAction(action) {
         state.a1.length > 0 ||
         state.a2.length > 0 ||
         state.a3.length > 0 ||
-        state.segments.length > 0;
+        state.segments.length > 0 ||
+        state.fxTracks.some((t) => Array.isArray(t.keyframes) && t.keyframes.length > 0);
       if (hasContent) {
         showConfirm({
           title: "Clear Sequence",
@@ -569,6 +574,7 @@ function wireEventBus() {
       renderTimeline();
     },
     promptAndSaveProject,
+    saveProjectAs,
     duplicateSelected,
     deleteSelected,
     runTranscode,
@@ -722,6 +728,7 @@ export async function init() {
 
   // Projects tab controls
   el("save-project-btn")?.addEventListener("click", () => saveCurrentProject());
+  el("save-project-as-btn")?.addEventListener("click", () => saveProjectAs());
   el("refresh-projects-btn")?.addEventListener("click", loadProjectsList);
   el("import-project-btn")?.addEventListener("click", () => el("import-project-input")?.click());
   el("import-project-input")?.addEventListener("change", async (e) => {

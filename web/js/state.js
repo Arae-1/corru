@@ -378,6 +378,7 @@ export const state = {
   lastOutputFilename: "",
   activeTab: "transcode",
   lastFxDuration: 2.0,
+  currentProjectName: "",
 };
 
 export const undoStack = [];
@@ -522,6 +523,7 @@ export function captureSnapshot() {
     seed: seedIn ? seedIn.value : "42",
     selected: { ...state.selection },
     nextId: state.nextId,
+    currentProjectName: state.currentProjectName || "",
   };
 }
 
@@ -567,6 +569,9 @@ export function restoreSnapshot(snap) {
   if (codecSel && snap.codec !== undefined) codecSel.value = snap.codec;
   const seedIn = el("seed-input");
   if (seedIn && snap.seed !== undefined) seedIn.value = String(snap.seed);
+  state.currentProjectName = typeof snap.currentProjectName === "string" ? snap.currentProjectName : "";
+  const projIn = el("project-name-input");
+  if (projIn) projIn.value = state.currentProjectName || "";
 
   if (state.selection.type === "fx") {
     const seg = getSelectedFxSegment();
@@ -622,19 +627,23 @@ export function redo() {
 
 export function clearSequence(cbs = {}) {
   const hasAudio = AUDIO_TRACKS.some((t) => state[t].length > 0);
+  const hasTrackKfs = Array.isArray(state.fxTracks) && state.fxTracks.some((t) => Array.isArray(t.keyframes) && t.keyframes.length > 0);
   const hasGlobalHooks = HOOK_DEFS.some((cfg) => Number(state.globalHooks?.[cfg.key] || 0) !== 0);
   const hasMutedTrack = Object.values(state.mutedTracks || {}).some(Boolean);
   const elfSel = el("elf-mode-select");
   const hasElfMode = Boolean(elfSel && elfSel.value && elfSel.value !== "none");
+  const hasProjectName = Boolean(state.currentProjectName || el("project-name-input")?.value?.trim());
   if (
     state.v1.length === 0 &&
     state.v2.length === 0 &&
     !hasAudio &&
+    !hasTrackKfs &&
     state.segments.length === 0 &&
     state.ytpMarkers.length === 0 &&
     !hasGlobalHooks &&
     !hasMutedTrack &&
-    !hasElfMode
+    !hasElfMode &&
+    !hasProjectName
   ) {
     return;
   }
@@ -652,6 +661,9 @@ export function clearSequence(cbs = {}) {
   state.mutedTracks = createDefaultMutedTracks();
   state.selection = { type: null, id: null };
   state.playheadSec = 0;
+  state.currentProjectName = "";
+  const projIn = el("project-name-input");
+  if (projIn) projIn.value = "";
   const presetSel = el("preset-select");
   if (presetSel) presetSel.value = "";
   if (elfSel && Array.from(elfSel.options).some((o) => o.value === "none")) {
@@ -771,9 +783,10 @@ export function applyProjectPayload(proj, projectName = "", { pushUndo = true } 
     const sanitizeIn = el("sanitize-output-input");
     if (sanitizeIn && proj.sanitize !== undefined) sanitizeIn.checked = Boolean(proj.sanitize);
 
+    state.currentProjectName = typeof projectName === "string" ? projectName.trim() : "";
     const nameIn = el("project-name-input");
-    if (projectName && nameIn) {
-      nameIn.value = projectName;
+    if (state.currentProjectName && nameIn) {
+      nameIn.value = state.currentProjectName;
     }
 
     syncHooksUI(state.globalHooks);
