@@ -349,6 +349,49 @@ export function syncHooksUI(hooksObj, opts = {}) {
   }
   updateHookCounts();
   applyHookFilter();
+  updateHooksEditability();
+}
+
+export function canEditHooksAtPlayhead() {
+  if (getSelectedFxSegment()) return true;
+  if (Array.isArray(state.globalKeyframes) && state.globalKeyframes.length >= 1) {
+    if (state.autoGlobalKeyframe) return true;
+    return state.globalKeyframes.some((k) => Math.abs(k.t - state.playheadSec) <= 0.05);
+  }
+  return true;
+}
+
+export function updateHooksEditability() {
+  const editable = canEditHooksAtPlayhead();
+  const intensityInput = el("hook-intensity");
+  if (intensityInput) intensityInput.disabled = !editable;
+  intensityInput?.closest(".global-intensity")?.classList.toggle("disabled", !editable);
+
+  for (const cfg of HOOK_DEFS) {
+    const input = el(`hook-${cfg.key}`);
+    if (input) input.disabled = !editable;
+    const item = el(`item-${cfg.key}`);
+    if (item) item.classList.toggle("disabled", !editable);
+  }
+
+  for (const btnId of ["zero-hooks-btn", "randomize-btn", "chaos-btn"]) {
+    const btn = el(btnId);
+    if (btn) btn.disabled = !editable;
+  }
+
+  const easeSel = el("global-kf-ease");
+  if (easeSel) {
+    const hasKfs = Array.isArray(state.globalKeyframes) && state.globalKeyframes.length >= 1;
+    const hasAt = hasKfs && state.globalKeyframes.some((k) => Math.abs(k.t - state.playheadSec) <= 0.05);
+    easeSel.disabled = !getSelectedFxSegment() && hasKfs ? !hasAt : false;
+  }
+
+  const autoBtn = el("global-kf-auto-btn");
+  if (autoBtn) {
+    const autoOn = Boolean(state.autoGlobalKeyframe);
+    autoBtn.classList.toggle("active", autoOn);
+    autoBtn.setAttribute("aria-pressed", String(autoOn));
+  }
 }
 
 export function flushPendingHooksUI() {
@@ -388,10 +431,14 @@ export function applySingleHookEdit(key, value) {
   if (Array.isArray(state.globalKeyframes) && state.globalKeyframes.length >= 1) {
     const dur = Math.max(0, totalDuration());
     const t = round2(clamp(state.playheadSec, 0, dur));
-    const kf = state.globalKeyframes.find((k) => Math.abs(k.t - t) <= 0.05);
+    let kf = state.globalKeyframes.find((k) => Math.abs(k.t - t) <= 0.05);
     if (!kf) {
-      showMissingKeyframeToast();
-      return;
+      if (!state.autoGlobalKeyframe) {
+        showMissingKeyframeToast();
+        return;
+      }
+      kf = upsertGlobalKeyframeAt(t, interpolateGlobalKeyframes(t));
+      state.selectedKeyframe = { kind: "global", t: kf.t, v2Id: null };
     }
     kf.hooks[key] = value;
     emit("render:fxTrack");
@@ -445,6 +492,7 @@ export function updateGlobalKeyframeControlsState() {
     const targetKf = findNearestGlobalKeyframe(state.playheadSec);
     easeSel.value = targetKf ? normalizeEase(targetKf.ease) : normalizeEase(state.defaultGlobalEase);
   }
+  updateHooksEditability();
 }
 
 export function syncSlidersToPlayhead() {
@@ -530,9 +578,12 @@ export function loadHooksIntoUI(hooks, forceDisable = false) {
   } else if (Array.isArray(state.globalKeyframes) && state.globalKeyframes.length >= 1) {
     const dur = Math.max(0, totalDuration());
     const t = round2(clamp(state.playheadSec, 0, dur));
-    const kf = state.globalKeyframes.find((k) => Math.abs(k.t - t) <= 0.05);
+    let kf = state.globalKeyframes.find((k) => Math.abs(k.t - t) <= 0.05);
     if (kf) {
       kf.hooks = cloneHooks(src);
+    } else if (state.autoGlobalKeyframe) {
+      kf = upsertGlobalKeyframeAt(t, src);
+      state.selectedKeyframe = { kind: "global", t: kf.t, v2Id: null };
     } else {
       showMissingKeyframeToast();
       uiHooks = interpolateGlobalKeyframes(state.playheadSec);
@@ -560,6 +611,7 @@ export function markSelectedSegmentCustom() {
 }
 
 export function zeroAllHooks() {
+  if (!canEditHooksAtPlayhead()) return;
   pushHistory();
   const zero = createDefaultHooks(1.0);
   loadHooksIntoUI(zero);
@@ -588,6 +640,7 @@ export function buildChaosHooks() {
 }
 
 export function randomizeHooks(chaos = false) {
+  if (!canEditHooksAtPlayhead()) return;
   pushHistory();
   const hooks = chaos ? buildChaosHooks() : buildRandomHooks();
   loadHooksIntoUI(hooks);
@@ -623,6 +676,7 @@ export function renderHookCards() {
       emit("render:preview");
     });
     intensityInput.addEventListener("dblclick", () => {
+      if (!canEditHooksAtPlayhead()) return;
       pushHistory();
       setHookSliderValue("intensity", 1.0);
       applySingleHookEdit("intensity", 1.0);
@@ -692,6 +746,7 @@ export function renderHookCards() {
     });
 
     input.addEventListener("dblclick", () => {
+      if (!canEditHooksAtPlayhead()) return;
       pushHistory();
       setHookSliderValue(cfg.key, 0);
       applySingleHookEdit(cfg.key, 0);
@@ -847,6 +902,7 @@ export function updateHooksTargetUI() {
     if (doneBtn) doneBtn.classList.add("hidden");
     if (globalBtn) globalBtn.classList.add("active");
   }
+  updateHooksEditability();
 }
 
 export function renderLibCheckboxes(libs) {

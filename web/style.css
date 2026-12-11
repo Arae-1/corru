@@ -752,6 +752,11 @@ input[type="range"]::-moz-range-thumb {
   border: 1px solid var(--seam);
 }
 
+input[type="range"]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 /* --- Top Stage: Media Bin + Monitor + Right Dock --- */
 
 .nle-top-stage {
@@ -2519,6 +2524,11 @@ input[type="range"]::-moz-range-thumb {
   text-align: right;
 }
 
+.global-intensity.disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .hook-filters-row {
   display: flex;
   align-items: center;
@@ -2578,6 +2588,11 @@ input[type="range"]::-moz-range-thumb {
 .slider-item.active {
   border-color: var(--accent);
   background: var(--accent-bg);
+}
+
+.slider-item.disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .slider-top {

@@ -27,6 +27,8 @@ import {
   addOrUpdateGlobalKeyframe,
   deleteGlobalKeyframeAtPlayhead,
   jumpToGlobalKeyframe,
+  updateGlobalKeyframeControlsState,
+  updateHooksEditability,
 } from "../hooks.js";
 import { renderPreviewFrame } from "../playback.js";
 import { sortSegments, renderFxTrack } from "../timeline/render.js";
@@ -489,6 +491,11 @@ export function bindSegmentInspectorEvents() {
   el("global-kf-add-btn")?.addEventListener("click", addOrUpdateGlobalKeyframe);
   el("global-kf-next-btn")?.addEventListener("click", () => jumpToGlobalKeyframe(1));
   el("global-kf-del-btn")?.addEventListener("click", deleteGlobalKeyframeAtPlayhead);
+  el("global-kf-auto-btn")?.addEventListener("click", () => {
+    state.autoGlobalKeyframe = !state.autoGlobalKeyframe;
+    updateGlobalKeyframeControlsState();
+    updateHooksEditability();
+  });
   el("global-kf-ease")?.addEventListener("change", () => {
     const ease = normalizeEase(el("global-kf-ease").value);
     state.defaultGlobalEase = ease;

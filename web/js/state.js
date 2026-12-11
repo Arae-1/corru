@@ -308,6 +308,7 @@ export const state = {
   globalHooks: createDefaultHooks(1.0),
   globalKeyframes: [],
   defaultGlobalEase: "linear",
+  autoGlobalKeyframe: false,
   defaultV2Ease: "linear",
   v1: [],
   v2: [],
