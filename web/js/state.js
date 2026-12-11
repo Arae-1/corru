@@ -328,6 +328,7 @@ export const state = {
   hookSearch: "",
   globalHooks: createDefaultHooks(1.0),
   fxTracks: createDefaultFxTracks(),
+  fxTracksCollapsed: false,
   defaultGlobalEase: "linear",
   autoGlobalKeyframe: false,
   defaultV2Ease: "linear",
@@ -494,6 +495,7 @@ export function captureSnapshot() {
     a3: state.a3.map((c) => ({ ...c })),
     mutedTracks: { ...state.mutedTracks },
     fxTracks: cloneFxTracks(state.fxTracks),
+    fxTracksCollapsed: Boolean(state.fxTracksCollapsed),
     segments: state.segments.map(cloneSegment),
     globalHooks: cloneHooks(state.globalHooks),
     ytpMarkers: cloneYtpMarkers(state.ytpMarkers),
@@ -516,6 +518,7 @@ export function restoreSnapshot(snap) {
   state.a3 = (snap.a3 || []).map((c) => ({ ...c }));
   state.mutedTracks = { ...createDefaultMutedTracks(), ...(snap.mutedTracks || {}) };
   state.fxTracks = cloneFxTracks(snap.fxTracks);
+  state.fxTracksCollapsed = Boolean(snap.fxTracksCollapsed);
   state.segments = (snap.segments || []).map(cloneSegment);
   state.globalHooks = cloneHooks(snap.globalHooks);
   state.ytpMarkers = cloneYtpMarkers(snap.ytpMarkers);
@@ -620,6 +623,7 @@ export function clearSequence(cbs = {}) {
   state.v2 = [];
   for (const track of AUDIO_TRACKS) state[track] = [];
   state.fxTracks = createDefaultFxTracks();
+  state.fxTracksCollapsed = false;
   state.segments = [];
   state.ytpMarkers = [];
   state.globalHooks = createDefaultHooks(1.0);
@@ -664,6 +668,7 @@ export function buildProjectPayload() {
     a3: state.a3.map((c) => ({ ...c })),
     mutedTracks: { ...state.mutedTracks },
     fxTracks: cloneFxTracks(state.fxTracks),
+    fxTracksCollapsed: Boolean(state.fxTracksCollapsed),
     segments: segs,
     fx: segs.map(cloneSegment),
     globalHooks: cloneHooks(state.globalHooks),
@@ -707,6 +712,7 @@ export function applyProjectPayload(proj, projectName = "", { pushUndo = true } 
     state.a3 = filterClips(proj.a3);
     state.mutedTracks = { ...createDefaultMutedTracks(), ...(proj.mutedTracks || proj.muted_tracks || {}) };
     state.fxTracks = cloneFxTracks(proj.fxTracks || proj.fx_tracks);
+    state.fxTracksCollapsed = Boolean(proj.fxTracksCollapsed ?? proj.fx_tracks_collapsed);
     state.segments = segsSrc.map(cloneSegment);
     state.globalHooks = cloneHooks(proj.globalHooks);
     state.ytpMarkers = cloneYtpMarkers(proj.ytpMarkers || proj.ytp_markers);

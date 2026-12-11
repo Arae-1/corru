@@ -20,11 +20,13 @@ import {
   getTimelineDuration,
   getAudioTrackArray,
   interpolateFxSegmentHooks,
+  scheduleAutosave,
 } from "../state.js";
 import {
   HOOK_DEFS,
   countActiveHooks,
   updateGlobalKeyframeControlsState,
+  addFxTrack,
   deleteFxTrack,
   toggleFxTrackMuted,
 } from "../hooks.js";
@@ -452,10 +454,14 @@ export function renderFxTrack() {
   const labelsContainer = document.querySelector(".nle-track-labels");
   const tracksInner = el("nle-tracks-inner");
   if (labelsContainer) {
-    labelsContainer.querySelectorAll(".nle-label-fx").forEach((node) => node.remove());
+    labelsContainer
+      .querySelectorAll(".nle-label-fx-master, .nle-label-fx")
+      .forEach((node) => node.remove());
   }
   if (tracksInner) {
-    tracksInner.querySelectorAll(".nle-fx-track").forEach((node) => node.remove());
+    tracksInner
+      .querySelectorAll(".nle-fx-master-track, .nle-fx-track")
+      .forEach((node) => node.remove());
   }
 
   const fxTracks =
@@ -468,149 +474,225 @@ export function renderFxTrack() {
   let labelAnchor = labelsContainer?.querySelector(".nle-label-a3") || null;
   let trackAnchor = el("nle-a3-track");
 
-  fxTracks.forEach((track, idx) => {
-    if (labelsContainer && labelAnchor) {
-      const labelEl = document.createElement("div");
-      labelEl.className = "nle-track-label nle-label-fx";
-      labelEl.dataset.fxTrackId = String(track.id);
-      labelEl.title = `${track.name} Segments`;
+  const masterMuted = Boolean(state.mutedTracks?.fx);
+  const collapsed = Boolean(state.fxTracksCollapsed);
 
-      const nameSpan = document.createElement("span");
-      nameSpan.className = "fx-track-name";
-      nameSpan.textContent = track.name || `FX ${idx + 1}`;
+  if (labelsContainer && labelAnchor) {
+    const masterLabelEl = document.createElement("div");
+    masterLabelEl.className = "nle-track-label nle-label-fx-master";
+    masterLabelEl.title = collapsed ? "Expand FX Tracks" : "Collapse FX Tracks";
 
-      const btnsWrap = document.createElement("div");
-      btnsWrap.className = "fx-label-btns";
+    const toggleCollapse = (e) => {
+      e.stopPropagation();
+      state.fxTracksCollapsed = !state.fxTracksCollapsed;
+      renderFxTrack();
+    };
 
-      const muteBtn = document.createElement("button");
-      muteBtn.type = "button";
-      muteBtn.className = "fx-lane-btn";
-      if (track.muted) muteBtn.classList.add("muted");
-      muteBtn.textContent = "\u26A1";
-      muteBtn.title = track.muted ? "Enable FX Track" : "Bypass FX Track";
-      muteBtn.setAttribute("aria-pressed", String(Boolean(track.muted)));
-      muteBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        toggleFxTrackMuted(track.id);
-      });
-      btnsWrap.appendChild(muteBtn);
+    const leftGroup = document.createElement("div");
+    leftGroup.className = "fx-master-left";
 
-      if (fxTracks.length > 1) {
-        const delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "fx-lane-btn fx-lane-del-btn";
-        delBtn.textContent = "\u00D7";
-        delBtn.title = "Remove FX Track";
-        delBtn.addEventListener("click", (e) => {
+    const collapseBtn = document.createElement("button");
+    collapseBtn.type = "button";
+    collapseBtn.className = "fx-lane-btn fx-collapse-btn";
+    collapseBtn.textContent = collapsed ? "\u25B8" : "\u25BE";
+    collapseBtn.title = collapsed ? "Expand FX Tracks" : "Collapse FX Tracks";
+    collapseBtn.setAttribute("aria-expanded", String(!collapsed));
+    collapseBtn.addEventListener("click", toggleCollapse);
+
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "fx-track-name fx-master-title";
+    titleSpan.textContent = "FX";
+    titleSpan.addEventListener("click", toggleCollapse);
+
+    leftGroup.append(collapseBtn, titleSpan);
+
+    const btnsWrap = document.createElement("div");
+    btnsWrap.className = "fx-label-btns";
+
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "fx-lane-btn fx-add-btn";
+    addBtn.textContent = "+";
+    addBtn.title = "Add FX Track";
+    addBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      addFxTrack();
+    });
+
+    const masterMuteBtn = document.createElement("button");
+    masterMuteBtn.type = "button";
+    masterMuteBtn.className = "fx-lane-btn";
+    if (masterMuted) masterMuteBtn.classList.add("muted");
+    masterMuteBtn.textContent = "\u26A1";
+    masterMuteBtn.title = masterMuted ? "Enable All FX" : "Bypass All FX";
+    masterMuteBtn.setAttribute("aria-pressed", String(masterMuted));
+    masterMuteBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      state.mutedTracks.fx = !state.mutedTracks.fx;
+      renderFxTrack();
+      emit("render:preview");
+      scheduleAutosave();
+    });
+
+    btnsWrap.append(addBtn, masterMuteBtn);
+    masterLabelEl.append(leftGroup, btnsWrap);
+    labelAnchor.after(masterLabelEl);
+    labelAnchor = masterLabelEl;
+  }
+
+  if (tracksInner && trackAnchor) {
+    const masterTrackEl = document.createElement("div");
+    masterTrackEl.className = "nle-track nle-fx-master-track";
+    if (masterMuted) masterTrackEl.classList.add("fx-muted");
+    trackAnchor.after(masterTrackEl);
+    trackAnchor = masterTrackEl;
+  }
+
+  if (!collapsed) {
+    fxTracks.forEach((track, idx) => {
+      if (labelsContainer && labelAnchor) {
+        const labelEl = document.createElement("div");
+        labelEl.className = "nle-track-label nle-label-fx nle-label-fx-baby";
+        labelEl.dataset.fxTrackId = String(track.id);
+        labelEl.title = `${track.name} Segments`;
+
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "fx-track-name";
+        nameSpan.textContent = track.name || `FX ${idx + 1}`;
+
+        const btnsWrap = document.createElement("div");
+        btnsWrap.className = "fx-label-btns";
+
+        const muteBtn = document.createElement("button");
+        muteBtn.type = "button";
+        muteBtn.className = "fx-lane-btn";
+        if (track.muted) muteBtn.classList.add("muted");
+        muteBtn.textContent = "\u26A1";
+        muteBtn.title = track.muted ? "Enable FX Track" : "Bypass FX Track";
+        muteBtn.setAttribute("aria-pressed", String(Boolean(track.muted)));
+        muteBtn.addEventListener("click", (e) => {
           e.stopPropagation();
-          deleteFxTrack(track.id);
+          toggleFxTrackMuted(track.id);
         });
-        btnsWrap.appendChild(delBtn);
+        btnsWrap.appendChild(muteBtn);
+
+        if (fxTracks.length > 1) {
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "fx-lane-btn fx-lane-del-btn";
+          delBtn.textContent = "\u00D7";
+          delBtn.title = "Remove FX Track";
+          delBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            deleteFxTrack(track.id);
+          });
+          btnsWrap.appendChild(delBtn);
+        }
+
+        labelEl.append(nameSpan, btnsWrap);
+        labelAnchor.after(labelEl);
+        labelAnchor = labelEl;
       }
 
-      labelEl.append(nameSpan, btnsWrap);
-      labelAnchor.after(labelEl);
-      labelAnchor = labelEl;
-    }
+      if (tracksInner && trackAnchor) {
+        const trackEl = document.createElement("div");
+        trackEl.className = "nle-track nle-fx-track";
+        trackEl.id = `nle-fx-track-${track.id}`;
+        trackEl.dataset.fxTrackId = String(track.id);
+        if (track.muted || masterMuted) trackEl.classList.add("fx-muted");
 
-    if (tracksInner && trackAnchor) {
-      const trackEl = document.createElement("div");
-      trackEl.className = "nle-track nle-fx-track";
-      trackEl.id = `nle-fx-track-${track.id}`;
-      trackEl.dataset.fxTrackId = String(track.id);
-      if (track.muted) trackEl.classList.add("fx-muted");
+        const trackSegs = state.segments.filter(
+          (seg) =>
+            seg.trackId === track.id ||
+            (idx === 0 && (seg.trackId == null || !fxTracks.some((t) => t.id === seg.trackId))),
+        );
 
-      const trackSegs = state.segments.filter(
-        (seg) =>
-          seg.trackId === track.id ||
-          (idx === 0 && (seg.trackId == null || !fxTracks.some((t) => t.id === seg.trackId))),
-      );
+        if (trackSegs.length === 0) {
+          trackEl.innerHTML = '<div class="nle-track-empty">Pass-through</div>';
+        } else {
+          const frag = document.createDocumentFragment();
+          trackSegs.forEach((seg) => {
+            const segIdx = state.segments.indexOf(seg);
+            const segEl = document.createElement("div");
+            segEl.className = "nle-segment";
+            segEl.dataset.segId = String(seg.id);
+            segEl.dataset.fxTrackId = String(track.id);
+            if (seg.mode === "none") segEl.classList.add("clean");
+            if (state.selection.type === "fx" && state.selection.id === seg.id) segEl.classList.add("selected");
+            segEl.style.left = `${((seg.start / dur) * 100).toFixed(3)}%`;
+            segEl.style.width = `${Math.max(1.0, ((seg.end - seg.start) / dur) * 100).toFixed(3)}%`;
 
-      if (trackSegs.length === 0) {
-        trackEl.innerHTML = '<div class="nle-track-empty">Pass-through</div>';
-      } else {
-        const frag = document.createDocumentFragment();
-        trackSegs.forEach((seg) => {
-          const segIdx = state.segments.indexOf(seg);
-          const segEl = document.createElement("div");
-          segEl.className = "nle-segment";
-          segEl.dataset.segId = String(seg.id);
-          segEl.dataset.fxTrackId = String(track.id);
-          if (seg.mode === "none") segEl.classList.add("clean");
-          if (state.selection.type === "fx" && state.selection.id === seg.id) segEl.classList.add("selected");
-          segEl.style.left = `${((seg.start / dur) * 100).toFixed(3)}%`;
-          segEl.style.width = `${Math.max(1.0, ((seg.end - seg.start) / dur) * 100).toFixed(3)}%`;
-
-          const segLen = Math.max(0.0001, seg.end - seg.start);
-          let fi = Math.max(0, Number(seg.fade_in) || 0);
-          let fo = Math.max(0, Number(seg.fade_out) || 0);
-          if (fi + fo > segLen) {
-            const scale = segLen / (fi + fo);
-            fi *= scale;
-            fo *= scale;
-          }
-          if ((fi > 0 || fo > 0) && seg.mode !== "none") {
-            const leftPct = ((fi / segLen) * 100).toFixed(2);
-            const rightPct = (100 - (fo / segLen) * 100).toFixed(2);
-            const rampEl = document.createElement("div");
-            rampEl.className = "nle-seg-ramp";
-            rampEl.style.clipPath = `polygon(0% 100%, ${leftPct}% 0%, ${rightPct}% 0%, 100% 100%)`;
-            segEl.appendChild(rampEl);
-          }
-
-          if (Array.isArray(seg.keyframes) && seg.keyframes.length >= 1) {
-            const svgEl = document.createElementNS(SVG_NS, "svg");
-            svgEl.setAttribute("class", "fx-seg-ramp-svg");
-            svgEl.setAttribute("viewBox", "0 0 1000 100");
-            svgEl.setAttribute("preserveAspectRatio", "none");
-            renderFxSegmentRampSvg(seg, svgEl);
-            segEl.appendChild(svgEl);
-
-            const segDur = Math.max(0.01, seg.end - seg.start);
-            for (const kf of seg.keyframes) {
-              const diamond = document.createElement("div");
-              diamond.className = "fx-kf-diamond";
-              if (Math.abs(seg.start + kf.t - state.playheadSec) <= 0.05) {
-                diamond.classList.add("active");
-              }
-              if (
-                state.selectedKeyframe &&
-                state.selectedKeyframe.kind === "fx" &&
-                state.selectedKeyframe.segId === seg.id &&
-                Math.abs(kf.t - state.selectedKeyframe.t) <= 0.02
-              ) {
-                diamond.classList.add("selected-kf");
-              }
-              const pct = clamp((kf.t / segDur) * 100, 0, 100);
-              diamond.style.left = `${pct.toFixed(3)}%`;
-              diamond.dataset.segId = String(seg.id);
-              diamond.dataset.kfT = String(kf.t);
-              diamond.title = formatKfTooltip(kf);
-              segEl.appendChild(diamond);
+            const segLen = Math.max(0.0001, seg.end - seg.start);
+            let fi = Math.max(0, Number(seg.fade_in) || 0);
+            let fo = Math.max(0, Number(seg.fade_out) || 0);
+            if (fi + fo > segLen) {
+              const scale = segLen / (fi + fo);
+              fi *= scale;
+              fo *= scale;
             }
-          }
+            if ((fi > 0 || fo > 0) && seg.mode !== "none") {
+              const leftPct = ((fi / segLen) * 100).toFixed(2);
+              const rightPct = (100 - (fo / segLen) * 100).toFixed(2);
+              const rampEl = document.createElement("div");
+              rampEl.className = "nle-seg-ramp";
+              rampEl.style.clipPath = `polygon(0% 100%, ${leftPct}% 0%, ${rightPct}% 0%, 100% 100%)`;
+              segEl.appendChild(rampEl);
+            }
 
-          const activeN = countActiveHooks(seg.hooks);
-          const labelSpan = document.createElement("span");
-          labelSpan.className = "nle-seg-label";
-          labelSpan.textContent = seg.mode === "none" ? `FX #${segIdx + 1} (Clean)` : `FX #${segIdx + 1} (${activeN})`;
-          segEl.appendChild(labelSpan);
+            if (Array.isArray(seg.keyframes) && seg.keyframes.length >= 1) {
+              const svgEl = document.createElementNS(SVG_NS, "svg");
+              svgEl.setAttribute("class", "fx-seg-ramp-svg");
+              svgEl.setAttribute("viewBox", "0 0 1000 100");
+              svgEl.setAttribute("preserveAspectRatio", "none");
+              renderFxSegmentRampSvg(seg, svgEl);
+              segEl.appendChild(svgEl);
 
-          const hL = document.createElement("div");
-          hL.className = "nle-handle-l";
-          const hR = document.createElement("div");
-          hR.className = "nle-handle-r";
+              const segDur = Math.max(0.01, seg.end - seg.start);
+              for (const kf of seg.keyframes) {
+                const diamond = document.createElement("div");
+                diamond.className = "fx-kf-diamond";
+                if (Math.abs(seg.start + kf.t - state.playheadSec) <= 0.05) {
+                  diamond.classList.add("active");
+                }
+                if (
+                  state.selectedKeyframe &&
+                  state.selectedKeyframe.kind === "fx" &&
+                  state.selectedKeyframe.segId === seg.id &&
+                  Math.abs(kf.t - state.selectedKeyframe.t) <= 0.02
+                ) {
+                  diamond.classList.add("selected-kf");
+                }
+                const pct = clamp((kf.t / segDur) * 100, 0, 100);
+                diamond.style.left = `${pct.toFixed(3)}%`;
+                diamond.dataset.segId = String(seg.id);
+                diamond.dataset.kfT = String(kf.t);
+                diamond.title = formatKfTooltip(kf);
+                segEl.appendChild(diamond);
+              }
+            }
 
-          segEl.append(hL, hR);
-          frag.appendChild(segEl);
-        });
-        trackEl.replaceChildren(frag);
+            const activeN = countActiveHooks(seg.hooks);
+            const labelSpan = document.createElement("span");
+            labelSpan.className = "nle-seg-label";
+            labelSpan.textContent = seg.mode === "none" ? `FX #${segIdx + 1} (Clean)` : `FX #${segIdx + 1} (${activeN})`;
+            segEl.appendChild(labelSpan);
+
+            const hL = document.createElement("div");
+            hL.className = "nle-handle-l";
+            const hR = document.createElement("div");
+            hR.className = "nle-handle-r";
+
+            segEl.append(hL, hR);
+            frag.appendChild(segEl);
+          });
+          trackEl.replaceChildren(frag);
+        }
+
+        trackAnchor.after(trackEl);
+        trackAnchor = trackEl;
       }
-
-      trackAnchor.after(trackEl);
-      trackAnchor = trackEl;
-    }
-  });
+    });
+  }
 
   updateGlobalKeyframeControlsState();
 }

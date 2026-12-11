@@ -185,7 +185,7 @@ export function buildTranscodePayload() {
       mute: Boolean(c.mute),
     })),
     muted_tracks: { ...state.mutedTracks },
-    segments: state.segments
+    segments: (state.mutedTracks?.fx ? [] : state.segments)
       .filter((s) => {
         const track = Array.isArray(state.fxTracks)
           ? state.fxTracks.find((t) => t.id === s.trackId)

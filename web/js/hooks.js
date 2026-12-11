@@ -1109,11 +1109,13 @@ export function getEffectiveHooksAtTime(t) {
   const out = cloneHooks(state.globalHooks);
 
   const tracks = Array.isArray(state.fxTracks) ? state.fxTracks : [];
-  const matching = (state.segments || []).filter((s) => {
-    if (t < s.start || t > s.end) return false;
-    const tr = tracks.find((track) => track.id === s.trackId);
-    return !tr?.muted;
-  });
+  const matching = state.mutedTracks?.fx
+    ? []
+    : (state.segments || []).filter((s) => {
+        if (t < s.start || t > s.end) return false;
+        const tr = tracks.find((track) => track.id === s.trackId);
+        return !tr?.muted;
+      });
   if (matching.some((s) => s.mode === "none")) {
     return createDefaultHooks(1.0);
   }
