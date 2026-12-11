@@ -432,7 +432,8 @@ static void apply_bitplane_rot_plane(uint8_t *plane, int stride, int w, int h,
                                      uint64_t *rng) {
     if (!plane || w <= 0 || h <= 0 || stride < w || strength <= 0.0) return;
 
-    uint8_t solar_thresh = (uint8_t)((256 - (int)(strength * 180.0)) < 64 ? 64 : (256 - (int)(strength * 180.0)));
+    int solar_thresh = 256 - (int)(strength * 180.0);
+    if (solar_thresh < 64) solar_thresh = 64;
     uint8_t solar_xor = (uint8_t)(0x80u | ((frame_id & 1u) ? 0x40u : 0x20u));
     static const uint8_t rot_masks[4] = {0x15u, 0x2Au, 0x0Fu, 0x33u};
     uint8_t keep_mask = (strength > 0.7) ? 0xF3u : 0xFFu;
