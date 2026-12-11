@@ -84,7 +84,7 @@ export function cloneHooks(hooks) {
 }
 
 export function createDefaultFxTracks() {
-  return [{ id: 1, name: "FX 1", muted: false }];
+  return [{ id: 1, name: "FX 1", muted: false, keyframes: [] }];
 }
 
 export function cloneFxTracks(tracks) {
@@ -95,6 +95,7 @@ export function cloneFxTracks(tracks) {
       id: Number.isFinite(Number(t.id)) ? Number(t.id) : idx + 1,
       name: typeof t.name === "string" && t.name.trim() ? t.name : `FX ${idx + 1}`,
       muted: Boolean(t.muted),
+      keyframes: cloneKeyframes(t.keyframes),
     }));
   return out.length > 0 ? out : createDefaultFxTracks();
 }
@@ -243,16 +244,8 @@ export function interpolateV2Transform(clip, localT) {
   };
 }
 
-/**
- * Interpolate an FX segment's keyframes at `timelineT` (converted to segment-local time).
- * Assumes `seg.keyframes` is kept sorted via `sortKeyframes`.
- */
-export function interpolateFxSegmentHooks(seg, timelineT) {
-  if (!seg) return createDefaultHooks(1.0);
-  const kfs = seg.keyframes;
-  if (!Array.isArray(kfs) || kfs.length === 0) return seg.hooks;
+function interpolateKeyframesAt(kfs, localT) {
   if (kfs.length === 1) return kfs[0].hooks;
-  const localT = timelineT - Number(seg.start || 0);
   if (localT <= kfs[0].t) return kfs[0].hooks;
   const last = kfs[kfs.length - 1];
   if (localT >= last.t) return last.hooks;
@@ -277,6 +270,26 @@ export function interpolateFxSegmentHooks(seg, timelineT) {
     out[cfg.key] = va + (vb - va) * alpha;
   }
   return out;
+}
+
+/**
+ * Interpolate an FX segment's keyframes at `timelineT` (converted to segment-local time).
+ * Assumes `seg.keyframes` is kept sorted via `sortKeyframes`.
+ */
+export function interpolateFxSegmentHooks(seg, timelineT) {
+  if (!seg) return createDefaultHooks(1.0);
+  const kfs = seg.keyframes;
+  if (!Array.isArray(kfs) || kfs.length === 0) return seg.hooks;
+  return interpolateKeyframesAt(kfs, timelineT - Number(seg.start || 0));
+}
+
+/**
+ * Interpolate an FX track's keyframes at `timelineT`.
+ * Returns `null` if the track has no keyframes.
+ */
+export function interpolateFxTrackHooks(track, timelineT) {
+  if (!track || !Array.isArray(track.keyframes) || track.keyframes.length === 0) return null;
+  return interpolateKeyframesAt(track.keyframes, timelineT);
 }
 
 export const EARRAPE_GAIN_MIN = 1.5;
@@ -328,6 +341,7 @@ export const state = {
   hookSearch: "",
   globalHooks: createDefaultHooks(1.0),
   fxTracks: createDefaultFxTracks(),
+  activeFxTrackId: 1,
   fxTracksCollapsed: false,
   defaultGlobalEase: "linear",
   autoGlobalKeyframe: false,
@@ -495,6 +509,7 @@ export function captureSnapshot() {
     a3: state.a3.map((c) => ({ ...c })),
     mutedTracks: { ...state.mutedTracks },
     fxTracks: cloneFxTracks(state.fxTracks),
+    activeFxTrackId: state.activeFxTrackId,
     fxTracksCollapsed: Boolean(state.fxTracksCollapsed),
     segments: state.segments.map(cloneSegment),
     globalHooks: cloneHooks(state.globalHooks),
@@ -518,6 +533,11 @@ export function restoreSnapshot(snap) {
   state.a3 = (snap.a3 || []).map((c) => ({ ...c }));
   state.mutedTracks = { ...createDefaultMutedTracks(), ...(snap.mutedTracks || {}) };
   state.fxTracks = cloneFxTracks(snap.fxTracks);
+  const snapActiveFxId = Number(snap.activeFxTrackId);
+  state.activeFxTrackId =
+    Number.isFinite(snapActiveFxId) && state.fxTracks.some((t) => t.id === snapActiveFxId)
+      ? snapActiveFxId
+      : (state.fxTracks[0]?.id ?? 1);
   state.fxTracksCollapsed = Boolean(snap.fxTracksCollapsed);
   state.segments = (snap.segments || []).map(cloneSegment);
   state.globalHooks = cloneHooks(snap.globalHooks);
@@ -623,6 +643,7 @@ export function clearSequence(cbs = {}) {
   state.v2 = [];
   for (const track of AUDIO_TRACKS) state[track] = [];
   state.fxTracks = createDefaultFxTracks();
+  state.activeFxTrackId = 1;
   state.fxTracksCollapsed = false;
   state.segments = [];
   state.ytpMarkers = [];
@@ -668,6 +689,7 @@ export function buildProjectPayload() {
     a3: state.a3.map((c) => ({ ...c })),
     mutedTracks: { ...state.mutedTracks },
     fxTracks: cloneFxTracks(state.fxTracks),
+    activeFxTrackId: state.activeFxTrackId,
     fxTracksCollapsed: Boolean(state.fxTracksCollapsed),
     segments: segs,
     fx: segs.map(cloneSegment),
@@ -712,6 +734,11 @@ export function applyProjectPayload(proj, projectName = "", { pushUndo = true } 
     state.a3 = filterClips(proj.a3);
     state.mutedTracks = { ...createDefaultMutedTracks(), ...(proj.mutedTracks || proj.muted_tracks || {}) };
     state.fxTracks = cloneFxTracks(proj.fxTracks || proj.fx_tracks);
+    const projActiveFxId = Number(proj.activeFxTrackId ?? proj.active_fx_track_id);
+    state.activeFxTrackId =
+      Number.isFinite(projActiveFxId) && state.fxTracks.some((t) => t.id === projActiveFxId)
+        ? projActiveFxId
+        : (state.fxTracks[0]?.id ?? 1);
     state.fxTracksCollapsed = Boolean(proj.fxTracksCollapsed ?? proj.fx_tracks_collapsed);
     state.segments = segsSrc.map(cloneSegment);
     state.globalHooks = cloneHooks(proj.globalHooks);

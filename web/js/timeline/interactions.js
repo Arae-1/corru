@@ -29,6 +29,7 @@ import {
 import {
   getSelectedFxSegment,
   getActiveTargetHooks,
+  setActiveFxTrack,
   syncHooksUI,
   updateHooksTargetUI,
   updateHooksEditability,
@@ -73,6 +74,7 @@ import {
   startFxDrag,
   startV2KeyframeDrag,
   startFxKeyframeDrag,
+  startFxTrackKeyframeDrag,
   setupTimelineDragListeners,
 } from "./drag.js";
 
@@ -785,12 +787,17 @@ let lastPointerY = null;
 function getHoveredKeyframe() {
   if (lastPointerX === null || lastPointerY === null) return null;
   const hit = document.elementFromPoint(lastPointerX, lastPointerY);
-  const kfEl = hit?.closest?.(".fx-kf-diamond, .v2-kf-diamond");
+  const kfEl = hit?.closest?.(".fx-kf-diamond, .fx-track-kf-diamond, .v2-kf-diamond");
   if (!kfEl) return null;
   if (kfEl.classList.contains("fx-kf-diamond")) {
     const segId = Number(kfEl.dataset.segId);
     const t = Number(kfEl.dataset.kfT);
     return Number.isFinite(segId) && Number.isFinite(t) ? { kind: "fx", segId, t, v2Id: null } : null;
+  }
+  if (kfEl.classList.contains("fx-track-kf-diamond")) {
+    const trackId = Number(kfEl.dataset.fxTrackId);
+    const t = Number(kfEl.dataset.kfT);
+    return Number.isFinite(trackId) && Number.isFinite(t) ? { kind: "fx-track", trackId, t, v2Id: null } : null;
   }
   const t = Number(kfEl.dataset.v2KfT);
   const v2Id = Number(kfEl.dataset.v2Id);
@@ -816,6 +823,25 @@ function deleteKeyframeRef(ref) {
       state.selectedKeyframe &&
       state.selectedKeyframe.kind === "fx" &&
       state.selectedKeyframe.segId === ref.segId &&
+      Math.abs(state.selectedKeyframe.t - ref.t) <= 0.02
+    ) {
+      state.selectedKeyframe = null;
+    }
+    syncSlidersToPlayhead();
+    emit("render:all");
+    return true;
+  }
+  if (ref.kind === "fx-track") {
+    const track = (state.fxTracks || []).find((tr) => tr.id === ref.trackId);
+    const kfs = track && Array.isArray(track.keyframes) ? track.keyframes : [];
+    const idx = kfs.findIndex((k) => Math.abs(k.t - ref.t) <= 0.02);
+    if (idx < 0) return false;
+    pushHistory();
+    kfs.splice(idx, 1);
+    if (
+      state.selectedKeyframe &&
+      state.selectedKeyframe.kind === "fx-track" &&
+      state.selectedKeyframe.trackId === ref.trackId &&
       Math.abs(state.selectedKeyframe.t - ref.t) <= 0.02
     ) {
       state.selectedKeyframe = null;
@@ -1056,6 +1082,24 @@ export function setupTimelineInteractions() {
         return;
       }
 
+      const fxTrackKfEl = e.target.closest(".fx-track-kf-diamond");
+      if (fxTrackKfEl) {
+        e.stopPropagation();
+        const trackId = Number(fxTrackKfEl.dataset.fxTrackId);
+        const kfT = Number(fxTrackKfEl.dataset.kfT);
+        const track = (state.fxTracks || []).find((tr) => tr.id === trackId);
+        const kf = track && Array.isArray(track.keyframes)
+          ? track.keyframes.find((k) => Math.abs(k.t - kfT) <= 0.02)
+          : null;
+        if (!track || !kf) return;
+        setActiveFxTrack(trackId);
+        state.selectedKeyframe = { kind: "fx-track", trackId: track.id, t: kf.t, v2Id: null };
+        const freshEl = tracksInner.querySelector(`.fx-track-kf-diamond[data-fx-track-id="${track.id}"][data-kf-t="${kf.t}"]`) || fxTrackKfEl;
+        freshEl.classList.add("selected-kf");
+        startFxTrackKeyframeDrag(e, track, kf, freshEl);
+        return;
+      }
+
       const seamBtn = e.target.closest(".nle-seam-btn, .nle-cut-seam");
       if (seamBtn) {
         e.stopPropagation();
@@ -1122,7 +1166,9 @@ export function setupTimelineInteractions() {
       const fxTrackEl = e.target.closest(".nle-fx-track");
       if (fxTrackEl) {
         clearSelectedKeyframe();
-        state.lastClickedTrack = `fx-${fxTrackEl.dataset.fxTrackId}`;
+        const trackId = Number(fxTrackEl.dataset.fxTrackId);
+        if (Number.isFinite(trackId)) setActiveFxTrack(trackId);
+        else state.lastClickedTrack = `fx-${fxTrackEl.dataset.fxTrackId}`;
         return;
       }
 

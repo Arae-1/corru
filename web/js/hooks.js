@@ -15,6 +15,8 @@ import {
   normalizeEase,
   sortKeyframes,
   interpolateFxSegmentHooks,
+  interpolateFxTrackHooks,
+  totalDuration,
 } from "./state.js";
 
 /** Populated at startup from `/api/state` (`hook_schema`) or `/hooks_schema.json`. */
@@ -231,6 +233,35 @@ export function getSelectedFxSegment() {
   return state.segments.find((s) => s.id === state.selection.id) || null;
 }
 
+export function getActiveFxTrack() {
+  if (!Array.isArray(state.fxTracks) || state.fxTracks.length === 0) return null;
+  return state.fxTracks.find((t) => t.id === state.activeFxTrackId) || state.fxTracks[0] || null;
+}
+
+export function setActiveFxTrack(trackId) {
+  state.activeFxTrackId = trackId;
+  state.lastClickedTrack = `fx-${trackId}`;
+  if (state.selection.type === "fx") {
+    state.selection = { type: null, id: null };
+    state.selectedKeyframe = null;
+  }
+  updateHooksTargetUI();
+  syncHooksUI(getActiveTargetHooks());
+  syncSlidersToPlayhead();
+  emit("render:fxTrack");
+  emit("render:inspector");
+}
+
+export function stepActiveFxTrack(delta) {
+  const tracks = Array.isArray(state.fxTracks) ? state.fxTracks : [];
+  if (tracks.length === 0) return;
+  const cur = getActiveFxTrack();
+  const idx = cur ? tracks.findIndex((t) => t.id === cur.id) : 0;
+  const nextIdx = clamp((idx < 0 ? 0 : idx) + delta, 0, tracks.length - 1);
+  const next = tracks[nextIdx];
+  if (next) setActiveFxTrack(next.id);
+}
+
 export function addFxTrack() {
   pushHistory();
   if (!Array.isArray(state.fxTracks)) state.fxTracks = [];
@@ -238,8 +269,13 @@ export function addFxTrack() {
     id: state.nextId++,
     name: `FX ${state.fxTracks.length + 1}`,
     muted: false,
+    keyframes: [],
   };
   state.fxTracks.push(track);
+  state.activeFxTrackId = track.id;
+  state.fxTracksCollapsed = false;
+  syncSlidersToPlayhead();
+  updateHooksTargetUI();
   emit("render:fxTrack");
   scheduleAutosave();
   return track;
@@ -255,6 +291,9 @@ export function deleteFxTrack(trackId) {
   );
   state.fxTracks.splice(idx, 1);
   state.segments = (state.segments || []).filter((s) => s.trackId !== trackId);
+  if (state.activeFxTrackId === trackId) {
+    state.activeFxTrackId = state.fxTracks[0].id;
+  }
   if (state.selection.type === "fx" && removedSegIds.has(state.selection.id)) {
     state.selection = { type: null, id: null };
     updateHooksTargetUI();
@@ -262,11 +301,13 @@ export function deleteFxTrack(trackId) {
   }
   if (
     state.selectedKeyframe &&
-    state.selectedKeyframe.kind === "fx" &&
-    removedSegIds.has(state.selectedKeyframe.segId)
+    ((state.selectedKeyframe.kind === "fx" && removedSegIds.has(state.selectedKeyframe.segId)) ||
+      (state.selectedKeyframe.kind === "fx-track" && state.selectedKeyframe.trackId === trackId))
   ) {
     state.selectedKeyframe = null;
   }
+  updateHooksTargetUI();
+  syncHooksUI(getActiveTargetHooks());
   updateGlobalKeyframeControlsState();
   emit("render:all");
   scheduleAutosave();
@@ -284,12 +325,46 @@ export function toggleFxTrackMuted(trackId) {
   scheduleAutosave();
 }
 
+export function getActiveKeyframeTarget() {
+  const seg = getSelectedFxSegment();
+  if (seg) {
+    if (!Array.isArray(seg.keyframes)) seg.keyframes = [];
+    return {
+      kind: "fx",
+      seg,
+      kfs: seg.keyframes,
+      toLocal: (t) => t - seg.start,
+      toTimeline: (lt) => seg.start + lt,
+      minT: 0,
+      maxT: Math.max(0, seg.end - seg.start),
+    };
+  }
+  const track = getActiveFxTrack();
+  if (track) {
+    if (!Array.isArray(track.keyframes)) track.keyframes = [];
+    return {
+      kind: "fx-track",
+      track,
+      kfs: track.keyframes,
+      toLocal: (t) => t,
+      toTimeline: (lt) => lt,
+      minT: 0,
+      maxT: totalDuration(),
+    };
+  }
+  return null;
+}
+
 export function getActiveTargetHooks() {
   const seg = getSelectedFxSegment();
   if (seg) {
     return Array.isArray(seg.keyframes) && seg.keyframes.length >= 1
       ? interpolateFxSegmentHooks(seg, state.playheadSec)
       : seg.hooks;
+  }
+  const track = getActiveFxTrack();
+  if (track && Array.isArray(track.keyframes) && track.keyframes.length >= 1) {
+    return interpolateFxTrackHooks(track, state.playheadSec);
   }
   return state.globalHooks;
 }
@@ -416,11 +491,17 @@ export function canEditHooksAtPlayhead() {
     const localT = state.playheadSec - seg.start;
     return seg.keyframes.some((k) => Math.abs(k.t - localT) <= 0.05);
   }
+  const track = getActiveFxTrack();
+  if (track && Array.isArray(track.keyframes) && track.keyframes.length >= 1) {
+    return (
+      Boolean(state.autoGlobalKeyframe) ||
+      track.keyframes.some((k) => Math.abs(k.t - state.playheadSec) <= 0.05)
+    );
+  }
   return true;
 }
 
 export function updateHooksEditability() {
-  const seg = getSelectedFxSegment();
   const editable = canEditHooksAtPlayhead();
   const intensityInput = el("hook-intensity");
   if (intensityInput) intensityInput.disabled = !editable;
@@ -442,11 +523,14 @@ export function updateHooksEditability() {
 
   const easeSel = el("global-kf-ease");
   if (easeSel) {
-    const hasKfs = Boolean(seg && Array.isArray(seg.keyframes) && seg.keyframes.length >= 1);
+    const target = getActiveKeyframeTarget();
+    const hasKfs = Boolean(target && target.kfs.length >= 1);
     if (hasKfs) {
-      const inSeg = state.playheadSec >= seg.start - 0.05 && state.playheadSec <= seg.end + 0.05;
-      const localT = state.playheadSec - seg.start;
-      const hasAt = inSeg && seg.keyframes.some((k) => Math.abs(k.t - localT) <= 0.05);
+      const inRange = target.kind === "fx"
+        ? state.playheadSec >= target.seg.start - 0.05 && state.playheadSec <= target.seg.end + 0.05
+        : true;
+      const localT = target.toLocal(state.playheadSec);
+      const hasAt = inRange && target.kfs.some((k) => Math.abs(k.t - localT) <= 0.05);
       easeSel.disabled = !hasAt;
     } else {
       easeSel.disabled = false;
@@ -501,6 +585,29 @@ export function applySingleHookEdit(key, value) {
     emit("render:fxInspector");
     return;
   }
+  const track = getActiveFxTrack();
+  if (track && Array.isArray(track.keyframes) && track.keyframes.length >= 1) {
+    const t = round2(clamp(state.playheadSec, 0, totalDuration()));
+    let kf = track.keyframes.find((k) => Math.abs(k.t - t) <= 0.05);
+    if (!kf) {
+      if (!state.autoGlobalKeyframe) {
+        showMissingKeyframeToast();
+        return;
+      }
+      kf = {
+        t,
+        ease: normalizeEase(state.defaultGlobalEase),
+        hooks: cloneHooks(interpolateFxTrackHooks(track, t)),
+      };
+      track.keyframes.push(kf);
+      sortKeyframes(track.keyframes);
+      state.selectedKeyframe = { kind: "fx-track", trackId: track.id, t: kf.t };
+    }
+    kf.hooks[key] = value;
+    emit("render:fxTrack");
+    updateGlobalKeyframeControlsState();
+    return;
+  }
   state.globalHooks[key] = value;
 }
 
@@ -515,6 +622,13 @@ export function updateGlobalKeyframeDiamondsActive() {
       seg &&
       Number.isFinite(kfT) &&
       Math.abs((seg.start + kfT) - state.playheadSec) <= 0.05,
+    );
+    node.classList.toggle("active", isActive);
+  });
+  document.querySelectorAll(".fx-track-kf-diamond").forEach((node) => {
+    const kfT = Number(node.dataset.kfT);
+    const isActive = Boolean(
+      Number.isFinite(kfT) && Math.abs(kfT - state.playheadSec) <= 0.05,
     );
     node.classList.toggle("active", isActive);
   });
@@ -537,26 +651,30 @@ function findNearestKeyframeIn(kfs, t) {
 }
 
 export function updateGlobalKeyframeControlsState() {
-  const seg = getSelectedFxSegment();
-  const kfs = seg && Array.isArray(seg.keyframes) ? seg.keyframes : [];
+  const target = getActiveKeyframeTarget();
+  const kfs = target ? target.kfs : [];
   const countEl = el("global-kf-count");
   if (countEl) countEl.textContent = `${kfs.length} kf`;
-  const localT = seg ? state.playheadSec - seg.start : 0;
-  const inSeg = Boolean(seg && state.playheadSec >= seg.start - 0.05 && state.playheadSec <= seg.end + 0.05);
-  const hasPrev = Boolean(seg && kfs.some((k) => k.t < localT - 0.05));
-  const hasNext = Boolean(seg && kfs.some((k) => k.t > localT + 0.05));
-  const hasAt = Boolean(seg && inSeg && kfs.some((k) => Math.abs(k.t - localT) <= 0.05));
+  const localT = target ? target.toLocal(state.playheadSec) : 0;
+  const inRange = Boolean(
+    target &&
+      (target.kind !== "fx" ||
+        (state.playheadSec >= target.seg.start - 0.05 && state.playheadSec <= target.seg.end + 0.05)),
+  );
+  const hasPrev = Boolean(target && kfs.some((k) => k.t < localT - 0.05));
+  const hasNext = Boolean(target && kfs.some((k) => k.t > localT + 0.05));
+  const hasAt = Boolean(target && inRange && kfs.some((k) => Math.abs(k.t - localT) <= 0.05));
   const prevBtn = el("global-kf-prev-btn");
   const addBtn = el("global-kf-add-btn");
   const nextBtn = el("global-kf-next-btn");
   const delBtn = el("global-kf-del-btn");
   if (prevBtn) prevBtn.disabled = !hasPrev;
-  if (addBtn) addBtn.disabled = !seg;
+  if (addBtn) addBtn.disabled = !target;
   if (nextBtn) nextBtn.disabled = !hasNext;
   if (delBtn) delBtn.disabled = !hasAt;
   const easeSel = el("global-kf-ease");
   if (easeSel) {
-    const targetKf = seg ? findNearestKeyframeIn(kfs, localT) : null;
+    const targetKf = target ? findNearestKeyframeIn(kfs, localT) : null;
     easeSel.value = targetKf ? normalizeEase(targetKf.ease) : normalizeEase(state.defaultGlobalEase);
   }
   updateHooksEditability();
@@ -570,28 +688,44 @@ export function toggleAutoGlobalKeyframe() {
 }
 
 export function syncSlidersToPlayhead() {
-  const seg = getSelectedFxSegment();
-  if (seg && Array.isArray(seg.keyframes) && seg.keyframes.length >= 1) {
-    syncHooksUI(interpolateFxSegmentHooks(seg, state.playheadSec));
+  const target = getActiveKeyframeTarget();
+  if (target && target.kfs.length >= 1) {
+    const hooks =
+      target.kind === "fx"
+        ? interpolateFxSegmentHooks(target.seg, state.playheadSec)
+        : interpolateFxTrackHooks(target.track, state.playheadSec);
+    syncHooksUI(hooks);
   }
   updateGlobalKeyframeDiamondsActive();
   updateGlobalKeyframeControlsState();
 }
 
 export function addOrUpdateGlobalKeyframe() {
-  const seg = getSelectedFxSegment();
-  if (!seg) {
-    showToast("Select an FX segment first to add a keyframe");
+  const target = getActiveKeyframeTarget();
+  if (!target) {
+    showToast("No active FX target to add a keyframe");
     return;
   }
-  if (!Array.isArray(seg.keyframes)) seg.keyframes = [];
-  const segLen = Math.max(0, seg.end - seg.start);
-  const localT = round2(clamp(state.playheadSec - seg.start, 0, segLen));
+  const kfs = target.kfs;
+  const localT = round2(clamp(target.toLocal(state.playheadSec), target.minT, target.maxT));
   pushHistory();
-  const baseHooks = seg.keyframes.length === 0
-    ? cloneHooks(seg.hooks)
-    : cloneHooks(interpolateFxSegmentHooks(seg, seg.start + localT));
-  let kf = seg.keyframes.find((k) => Math.abs(k.t - localT) <= 0.05);
+  let baseHooks;
+  if (target.kind === "fx") {
+    baseHooks =
+      kfs.length === 0
+        ? cloneHooks(target.seg.hooks)
+        : cloneHooks(interpolateFxSegmentHooks(target.seg, target.toTimeline(localT)));
+  } else {
+    if (kfs.length === 0) {
+      const anyOtherTrackHasKfs = (state.fxTracks || []).some(
+        (tr) => tr.id !== target.track.id && Array.isArray(tr.keyframes) && tr.keyframes.length > 0,
+      );
+      baseHooks = anyOtherTrackHasKfs ? createDefaultHooks(1.0) : cloneHooks(state.globalHooks);
+    } else {
+      baseHooks = cloneHooks(interpolateFxTrackHooks(target.track, target.toTimeline(localT)));
+    }
+  }
+  let kf = kfs.find((k) => Math.abs(k.t - localT) <= 0.05);
   if (kf) {
     kf.hooks = baseHooks;
   } else {
@@ -600,10 +734,13 @@ export function addOrUpdateGlobalKeyframe() {
       ease: normalizeEase(state.defaultGlobalEase),
       hooks: baseHooks,
     };
-    seg.keyframes.push(kf);
-    sortKeyframes(seg.keyframes);
+    kfs.push(kf);
+    sortKeyframes(kfs);
   }
-  state.selectedKeyframe = { kind: "fx", segId: seg.id, t: kf.t };
+  state.selectedKeyframe =
+    target.kind === "fx"
+      ? { kind: "fx", segId: target.seg.id, t: kf.t }
+      : { kind: "fx-track", trackId: target.track.id, t: kf.t };
   emit("render:fxTrack");
   syncSlidersToPlayhead();
   emit("render:preview");
@@ -611,24 +748,28 @@ export function addOrUpdateGlobalKeyframe() {
 }
 
 export function deleteGlobalKeyframeAtPlayhead() {
-  const seg = getSelectedFxSegment();
-  if (!seg || !Array.isArray(seg.keyframes) || seg.keyframes.length === 0) return;
-  const localT = state.playheadSec - seg.start;
-  const idx = seg.keyframes.findIndex((k) => Math.abs(k.t - localT) <= 0.05);
+  const target = getActiveKeyframeTarget();
+  if (!target || target.kfs.length === 0) return;
+  const localT = target.toLocal(state.playheadSec);
+  const idx = target.kfs.findIndex((k) => Math.abs(k.t - localT) <= 0.05);
   if (idx < 0) return;
   pushHistory();
-  const removed = seg.keyframes[idx];
-  seg.keyframes.splice(idx, 1);
+  const removed = target.kfs[idx];
+  target.kfs.splice(idx, 1);
   if (
     state.selectedKeyframe &&
-    state.selectedKeyframe.kind === "fx" &&
-    state.selectedKeyframe.segId === seg.id &&
-    Math.abs(state.selectedKeyframe.t - removed.t) <= 0.05
+    Math.abs(state.selectedKeyframe.t - removed.t) <= 0.05 &&
+    ((target.kind === "fx" &&
+      state.selectedKeyframe.kind === "fx" &&
+      state.selectedKeyframe.segId === target.seg.id) ||
+      (target.kind === "fx-track" &&
+        state.selectedKeyframe.kind === "fx-track" &&
+        state.selectedKeyframe.trackId === target.track.id))
   ) {
     state.selectedKeyframe = null;
   }
-  if (seg.keyframes.length === 0) {
-    syncHooksUI(seg.hooks);
+  if (target.kfs.length === 0) {
+    syncHooksUI(getActiveTargetHooks());
   } else {
     syncSlidersToPlayhead();
   }
@@ -639,30 +780,30 @@ export function deleteGlobalKeyframeAtPlayhead() {
 }
 
 export function jumpToGlobalKeyframe(dir) {
-  const seg = getSelectedFxSegment();
-  const kfs = seg && Array.isArray(seg.keyframes) ? seg.keyframes : [];
+  const target = getActiveKeyframeTarget();
+  const kfs = target ? target.kfs : [];
   if (kfs.length === 0) return false;
-  const localT = state.playheadSec - seg.start;
-  let target = null;
+  const localT = target.toLocal(state.playheadSec);
+  let kf = null;
   if (dir < 0) {
     for (let i = kfs.length - 1; i >= 0; i--) {
       if (kfs[i].t < localT - 0.02) {
-        target = kfs[i];
+        kf = kfs[i];
         break;
       }
     }
-    if (!target) target = kfs[0];
+    if (!kf) kf = kfs[0];
   } else {
     for (let i = 0; i < kfs.length; i++) {
       if (kfs[i].t > localT + 0.02) {
-        target = kfs[i];
+        kf = kfs[i];
         break;
       }
     }
-    if (!target) target = kfs[kfs.length - 1];
+    if (!kf) kf = kfs[kfs.length - 1];
   }
-  if (!target) return false;
-  const targetTime = round2(seg.start + target.t);
+  if (!kf) return false;
+  const targetTime = round2(target.toTimeline(kf.t));
   if (Math.abs(targetTime - state.playheadSec) <= 0.001) return false;
   emit("playhead:seek", targetTime);
   emit("render:all");
@@ -704,9 +845,30 @@ export function loadHooksIntoUI(hooks, forceDisable = false) {
       }
     }
   } else {
-    state.globalHooks.intensity = src.intensity;
-    for (const cfg of HOOK_DEFS) {
-      state.globalHooks[cfg.key] = src[cfg.key];
+    const track = getActiveFxTrack();
+    if (track && Array.isArray(track.keyframes) && track.keyframes.length >= 1) {
+      const t = round2(clamp(state.playheadSec, 0, totalDuration()));
+      let kf = track.keyframes.find((k) => Math.abs(k.t - t) <= 0.05);
+      if (kf) {
+        kf.hooks = cloneHooks(src);
+      } else if (state.autoGlobalKeyframe) {
+        kf = {
+          t,
+          ease: normalizeEase(state.defaultGlobalEase),
+          hooks: cloneHooks(src),
+        };
+        track.keyframes.push(kf);
+        sortKeyframes(track.keyframes);
+        state.selectedKeyframe = { kind: "fx-track", trackId: track.id, t: kf.t };
+      } else {
+        showMissingKeyframeToast();
+        uiHooks = interpolateFxTrackHooks(track, state.playheadSec);
+      }
+    } else {
+      state.globalHooks.intensity = src.intensity;
+      for (const cfg of HOOK_DEFS) {
+        state.globalHooks[cfg.key] = src[cfg.key];
+      }
     }
   }
   syncHooksUI(uiHooks, { forceDisable });
@@ -1012,8 +1174,9 @@ export function updateHooksTargetUI() {
     if (doneBtn) doneBtn.classList.remove("hidden");
     if (globalBtn) globalBtn.classList.remove("active");
   } else {
+    const track = getActiveFxTrack();
     if (badge) {
-      badge.textContent = "Global";
+      badge.textContent = track ? `Global · ${track.name}` : "Global";
       badge.classList.remove("segment-mode");
       badge.style.borderColor = "";
       badge.style.color = "";
@@ -1109,6 +1272,16 @@ export function getEffectiveHooksAtTime(t) {
   const out = cloneHooks(state.globalHooks);
 
   const tracks = Array.isArray(state.fxTracks) ? state.fxTracks : [];
+  if (!state.mutedTracks?.fx) {
+    for (const track of tracks) {
+      if (track.muted || !Array.isArray(track.keyframes) || track.keyframes.length === 0) continue;
+      const th = interpolateFxTrackHooks(track, t);
+      out.intensity = Math.max(Number(out.intensity) || 0, Number(th.intensity) || 0);
+      for (const cfg of HOOK_DEFS) {
+        out[cfg.key] = Math.max(Number(out[cfg.key]) || 0, Number(th[cfg.key]) || 0);
+      }
+    }
+  }
   const matching = state.mutedTracks?.fx
     ? []
     : (state.segments || []).filter((s) => {

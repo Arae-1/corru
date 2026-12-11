@@ -11,6 +11,7 @@ import {
   cloneV2Keyframes,
   cloneKeyframes,
   cloneHooks,
+  cloneFxTracks,
 } from "./state.js";
 import { getCheckedLibs } from "./hooks.js";
 
@@ -185,6 +186,7 @@ export function buildTranscodePayload() {
       mute: Boolean(c.mute),
     })),
     muted_tracks: { ...state.mutedTracks },
+    fx_tracks: state.mutedTracks?.fx ? [] : cloneFxTracks(state.fxTracks).filter((t) => !t.muted),
     segments: (state.mutedTracks?.fx ? [] : state.segments)
       .filter((s) => {
         const track = Array.isArray(state.fxTracks)

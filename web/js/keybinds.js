@@ -5,7 +5,13 @@
 
 import { el } from "./dom.js";
 import { state, totalDuration, undo, redo } from "./state.js";
-import { addOrUpdateGlobalKeyframe, deleteGlobalKeyframeAtPlayhead, jumpToGlobalKeyframe, toggleAutoGlobalKeyframe } from "./hooks.js";
+import {
+  addOrUpdateGlobalKeyframe,
+  deleteGlobalKeyframeAtPlayhead,
+  jumpToGlobalKeyframe,
+  toggleAutoGlobalKeyframe,
+  stepActiveFxTrack,
+} from "./hooks.js";
 
 export const KEYBINDS_STORAGE_KEY = "corru_keybinds";
 
@@ -23,6 +29,8 @@ export const KEYBIND_DEFS = [
   { id: "item_end", label: "Jump to Item End", defaultCombo: "Shift+End" },
   { id: "prev_clip", label: "Previous V1 Clip", defaultCombo: "BracketLeft" },
   { id: "next_clip", label: "Next V1 Clip", defaultCombo: "BracketRight" },
+  { id: "prev_fx_track", label: "Previous FX Track", defaultCombo: "ArrowUp" },
+  { id: "next_fx_track", label: "Next FX Track", defaultCombo: "ArrowDown" },
   { id: "split", label: "Split at Playhead", defaultCombo: "KeyS" },
   { id: "join_next", label: "Join with Next", defaultCombo: "KeyJ" },
   { id: "join_prev", label: "Join with Previous", defaultCombo: "Shift+KeyJ" },
@@ -349,6 +357,12 @@ export function runKeybindAction(actionId) {
       break;
     case "next_clip":
       actionCallbacks.jumpToV1Clip(1);
+      break;
+    case "prev_fx_track":
+      stepActiveFxTrack(-1);
+      break;
+    case "next_fx_track":
+      stepActiveFxTrack(1);
       break;
     case "split":
       actionCallbacks.splitAtPlayhead();

@@ -20,12 +20,14 @@ import {
   getTimelineDuration,
   getAudioTrackArray,
   interpolateFxSegmentHooks,
+  interpolateFxTrackHooks,
   scheduleAutosave,
 } from "../state.js";
 import {
   HOOK_DEFS,
   countActiveHooks,
   updateGlobalKeyframeControlsState,
+  setActiveFxTrack,
   addFxTrack,
   deleteFxTrack,
   toggleFxTrackMuted,
@@ -450,6 +452,28 @@ export function renderFxSegmentRampSvg(seg, svgEl) {
   svgEl.innerHTML = `<path class="fx-ramp-fill" d="${fillD}"></path><path class="fx-ramp-stroke" d="${lineD}"></path>`;
 }
 
+export function renderFxTrackRampSvg(track, svgEl) {
+  if (!svgEl) return;
+  const kfs = Array.isArray(track?.keyframes) ? track.keyframes : [];
+  if (kfs.length < 1) {
+    svgEl.innerHTML = "";
+    return;
+  }
+  const dur = Math.max(0.01, getTimelineDuration());
+  const samples = 80;
+  let lineD = "";
+  for (let i = 0; i <= samples; i++) {
+    const frac = i / samples;
+    const t = frac * dur;
+    const x = (frac * 1000).toFixed(2);
+    const lvl = getHooksNormalizedLevel(interpolateFxTrackHooks(track, t));
+    const y = (96 - lvl * 88).toFixed(2);
+    lineD += i === 0 ? `M ${x} ${y}` : ` L ${x} ${y}`;
+  }
+  const fillD = `M 0 100 ${lineD.replace(/^M /, "L ")} L 1000 100 Z`;
+  svgEl.innerHTML = `<path class="fx-ramp-fill" d="${fillD}"></path><path class="fx-ramp-stroke" d="${lineD}"></path>`;
+}
+
 export function renderFxTrack() {
   const labelsContainer = document.querySelector(".nle-track-labels");
   const tracksInner = el("nle-tracks-inner");
@@ -549,12 +573,19 @@ export function renderFxTrack() {
   }
 
   if (!collapsed) {
+    const activeFxTrackId = state.activeFxTrackId || fxTracks[0]?.id;
     fxTracks.forEach((track, idx) => {
+      const isActiveTrack = track.id === activeFxTrackId;
       if (labelsContainer && labelAnchor) {
         const labelEl = document.createElement("div");
         labelEl.className = "nle-track-label nle-label-fx nle-label-fx-baby";
+        if (isActiveTrack) labelEl.classList.add("active-fx-track");
         labelEl.dataset.fxTrackId = String(track.id);
         labelEl.title = `${track.name} Segments`;
+        labelEl.addEventListener("click", (e) => {
+          if (e.target.closest(".fx-lane-btn")) return;
+          setActiveFxTrack(track.id);
+        });
 
         const nameSpan = document.createElement("span");
         nameSpan.className = "fx-track-name";
@@ -599,6 +630,7 @@ export function renderFxTrack() {
         trackEl.className = "nle-track nle-fx-track";
         trackEl.id = `nle-fx-track-${track.id}`;
         trackEl.dataset.fxTrackId = String(track.id);
+        if (isActiveTrack) trackEl.classList.add("active-fx-track");
         if (track.muted || masterMuted) trackEl.classList.add("fx-muted");
 
         const trackSegs = state.segments.filter(
@@ -686,6 +718,36 @@ export function renderFxTrack() {
             frag.appendChild(segEl);
           });
           trackEl.replaceChildren(frag);
+        }
+
+        if (Array.isArray(track.keyframes) && track.keyframes.length >= 1) {
+          const svgEl = document.createElementNS(SVG_NS, "svg");
+          svgEl.setAttribute("class", "fx-track-ramp-svg");
+          svgEl.setAttribute("viewBox", "0 0 1000 100");
+          svgEl.setAttribute("preserveAspectRatio", "none");
+          renderFxTrackRampSvg(track, svgEl);
+          trackEl.appendChild(svgEl);
+
+          for (const kf of track.keyframes) {
+            const diamond = document.createElement("div");
+            diamond.className = "fx-track-kf-diamond";
+            if (Math.abs(kf.t - state.playheadSec) <= 0.05) {
+              diamond.classList.add("active");
+            }
+            if (
+              state.selectedKeyframe?.kind === "fx-track" &&
+              state.selectedKeyframe.trackId === track.id &&
+              Math.abs(kf.t - state.selectedKeyframe.t) <= 0.02
+            ) {
+              diamond.classList.add("selected-kf");
+            }
+            const pct = clamp((kf.t / dur) * 100, 0, 100);
+            diamond.style.left = `${pct.toFixed(3)}%`;
+            diamond.dataset.fxTrackId = String(track.id);
+            diamond.dataset.kfT = String(kf.t);
+            diamond.title = formatKfTooltip(kf);
+            trackEl.appendChild(diamond);
+          }
         }
 
         trackAnchor.after(trackEl);

@@ -35,6 +35,7 @@ import {
 import {
   HOOK_DEFS,
   getSelectedFxSegment,
+  setActiveFxTrack,
   syncHooksUI,
   updateHooksTargetUI,
   syncSlidersToPlayhead,
@@ -295,6 +296,81 @@ export function buildNleContextMenuItems(e, clickSec) {
     ];
   }
 
+  const trackKfEl = e.target.closest(".fx-track-kf-diamond");
+  if (trackKfEl) {
+    const trackId = Number(trackKfEl.dataset.fxTrackId);
+    const kfT = Number(trackKfEl.dataset.kfT);
+    const track = (state.fxTracks || []).find((tr) => tr.id === trackId);
+    const kfs = track && Array.isArray(track.keyframes) ? track.keyframes : [];
+    const kf = kfs.find((k) => Math.abs(k.t - kfT) <= 0.02);
+    if (!track || !kf) return [];
+    const curEase = normalizeEase(kf.ease);
+    return [
+      { label: "Jump Here", onClick: () => seekSequenceTo(round2(kf.t)) },
+      {
+        label: "Duplicate to Playhead",
+        onClick: () => {
+          pushHistory();
+          const dur = getTimelineDuration();
+          const localT = round2(clamp(state.playheadSec, 0, dur));
+          const hooksCopy = cloneHooks(kf.hooks);
+          const existing = kfs.find((k) => Math.abs(k.t - localT) <= 0.05);
+          if (existing) {
+            existing.hooks = hooksCopy;
+            existing.ease = normalizeEase(kf.ease);
+          } else {
+            kfs.push({ t: localT, ease: normalizeEase(kf.ease), hooks: hooksCopy });
+            sortKeyframes(kfs);
+          }
+          setActiveFxTrack(track.id);
+          state.selectedKeyframe = { kind: "fx-track", trackId: track.id, t: localT, v2Id: null };
+          renderFxTrack();
+          syncSlidersToPlayhead();
+          renderPreviewFrame();
+          scheduleAutosave();
+        },
+      },
+      { sep: true },
+      ...VALID_EASES.map((mode) => ({
+        label: `Ease: ${EASE_LABELS[mode]}`,
+        checked: curEase === mode,
+        onClick: () => {
+          pushHistory();
+          kf.ease = mode;
+          state.defaultGlobalEase = mode;
+          renderFxTrack();
+          syncSlidersToPlayhead();
+          renderPreviewFrame();
+          scheduleAutosave();
+        },
+      })),
+      { sep: true },
+      {
+        label: "Delete Keyframe",
+        danger: true,
+        onClick: () => {
+          const idx = kfs.indexOf(kf);
+          if (idx < 0) return;
+          pushHistory();
+          kfs.splice(idx, 1);
+          if (
+            state.selectedKeyframe &&
+            state.selectedKeyframe.kind === "fx-track" &&
+            state.selectedKeyframe.trackId === track.id &&
+            Math.abs(state.selectedKeyframe.t - kf.t) <= 0.02
+          ) {
+            state.selectedKeyframe = null;
+          }
+          syncSlidersToPlayhead();
+          renderFxTrack();
+          updateGlobalKeyframeControlsState();
+          renderPreviewFrame();
+          scheduleAutosave();
+        },
+      },
+    ];
+  }
+
   const seamBtn = e.target.closest(".nle-seam-btn, .nle-cut-seam");
   if (seamBtn) {
     const seamId = Number(seamBtn.dataset.seamId);
@@ -520,6 +596,14 @@ export function buildNleContextMenuItems(e, clickSec) {
           state.lastClickedTrack = `fx-${fxTrackId}`;
           seekSequenceTo(clickSec);
           emit("fx:addSegment", clickSec);
+        },
+      },
+      {
+        label: "Add Track Keyframe Here",
+        onClick: () => {
+          seekSequenceTo(clickSec);
+          if (Number.isFinite(fxTrackId)) setActiveFxTrack(fxTrackId);
+          addOrUpdateGlobalKeyframe();
         },
       },
     ];

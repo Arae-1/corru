@@ -137,8 +137,9 @@ def serialize_segments(
     global_keyframes: Any = None,
     total_dur: float = 0.0,
     fx_ramps: Any = None,
+    fx_tracks: Any = None,
 ) -> str:
-    """Serialize request segments, global keyframes, and FX ramps into CORRU_SEGMENTS format."""
+    """Serialize request segments, global keyframes, FX ramps, and FX tracks into CORRU_SEGMENTS format."""
     if isinstance(raw_segments, str):
         return raw_segments.strip()
     if raw_segments is None:
@@ -150,6 +151,8 @@ def serialize_segments(
         raise ValueError("global_keyframes must be a list")
     if fx_ramps is not None and not isinstance(fx_ramps, list):
         raise ValueError("fx_ramps must be a list")
+    if fx_tracks is not None and not isinstance(fx_tracks, list):
+        raise ValueError("fx_tracks must be a list")
 
     raw_kfs: list[tuple[float, dict[str, Any], str]] = []
     for kf in (global_keyframes or []):
@@ -176,7 +179,21 @@ def serialize_segments(
         if ramp_kfs:
             active_ramps.append((ramp_hooks, ramp_kfs))
 
-    if not raw_kfs and not raw_segments and not active_ramps:
+    active_fx_tracks: list[list[tuple[float, dict[str, Any], str]]] = []
+    for track in (fx_tracks or []):
+        if not isinstance(track, dict) or track.get("muted"):
+            continue
+        track_kfs: list[tuple[float, dict[str, Any], str]] = []
+        for kf in (track.get("keyframes") or []):
+            if not isinstance(kf, dict):
+                continue
+            t_val = max(0.0, float(kf.get("t", 0.0)))
+            kf_hooks = kf.get("hooks") if isinstance(kf.get("hooks"), dict) else {}
+            track_kfs.append((t_val, kf_hooks, _normalize_kf_ease(kf.get("ease"))))
+        if track_kfs:
+            active_fx_tracks.append(track_kfs)
+
+    if not raw_kfs and not raw_segments and not active_ramps and not active_fx_tracks:
         return ""
 
     explicit_segs: list[tuple[float, float, str]] = []
@@ -255,14 +272,15 @@ def serialize_segments(
         else:
             raise ValueError(f"unknown segment mode: {mode}")
 
-    if not raw_kfs and not active_ramps:
+    if not raw_kfs and not active_ramps and not active_fx_tracks:
         explicit_segs.sort(key=lambda item: item[0])
         return ";".join(f"{s:g}-{e:g}:{body}" for s, e, body in explicit_segs)
 
     end_dur = float(total_dur) if total_dur and total_dur > 0.0 else 0.0
     if end_dur <= 0.0:
         ramp_times = [t for _, rkfs in active_ramps for t, _, _ in rkfs]
-        end_dur = max([t for t, _, _ in raw_kfs] + ramp_times + [e for _, e, _ in explicit_segs] + [0.0])
+        fx_track_times = [t for tkfs in active_fx_tracks for t, _, _ in tkfs]
+        end_dur = max([t for t, _, _ in raw_kfs] + ramp_times + fx_track_times + [e for _, e, _ in explicit_segs] + [0.0])
 
     base_spans = _build_keyframe_spans(raw_kfs, end_dur)
 
@@ -283,6 +301,15 @@ def serialize_segments(
                 if ez != "linear":
                     body = f"ease={ez},{body}"
                 combined.append((a, f"{a:g}-{b:g}:{body}"))
+
+    for track_kfs in active_fx_tracks:
+        for a, b, ha, hb, ez in _build_keyframe_spans(track_kfs, end_dur):
+            if b - a > 1e-4:
+                body = serialize_ramp_hooks(ha, hb)
+                if body and body != "none":
+                    if ez != "linear":
+                        body = f"ease={ez},{body}"
+                    combined.append((a, f"{a:g}-{b:g}:{body}"))
 
     for s, e, body in explicit_segs:
         combined.append((s, f"{s:g}-{e:g}:{body}"))

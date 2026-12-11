@@ -533,6 +533,72 @@ class TestTimeline(unittest.TestCase):
                 os.environ["CORRU_SEGMENTS"] = prev_segs
             lib.corru_init_config()
 
+    def test_serialize_segments_fx_tracks_independent_spans_and_muted_skipped(self) -> None:
+        fx_tracks = [
+            {
+                "id": 1,
+                "name": "FX 1",
+                "muted": False,
+                "keyframes": [
+                    {"t": 0.0, "ease": "linear", "hooks": {"chroma_shift": 0.2}},
+                    {"t": 2.0, "ease": "linear", "hooks": {"chroma_shift": 0.8}},
+                ],
+            },
+            {
+                "id": 2,
+                "name": "FX 2",
+                "muted": False,
+                "keyframes": [
+                    {"t": 1.0, "ease": "ease_out", "hooks": {"scanline_tear": 0.1}},
+                    {"t": 3.0, "ease": "linear", "hooks": {"scanline_tear": 0.7}},
+                ],
+            },
+            {
+                "id": 3,
+                "name": "FX 3 (Muted)",
+                "muted": True,
+                "keyframes": [
+                    {"t": 0.0, "ease": "linear", "hooks": {"luma_quant": 0.9}},
+                    {"t": 4.0, "ease": "linear", "hooks": {"luma_quant": 0.9}},
+                ],
+            },
+        ]
+        spec = serialize_segments([], {}, total_dur=4.0, fx_tracks=fx_tracks)
+        self.assertEqual(
+            spec,
+            "0-2:chroma_shift=0.2~0.8;"
+            "0-1:scanline_tear=0.1;"
+            "1-3:ease=ease_out,scanline_tear=0.1~0.7;"
+            "2-4:chroma_shift=0.8;"
+            "3-4:scanline_tear=0.7",
+        )
+        self.assertNotIn("luma_quant", spec)
+
+    def test_serialize_segments_fx_tracks_combined_with_explicit_segments(self) -> None:
+        fx_tracks = [
+            {
+                "id": 1,
+                "name": "FX 1",
+                "muted": False,
+                "keyframes": [
+                    {"t": 1.0, "ease": "linear", "hooks": {"chroma_shift": 0.5}},
+                ],
+            },
+        ]
+        raw_segments = [
+            {
+                "start": 0.5,
+                "end": 1.5,
+                "mode": "custom",
+                "hooks": {"audio_crush": 0.4},
+            }
+        ]
+        spec = serialize_segments(raw_segments, {}, total_dur=3.0, fx_tracks=fx_tracks)
+        self.assertEqual(
+            spec,
+            "0-3:chroma_shift=0.5;0.5-1.5:audio_crush=0.4",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -23,6 +23,7 @@ import {
 } from "../state.js";
 import {
   getSelectedFxSegment,
+  getActiveFxTrack,
   syncSlidersToPlayhead,
   addOrUpdateGlobalKeyframe,
   deleteGlobalKeyframeAtPlayhead,
@@ -527,10 +528,17 @@ export function bindSegmentInspectorEvents() {
     const ease = normalizeEase(el("global-kf-ease").value);
     state.defaultGlobalEase = ease;
     const seg = getSelectedFxSegment();
-    if (!seg || !Array.isArray(seg.keyframes)) return;
-    if (state.playheadSec < seg.start - 0.05 || state.playheadSec > seg.end + 0.05) return;
-    const localT = state.playheadSec - seg.start;
-    const kf = seg.keyframes.find((k) => Math.abs(k.t - localT) <= 0.05);
+    let kf = null;
+    if (seg && Array.isArray(seg.keyframes)) {
+      if (state.playheadSec < seg.start - 0.05 || state.playheadSec > seg.end + 0.05) return;
+      const localT = state.playheadSec - seg.start;
+      kf = seg.keyframes.find((k) => Math.abs(k.t - localT) <= 0.05) || null;
+    } else if (!seg) {
+      const track = getActiveFxTrack();
+      if (track && Array.isArray(track.keyframes)) {
+        kf = track.keyframes.find((k) => Math.abs(k.t - state.playheadSec) <= 0.05) || null;
+      }
+    }
     if (kf) {
       pushHistory();
       kf.ease = ease;
