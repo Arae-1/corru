@@ -330,8 +330,7 @@ function handleMenuAction(action) {
         state.a1.length > 0 ||
         state.a2.length > 0 ||
         state.a3.length > 0 ||
-        state.segments.length > 0 ||
-        state.globalKeyframes.length > 0;
+        state.segments.length > 0;
       if (hasContent) {
         showConfirm({
           title: "Clear Sequence",
@@ -697,18 +696,18 @@ export async function init() {
   });
 
   el("nle-clear-fx-btn")?.addEventListener("click", async () => {
-    if (state.segments.length === 0 && state.globalKeyframes.length === 0) return;
+    if (state.segments.length === 0) return;
     const ok = await showConfirm({
       title: "Clear FX",
-      message: "Remove all FX segments and global FX keyframes?",
+      message: "Remove all FX segments?",
       confirmText: "Clear FX",
       danger: true,
     });
     if (!ok) return;
     pushHistory();
     state.segments = [];
-    state.globalKeyframes = [];
     if (state.selection.type === "fx") state.selection = { type: null, id: null };
+    if (state.selectedKeyframe?.kind === "fx") state.selectedKeyframe = null;
     syncHooksUI(state.globalHooks);
     renderAll();
     showToast("FX cleared", "ok");

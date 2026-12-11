@@ -197,6 +197,26 @@ def serialize_segments(
                 raise ValueError("preset segment requires a preset name")
             explicit_segs.append((start, end, f"preset={preset_name}"))
         elif mode in ("sliders", "current", "custom"):
+            raw_seg_kfs = seg.get("keyframes")
+            if isinstance(raw_seg_kfs, list) and len(raw_seg_kfs) > 0:
+                seg_kfs: list[tuple[float, dict[str, Any], str]] = []
+                for kf in raw_seg_kfs:
+                    if not isinstance(kf, dict):
+                        continue
+                    t_val = max(0.0, float(kf.get("t", 0.0)))
+                    kf_hooks = kf.get("hooks") if isinstance(kf.get("hooks"), dict) else {}
+                    seg_kfs.append((t_val, kf_hooks, _normalize_kf_ease(kf.get("ease"))))
+                if seg_kfs:
+                    seg_len = end - start
+                    for a, b, ha, hb, ez in _build_keyframe_spans(seg_kfs, seg_len):
+                        if b - a > 1e-4:
+                            body = serialize_ramp_hooks(ha, hb)
+                            if body and body != "none":
+                                if ez != "linear":
+                                    body = f"ease={ez},{body}"
+                                explicit_segs.append((start + a, start + b, body))
+                    continue
+
             seg_hooks = seg.get("hooks") if isinstance(seg.get("hooks"), dict) else global_hooks
             fade_in = max(0.0, float(seg.get("fade_in") or 0.0)) if mode == "custom" else 0.0
             fade_out = max(0.0, float(seg.get("fade_out") or 0.0)) if mode == "custom" else 0.0
@@ -236,6 +256,7 @@ def serialize_segments(
             raise ValueError(f"unknown segment mode: {mode}")
 
     if not raw_kfs and not active_ramps:
+        explicit_segs.sort(key=lambda item: item[0])
         return ";".join(f"{s:g}-{e:g}:{body}" for s, e, body in explicit_segs)
 
     end_dur = float(total_dur) if total_dur and total_dur > 0.0 else 0.0

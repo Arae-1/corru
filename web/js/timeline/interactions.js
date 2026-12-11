@@ -24,20 +24,16 @@ import {
   getTimelineDuration,
   cloneHooks,
   cloneV2Clip,
-  interpolateGlobalKeyframes,
   pushHistory,
 } from "../state.js";
 import {
   getSelectedFxSegment,
-  getSelectedFxRamp,
-  addFxRamp,
   getActiveTargetHooks,
   syncHooksUI,
   updateHooksTargetUI,
   updateHooksEditability,
   updateGlobalKeyframeControlsState,
   syncSlidersToPlayhead,
-  deleteGlobalKeyframeAtPlayhead,
 } from "../hooks.js";
 import { getInputMetaByPath } from "../projects.js";
 import {
@@ -77,7 +73,6 @@ import {
   startFxDrag,
   startV2KeyframeDrag,
   startFxKeyframeDrag,
-  startRampKeyframeDrag,
   setupTimelineDragListeners,
 } from "./drag.js";
 
@@ -726,7 +721,6 @@ export function selectItem(type, id) {
   else if (type === "v2") state.lastClickedTrack = "v2";
   else if (isAudioTrack(type)) state.lastClickedTrack = type;
   else if (type === "fx") state.lastClickedTrack = "fx";
-  else if (type === "ramp") state.lastClickedTrack = "gfx";
 
   syncHooksUI(getActiveTargetHooks());
   updateHooksTargetUI();
@@ -734,7 +728,7 @@ export function selectItem(type, id) {
   updateGlobalKeyframeControlsState();
   emit("render:inspector");
   renderTimeline();
-  if (type === "fx" || type === "ramp") {
+  if (type === "fx") {
     emit("dock:switch", "hooks");
   }
 }
@@ -791,16 +785,12 @@ let lastPointerY = null;
 function getHoveredKeyframe() {
   if (lastPointerX === null || lastPointerY === null) return null;
   const hit = document.elementFromPoint(lastPointerX, lastPointerY);
-  const kfEl = hit?.closest?.(".fx-kf-diamond, .v2-kf-diamond, .ramp-kf-diamond");
+  const kfEl = hit?.closest?.(".fx-kf-diamond, .v2-kf-diamond");
   if (!kfEl) return null;
   if (kfEl.classList.contains("fx-kf-diamond")) {
+    const segId = Number(kfEl.dataset.segId);
     const t = Number(kfEl.dataset.kfT);
-    return Number.isFinite(t) ? { kind: "global", t, v2Id: null } : null;
-  }
-  if (kfEl.classList.contains("ramp-kf-diamond")) {
-    const rampId = Number(kfEl.dataset.rampId);
-    const t = Number(kfEl.dataset.kfT);
-    return Number.isFinite(rampId) && Number.isFinite(t) ? { kind: "ramp", rampId, t, v2Id: null } : null;
+    return Number.isFinite(segId) && Number.isFinite(t) ? { kind: "fx", segId, t, v2Id: null } : null;
   }
   const t = Number(kfEl.dataset.v2KfT);
   const v2Id = Number(kfEl.dataset.v2Id);
@@ -815,37 +805,17 @@ function clearSelectedKeyframe() {
 
 function deleteKeyframeRef(ref) {
   if (!ref) return false;
-  if (ref.kind === "global" && Array.isArray(state.globalKeyframes)) {
-    const idx = state.globalKeyframes.findIndex((k) => Math.abs(k.t - ref.t) <= 0.02);
-    if (idx < 0) return false;
-    pushHistory();
-    state.globalKeyframes.splice(idx, 1);
-    if (
-      state.selectedKeyframe &&
-      state.selectedKeyframe.kind === "global" &&
-      Math.abs(state.selectedKeyframe.t - ref.t) <= 0.02
-    ) {
-      state.selectedKeyframe = null;
-    }
-    if (state.globalKeyframes.length === 0) {
-      if (!getSelectedFxSegment()) syncHooksUI(state.globalHooks);
-    } else {
-      syncSlidersToPlayhead();
-    }
-    emit("render:all");
-    return true;
-  }
-  if (ref.kind === "ramp") {
-    const ramp = Array.isArray(state.fxRamps) ? state.fxRamps.find((r) => r.id === ref.rampId) : null;
-    const kfs = ramp && Array.isArray(ramp.keyframes) ? ramp.keyframes : [];
+  if (ref.kind === "fx") {
+    const seg = state.segments.find((s) => s.id === ref.segId);
+    const kfs = seg && Array.isArray(seg.keyframes) ? seg.keyframes : [];
     const idx = kfs.findIndex((k) => Math.abs(k.t - ref.t) <= 0.02);
     if (idx < 0) return false;
     pushHistory();
     kfs.splice(idx, 1);
     if (
       state.selectedKeyframe &&
-      state.selectedKeyframe.kind === "ramp" &&
-      state.selectedKeyframe.rampId === ref.rampId &&
+      state.selectedKeyframe.kind === "fx" &&
+      state.selectedKeyframe.segId === ref.segId &&
       Math.abs(state.selectedKeyframe.t - ref.t) <= 0.02
     ) {
       state.selectedKeyframe = null;
@@ -888,13 +858,6 @@ export function deleteSelected(ripple = false) {
   }
 
   const { type, id } = state.selection;
-  if (type === null && Array.isArray(state.globalKeyframes)) {
-    const hasAtPlayhead = state.globalKeyframes.some((k) => Math.abs(k.t - state.playheadSec) <= 0.05);
-    if (hasAtPlayhead) {
-      deleteGlobalKeyframeAtPlayhead();
-      return;
-    }
-  }
   if (!type || id === null) return;
   if (type !== "v1" && type !== "v2" && !isAudioTrack(type) && type !== "fx") return;
   pushHistory();
@@ -921,7 +884,7 @@ export function deleteSelected(ripple = false) {
     state.segments = state.segments.filter((s) => s.id !== id);
   }
   state.selection = { type: null, id: null };
-  syncHooksUI(state.globalKeyframes.length >= 1 ? interpolateGlobalKeyframes(state.playheadSec) : state.globalHooks);
+  syncHooksUI(getActiveTargetHooks());
   updateHooksTargetUI();
   emit("render:all");
 }
@@ -1078,34 +1041,18 @@ export function setupTimelineInteractions() {
       const fxKfEl = e.target.closest(".fx-kf-diamond");
       if (fxKfEl) {
         e.stopPropagation();
+        const segId = Number(fxKfEl.dataset.segId);
         const kfT = Number(fxKfEl.dataset.kfT);
-        const kf = Array.isArray(state.globalKeyframes)
-          ? state.globalKeyframes.find((k) => Math.abs(k.t - kfT) <= 0.02)
+        const seg = state.segments.find((s) => s.id === segId);
+        const kf = seg && Array.isArray(seg.keyframes)
+          ? seg.keyframes.find((k) => Math.abs(k.t - kfT) <= 0.02)
           : null;
-        if (!kf) return;
-        selectItem(null, null);
-        state.selectedKeyframe = { kind: "global", t: kf.t, v2Id: null };
-        const freshEl = el("nle-gfx-track")?.querySelector(`.fx-kf-diamond[data-kf-t="${kf.t}"]`) || fxKfEl;
+        if (!seg || !kf) return;
+        selectItem("fx", seg.id);
+        state.selectedKeyframe = { kind: "fx", segId: seg.id, t: kf.t, v2Id: null };
+        const freshEl = tracksInner.querySelector(`.fx-kf-diamond[data-seg-id="${seg.id}"][data-kf-t="${kf.t}"]`) || fxKfEl;
         freshEl.classList.add("selected-kf");
-        startFxKeyframeDrag(e, kf, freshEl);
-        return;
-      }
-
-      const rampKfEl = e.target.closest(".ramp-kf-diamond");
-      if (rampKfEl) {
-        e.stopPropagation();
-        const rampId = Number(rampKfEl.dataset.rampId);
-        const kfT = Number(rampKfEl.dataset.kfT);
-        const ramp = Array.isArray(state.fxRamps) ? state.fxRamps.find((r) => r.id === rampId) : null;
-        const kf = ramp && Array.isArray(ramp.keyframes)
-          ? ramp.keyframes.find((k) => Math.abs(k.t - kfT) <= 0.02)
-          : null;
-        if (!ramp || !kf) return;
-        selectItem("ramp", rampId);
-        state.selectedKeyframe = { kind: "ramp", rampId, t: kf.t, v2Id: null };
-        const freshEl = tracksInner.querySelector(`.ramp-kf-diamond[data-ramp-id="${rampId}"][data-kf-t="${kf.t}"]`) || rampKfEl;
-        freshEl.classList.add("selected-kf");
-        startRampKeyframeDrag(e, ramp, kf, freshEl);
+        startFxKeyframeDrag(e, seg, kf, freshEl);
         return;
       }
 
@@ -1172,14 +1119,14 @@ export function setupTimelineInteractions() {
         return;
       }
 
-      const rampTrackEl = e.target.closest(".nle-ramp-track");
-      if (rampTrackEl) {
+      const fxTrackEl = e.target.closest(".nle-fx-track");
+      if (fxTrackEl) {
         clearSelectedKeyframe();
-        selectItem("ramp", Number(rampTrackEl.dataset.rampId));
+        state.lastClickedTrack = `fx-${fxTrackEl.dataset.fxTrackId}`;
         return;
       }
 
-      const trackEl = e.target.closest("#nle-v2-track, #nle-v1-track, #nle-a1-track, #nle-a2-track, #nle-a3-track, #nle-fx-track, #nle-gfx-track");
+      const trackEl = e.target.closest("#nle-v2-track, #nle-v1-track, #nle-a1-track, #nle-a2-track, #nle-a3-track");
       if (trackEl) {
         clearSelectedKeyframe();
         state.lastClickedTrack = trackEl.id.replace(/^nle-/, "").replace(/-track$/, "");
@@ -1202,19 +1149,6 @@ export function setupTimelineInteractions() {
     }
   });
   window.addEventListener("blur", closeContextMenu);
-
-  on("ramp:select", (rampId) => selectItem("ramp", rampId));
-
-  el("gfx-add-ramp-btn")?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    addFxRamp();
-  });
-
-  el("gfx-ramps-collapse-btn")?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    state.fxRampsCollapsed = !state.fxRampsCollapsed;
-    renderFxTrack();
-  });
 
   document.querySelectorAll(".track-mute-btn[data-track-mute]").forEach((btn) => {
     btn.addEventListener("click", (e) => {

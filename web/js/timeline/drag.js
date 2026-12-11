@@ -34,10 +34,8 @@ import {
   renderRuler,
   renderV2Track,
   renderFxTrack,
-  renderFxRampSvg,
-  renderRampLaneSvg,
+  renderFxSegmentRampSvg,
   formatKfTooltip,
-  formatRampKfTooltip,
   formatV2KfTooltip,
 } from "./render.js";
 import { addV1Clip, addV2Clip, addAudioClip, selectItem } from "./interactions.js";
@@ -334,6 +332,21 @@ export function startClipTrimDrag(e, trackType, clip, side, clipEl) {
   };
 }
 
+function getFxTrackId(seg) {
+  return seg?.trackId ?? state.fxTracks?.[0]?.id ?? 1;
+}
+
+function captureFxLaneBounds() {
+  const bounds = [];
+  document.querySelectorAll(".nle-fx-track").forEach((laneEl) => {
+    const trackId = Number(laneEl.dataset.fxTrackId);
+    if (!Number.isFinite(trackId)) return;
+    const r = laneEl.getBoundingClientRect();
+    bounds.push({ trackId, top: r.top, bottom: r.bottom, el: laneEl });
+  });
+  return bounds;
+}
+
 export function startFxDrag(e, seg, mode, segEl) {
   if (e.button !== 0) return;
   const area = el("nle-tracks-inner");
@@ -346,6 +359,8 @@ export function startFxDrag(e, seg, mode, segEl) {
     el: segEl,
     rect,
     dur,
+    fxLaneBounds: mode === "move" ? captureFxLaneBounds() : [],
+    origTrackId: getFxTrackId(seg),
     startX: e.clientX,
     origStart: seg.start,
     origEnd: seg.end,
@@ -416,14 +431,14 @@ export function startV2KeyframeDrag(e, clip, kf, diamond) {
   window.addEventListener("mouseup", onUp);
 }
 
-function startKeyframeLaneDrag({ e, kf, diamond, isSelectedMatch, getTooltip, updateSvg, sortKeyframesList }) {
+export function startFxKeyframeDrag(e, seg, kf, diamond) {
   const area = el("nle-tracks-inner");
   const rect = area ? area.getBoundingClientRect() : { left: 0, width: 1 };
   const dur = getTimelineDuration();
   const startX = e.clientX;
   let moved = false;
   let pushedHistory = false;
-  const maxDur = Math.max(0, totalDuration());
+  const segDur = Math.max(0, seg.end - seg.start);
 
   const onMove = (me) => {
     if (!moved && Math.abs(me.clientX - startX) < 3) return;
@@ -433,26 +448,27 @@ function startKeyframeLaneDrag({ e, kf, diamond, isSelectedMatch, getTooltip, up
       pushedHistory = true;
       diamond.classList.add("dragging");
     }
-    let nextT = clamp(timeFromClientX(me.clientX, rect), 0, maxDur);
+    let nextT = clamp(timeFromClientX(me.clientX, rect) - seg.start, 0, segDur);
     if (state.snap && !me.altKey) {
       const pts = getSnapPoints({ trackType: "fxkf" });
-      const snapped = snapTime(nextT, pts, 10, rect.width, dur);
-      nextT = clamp(snapped.time, 0, maxDur);
+      const snapped = snapTime(seg.start + nextT, pts, 10, rect.width, dur);
+      nextT = clamp(snapped.time - seg.start, 0, segDur);
       if (snapped.snappedTo !== null) showSnapLine(snapped.snappedTo);
       else hideSnapLine();
     } else {
       hideSnapLine();
     }
     kf.t = round2(nextT);
-    if (isSelectedMatch()) {
+    if (state.selectedKeyframe && state.selectedKeyframe.kind === "fx" && state.selectedKeyframe.segId === seg.id) {
       state.selectedKeyframe.t = kf.t;
     }
-    const pct = dur > 0 ? clamp((kf.t / dur) * 100, 0, 100) : 0;
+    const pct = segDur > 0 ? clamp((kf.t / segDur) * 100, 0, 100) : 0;
     diamond.style.left = `${pct.toFixed(3)}%`;
     diamond.dataset.kfT = String(kf.t);
-    diamond.title = getTooltip();
+    diamond.title = formatKfTooltip(kf);
     showDragTooltip(me.clientX, me.clientY, `\u25C6 ${kf.t.toFixed(2)}s`);
-    updateSvg();
+    const segSvg = diamond.closest(".nle-segment")?.querySelector(".fx-seg-ramp-svg");
+    if (segSvg) renderFxSegmentRampSvg(seg, segSvg);
     syncSlidersToPlayhead();
     renderPreviewFrame();
   };
@@ -464,10 +480,10 @@ function startKeyframeLaneDrag({ e, kf, diamond, isSelectedMatch, getTooltip, up
     hideDragTooltip();
     diamond.classList.remove("dragging");
     if (!moved) {
-      seekSequenceTo(kf.t);
+      seekSequenceTo(round2(seg.start + kf.t));
       return;
     }
-    sortKeyframesList();
+    if (Array.isArray(seg.keyframes)) seg.keyframes.sort((a, b) => a.t - b.t);
     renderFxTrack();
     syncSlidersToPlayhead();
     renderPreviewFrame();
@@ -476,40 +492,6 @@ function startKeyframeLaneDrag({ e, kf, diamond, isSelectedMatch, getTooltip, up
 
   window.addEventListener("mousemove", onMove);
   window.addEventListener("mouseup", onUp);
-}
-
-export function startFxKeyframeDrag(e, kf, diamond) {
-  startKeyframeLaneDrag({
-    e,
-    kf,
-    diamond,
-    isSelectedMatch: () => Boolean(state.selectedKeyframe && state.selectedKeyframe.kind === "global"),
-    getTooltip: () => formatKfTooltip(kf),
-    updateSvg: () => renderFxRampSvg(),
-    sortKeyframesList: () => state.globalKeyframes.sort((a, b) => a.t - b.t),
-  });
-}
-
-export function startRampKeyframeDrag(e, ramp, kf, diamond) {
-  startKeyframeLaneDrag({
-    e,
-    kf,
-    diamond,
-    isSelectedMatch: () =>
-      Boolean(
-        state.selectedKeyframe &&
-        state.selectedKeyframe.kind === "ramp" &&
-        state.selectedKeyframe.rampId === ramp.id
-      ),
-    getTooltip: () => formatRampKfTooltip(ramp, kf),
-    updateSvg: () => {
-      const laneSvg = diamond.closest(".nle-ramp-track")?.querySelector(".fx-ramp-svg");
-      if (laneSvg) renderRampLaneSvg(ramp, laneSvg);
-    },
-    sortKeyframesList: () => {
-      if (Array.isArray(ramp.keyframes)) ramp.keyframes.sort((a, b) => a.t - b.t);
-    },
-  });
 }
 
 export function bindTrackDrop(trackEl, trackType) {
@@ -773,16 +755,43 @@ export function setupTimelineDragListeners() {
     }
 
     if (d.kind === "fx") {
-      const others = state.segments.filter((s) => s.id !== d.seg.id).sort((a, b) => a.start - b.start);
-      const prev = others.filter((s) => s.end <= d.origStart + 0.001).pop();
-      const next = others.find((s) => s.start >= d.origEnd - 0.001);
-      const minBound = prev ? prev.end : 0;
-      const maxBound = next ? next.start : d.dur;
+      clearTrackDragOver();
       const pts = canSnap ? getSnapPoints({ trackType: "fx", id: d.seg.id }) : null;
       let snappedTo = null;
 
       if (d.mode === "move") {
         const len = d.origEnd - d.origStart;
+        const hoveredLane = (d.fxLaneBounds || []).find((b) => e.clientY >= b.top && e.clientY <= b.bottom);
+        let curTrackId = getFxTrackId(d.seg);
+
+        if (hoveredLane && hoveredLane.trackId !== curTrackId) {
+          let candStart = clamp(d.origStart + dt, 0, Math.max(0, d.dur - len));
+          if (canSnap) {
+            const res = snapRange(candStart, len, pts, 10, d.rect.width, d.dur);
+            candStart = clamp(res.start, 0, Math.max(0, d.dur - len));
+          }
+          const candEnd = candStart + len;
+          const targetOthers = state.segments.filter(
+            (s) => s.id !== d.seg.id && getFxTrackId(s) === hoveredLane.trackId,
+          );
+          const overlaps = targetOthers.some((o) => o.start < candEnd - 0.005 && o.end > candStart + 0.005);
+          if (!overlaps) {
+            d.seg.trackId = hoveredLane.trackId;
+            curTrackId = hoveredLane.trackId;
+            hoveredLane.el.classList.add("drag-over");
+            if (d.el && d.el.isConnected && hoveredLane.el) {
+              hoveredLane.el.appendChild(d.el);
+            }
+          }
+        }
+
+        const others = state.segments
+          .filter((s) => s.id !== d.seg.id && getFxTrackId(s) === curTrackId)
+          .sort((a, b) => a.start - b.start);
+        const prev = others.filter((s) => s.end <= d.seg.start + 0.001).pop();
+        const next = others.find((s) => s.start >= d.seg.end - 0.001);
+        const minBound = prev ? prev.end : 0;
+        const maxBound = next ? next.start : d.dur;
         let ns = clamp(d.origStart + dt, minBound, maxBound - len);
         if (canSnap) {
           const res = snapRange(ns, len, pts, 10, d.rect.width, d.dur);
@@ -793,26 +802,37 @@ export function setupTimelineDragListeners() {
         }
         d.seg.start = round2(ns);
         d.seg.end = round2(ns + len);
-      } else if (d.mode === "resize-l") {
-        let ns = clamp(d.origStart + dt, minBound, d.seg.end - MIN_SEG_LEN);
-        if (canSnap) {
-          const res = snapTime(ns, pts, 10, d.rect.width, d.dur);
-          ns = clamp(res.time, minBound, d.seg.end - MIN_SEG_LEN);
-          if (res.snappedTo !== null && Math.abs(ns - res.snappedTo) < 0.005) {
-            snappedTo = res.snappedTo;
+      } else {
+        const curTrackId = getFxTrackId(d.seg);
+        const others = state.segments
+          .filter((s) => s.id !== d.seg.id && getFxTrackId(s) === curTrackId)
+          .sort((a, b) => a.start - b.start);
+        const prev = others.filter((s) => s.end <= d.origStart + 0.001).pop();
+        const next = others.find((s) => s.start >= d.origEnd - 0.001);
+        const minBound = prev ? prev.end : 0;
+        const maxBound = next ? next.start : d.dur;
+
+        if (d.mode === "resize-l") {
+          let ns = clamp(d.origStart + dt, minBound, d.seg.end - MIN_SEG_LEN);
+          if (canSnap) {
+            const res = snapTime(ns, pts, 10, d.rect.width, d.dur);
+            ns = clamp(res.time, minBound, d.seg.end - MIN_SEG_LEN);
+            if (res.snappedTo !== null && Math.abs(ns - res.snappedTo) < 0.005) {
+              snappedTo = res.snappedTo;
+            }
           }
-        }
-        d.seg.start = round2(ns);
-      } else if (d.mode === "resize-r") {
-        let ne = clamp(d.origEnd + dt, d.seg.start + MIN_SEG_LEN, maxBound);
-        if (canSnap) {
-          const res = snapTime(ne, pts, 10, d.rect.width, d.dur);
-          ne = clamp(res.time, d.seg.start + MIN_SEG_LEN, maxBound);
-          if (res.snappedTo !== null && Math.abs(ne - res.snappedTo) < 0.005) {
-            snappedTo = res.snappedTo;
+          d.seg.start = round2(ns);
+        } else if (d.mode === "resize-r") {
+          let ne = clamp(d.origEnd + dt, d.seg.start + MIN_SEG_LEN, maxBound);
+          if (canSnap) {
+            const res = snapTime(ne, pts, 10, d.rect.width, d.dur);
+            ne = clamp(res.time, d.seg.start + MIN_SEG_LEN, maxBound);
+            if (res.snappedTo !== null && Math.abs(ne - res.snappedTo) < 0.005) {
+              snappedTo = res.snappedTo;
+            }
           }
+          d.seg.end = round2(ne);
         }
-        d.seg.end = round2(ne);
       }
       if (snappedTo !== null) showSnapLine(snappedTo);
       else hideSnapLine();

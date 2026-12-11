@@ -29,21 +29,16 @@ import {
   cloneHooks,
   cloneV2Keyframes,
   sortKeyframes,
-  interpolateGlobalKeyframes,
   pushHistory,
   scheduleAutosave,
 } from "../state.js";
 import {
   HOOK_DEFS,
   getSelectedFxSegment,
-  deleteFxRamp,
-  renameFxRamp,
   syncHooksUI,
   updateHooksTargetUI,
   syncSlidersToPlayhead,
   addOrUpdateGlobalKeyframe,
-  deleteGlobalKeyframeAtPlayhead,
-  upsertGlobalKeyframeAt,
   updateGlobalKeyframeControlsState,
   zeroAllHooks,
   buildRandomHooks,
@@ -222,32 +217,33 @@ export function buildNleContextMenuItems(e, clickSec) {
     ];
   }
 
-  const rampKfEl = e.target.closest(".ramp-kf-diamond");
-  if (rampKfEl) {
-    const rampId = Number(rampKfEl.dataset.rampId);
-    const kfT = Number(rampKfEl.dataset.kfT);
-    const ramp = Array.isArray(state.fxRamps) ? state.fxRamps.find((r) => r.id === rampId) : null;
-    const kfs = ramp && Array.isArray(ramp.keyframes) ? ramp.keyframes : [];
+  const kfEl = e.target.closest(".fx-kf-diamond");
+  if (kfEl) {
+    const segId = Number(kfEl.dataset.segId);
+    const kfT = Number(kfEl.dataset.kfT);
+    const seg = state.segments.find((s) => s.id === segId);
+    const kfs = seg && Array.isArray(seg.keyframes) ? seg.keyframes : [];
     const kf = kfs.find((k) => Math.abs(k.t - kfT) <= 0.02);
-    if (!ramp || !kf) return [];
+    if (!seg || !kf) return [];
     const curEase = normalizeEase(kf.ease);
     return [
-      { label: "Jump Here", onClick: () => seekSequenceTo(kf.t) },
+      { label: "Jump Here", onClick: () => seekSequenceTo(round2(seg.start + kf.t)) },
       {
         label: "Duplicate to Playhead",
         onClick: () => {
           pushHistory();
-          const dur = Math.max(0, totalDuration());
-          const t = round2(clamp(state.playheadSec, 0, dur));
-          const values = { ...(kf.values || {}) };
-          const existing = kfs.find((k) => Math.abs(k.t - t) <= 0.05);
+          const segDur = Math.max(0, seg.end - seg.start);
+          const localT = round2(clamp(state.playheadSec - seg.start, 0, segDur));
+          const hooksCopy = cloneHooks(kf.hooks);
+          const existing = kfs.find((k) => Math.abs(k.t - localT) <= 0.05);
           if (existing) {
-            existing.values = values;
+            existing.hooks = hooksCopy;
             existing.ease = normalizeEase(kf.ease);
           } else {
-            kfs.push({ t, ease: normalizeEase(kf.ease), values });
+            kfs.push({ t: localT, ease: normalizeEase(kf.ease), hooks: hooksCopy });
             sortKeyframes(kfs);
           }
+          state.selectedKeyframe = { kind: "fx", segId: seg.id, t: localT };
           renderFxTrack();
           syncSlidersToPlayhead();
           renderPreviewFrame();
@@ -279,67 +275,14 @@ export function buildNleContextMenuItems(e, clickSec) {
           kfs.splice(idx, 1);
           if (
             state.selectedKeyframe &&
-            state.selectedKeyframe.kind === "ramp" &&
-            state.selectedKeyframe.rampId === ramp.id &&
+            state.selectedKeyframe.kind === "fx" &&
+            state.selectedKeyframe.segId === seg.id &&
             Math.abs(state.selectedKeyframe.t - kf.t) <= 0.02
           ) {
             state.selectedKeyframe = null;
           }
-          syncSlidersToPlayhead();
-          renderFxTrack();
-          updateGlobalKeyframeControlsState();
-          renderPreviewFrame();
-          scheduleAutosave();
-        },
-      },
-    ];
-  }
-
-  const kfEl = e.target.closest(".fx-kf-diamond");
-  if (kfEl) {
-    const kfT = Number(kfEl.dataset.kfT);
-    const kfs = Array.isArray(state.globalKeyframes) ? state.globalKeyframes : [];
-    const kf = kfs.find((k) => Math.abs(k.t - kfT) <= 0.02);
-    if (!kf) return [];
-    const curEase = normalizeEase(kf.ease);
-    return [
-      { label: "Jump Here", onClick: () => seekSequenceTo(kf.t) },
-      {
-        label: "Duplicate to Playhead",
-        onClick: () => {
-          pushHistory();
-          upsertGlobalKeyframeAt(state.playheadSec, kf.hooks, kf.ease);
-          renderFxTrack();
-          syncSlidersToPlayhead();
-          renderPreviewFrame();
-          scheduleAutosave();
-        },
-      },
-      { sep: true },
-      ...VALID_EASES.map((mode) => ({
-        label: `Ease: ${EASE_LABELS[mode]}`,
-        checked: curEase === mode,
-        onClick: () => {
-          pushHistory();
-          kf.ease = mode;
-          state.defaultGlobalEase = mode;
-          renderFxTrack();
-          syncSlidersToPlayhead();
-          renderPreviewFrame();
-          scheduleAutosave();
-        },
-      })),
-      { sep: true },
-      {
-        label: "Delete Keyframe",
-        danger: true,
-        onClick: () => {
-          const idx = state.globalKeyframes.indexOf(kf);
-          if (idx < 0) return;
-          pushHistory();
-          state.globalKeyframes.splice(idx, 1);
-          if (state.globalKeyframes.length === 0) {
-            if (!getSelectedFxSegment()) syncHooksUI(state.globalHooks);
+          if (kfs.length === 0) {
+            syncHooksUI(seg.hooks);
           } else {
             syncSlidersToPlayhead();
           }
@@ -558,38 +501,47 @@ export function buildNleContextMenuItems(e, clickSec) {
     ];
   }
 
-  const rampTrackEl = e.target.closest(".nle-ramp-track");
-  if (rampTrackEl) {
-    const rampId = Number(rampTrackEl.dataset.rampId);
-    const ramp = Array.isArray(state.fxRamps) ? state.fxRamps.find((r) => r.id === rampId) : null;
-    if (!ramp) return [];
-    return [
+  const fxTrackEl = e.target.closest(".nle-fx-track");
+  if (fxTrackEl) {
+    const fxTrackId = Number(fxTrackEl.dataset.fxTrackId);
+    const defaultTrackId = state.fxTracks?.[0]?.id ?? 1;
+    const segAtCursor =
+      state.segments.find(
+        (s) =>
+          (s.trackId ?? defaultTrackId) === fxTrackId &&
+          clickSec >= s.start &&
+          clickSec <= s.end,
+      ) || getSelectedFxSegment();
+    const fxItems = [
       { label: `Seek Here (${clickSec.toFixed(2)}s)`, onClick: () => seekSequenceTo(clickSec) },
       {
-        label: "Add Ramp Keyframe Here",
+        label: "Add FX Segment Here",
         onClick: () => {
-          selectItem("ramp", ramp.id);
+          state.lastClickedTrack = `fx-${fxTrackId}`;
+          seekSequenceTo(clickSec);
+          emit("fx:addSegment", clickSec);
+        },
+      },
+    ];
+    if (segAtCursor) {
+      fxItems.push({
+        label: "Add Keyframe Here",
+        onClick: () => {
+          selectItem("fx", segAtCursor.id);
           seekSequenceTo(clickSec);
           addOrUpdateGlobalKeyframe();
         },
-      },
+      });
+    }
+    fxItems.push(
       { sep: true },
-      {
-        label: "Rename Ramp",
-        onClick: () => {
-          const next = window.prompt("Rename FX Ramp:", ramp.name);
-          if (next !== null) renameFxRamp(ramp.id, next);
-        },
-      },
-      {
-        label: "Delete Ramp",
-        danger: true,
-        onClick: () => deleteFxRamp(ramp.id),
-      },
-    ];
+      { label: "Undo", kbd: "Ctrl+Z", disabled: undoStack.length === 0, onClick: () => undo() },
+      { label: "Redo", kbd: "Ctrl+Y", disabled: redoStack.length === 0, onClick: () => redo() },
+    );
+    return fxItems;
   }
 
-  const trackEl = e.target.closest("#nle-v2-track, #nle-v1-track, #nle-a1-track, #nle-a2-track, #nle-a3-track, #nle-fx-track, #nle-gfx-track");
+  const trackEl = e.target.closest("#nle-v2-track, #nle-v1-track, #nle-a1-track, #nle-a2-track, #nle-a3-track");
   if (!trackEl) return [];
 
   const trackId = trackEl.id;
@@ -621,22 +573,6 @@ export function buildNleContextMenuItems(e, clickSec) {
         else if (trackId === "nle-a1-track") addAudioClip("a1", state.selectedMediaPath, clickSec);
         else if (trackId === "nle-a2-track") addAudioClip("a2", state.selectedMediaPath, clickSec);
         else if (trackId === "nle-a3-track") addAudioClip("a3", state.selectedMediaPath, clickSec);
-      },
-    });
-  } else if (trackId === "nle-fx-track") {
-    items.push({
-      label: "Add FX Here",
-      onClick: () => {
-        seekSequenceTo(clickSec);
-        emit("fx:addSegment", clickSec);
-      },
-    });
-  } else if (trackId === "nle-gfx-track") {
-    items.push({
-      label: "Add Global Keyframe Here",
-      onClick: () => {
-        seekSequenceTo(clickSec);
-        addOrUpdateGlobalKeyframe();
       },
     });
   }

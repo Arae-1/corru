@@ -571,7 +571,6 @@
                     <button type="button" id="zero-hooks-btn" class="btn btn-sm">Zero All</button>
                     <button type="button" id="randomize-btn" class="btn btn-sm">Randomize</button>
                     <button type="button" id="chaos-btn" class="btn btn-sm btn-amber" title="Randomize every slider">Chaos</button>
-                    <button type="button" id="ramp-from-active-btn" class="btn btn-sm" title="Create a new FX ramp lane from currently active hooks">+ Ramp</button>
                   </div>
                 </div>
                 <div class="fx-kf-bar">
@@ -793,8 +792,6 @@
             <div class="nle-track-label nle-label-a1" title="A1 Audio"><span>A1</span><button type="button" class="track-mute-btn" data-track-mute="a1" title="Mute A1 audio" aria-pressed="false"></button></div>
             <div class="nle-track-label nle-label-a2" title="A2 Audio"><span>A2</span><button type="button" class="track-mute-btn" data-track-mute="a2" title="Mute A2 audio" aria-pressed="false"></button></div>
             <div class="nle-track-label nle-label-a3" title="A3 Audio"><span>A3</span><button type="button" class="track-mute-btn" data-track-mute="a3" title="Mute A3 audio" aria-pressed="false"></button></div>
-            <div class="nle-track-label nle-label-fx" title="FX Segments"><span>FX</span><button type="button" class="track-mute-btn" data-track-mute="fx" title="Bypass FX" aria-pressed="false"></button></div>
-            <div class="nle-track-label nle-label-gfx" title="Global FX Keyframes"><span>G-FX</span><div class="gfx-label-btns"><button type="button" id="gfx-ramps-collapse-btn" class="gfx-lane-btn hidden" title="Toggle FX Ramp Lanes">▾</button><button type="button" id="gfx-add-ramp-btn" class="gfx-lane-btn" title="Add FX Ramp Lane">+</button></div></div>
           </div>
           <div class="nle-tracks-scroll" id="nle-tracks-scroll">
             <div class="nle-tracks-inner" id="nle-tracks-inner">
@@ -806,8 +803,6 @@
               <div class="nle-track nle-a1-track" id="nle-a1-track"></div>
               <div class="nle-track nle-a2-track" id="nle-a2-track"></div>
               <div class="nle-track nle-a3-track" id="nle-a3-track"></div>
-              <div class="nle-track nle-fx-track" id="nle-fx-track"></div>
-              <div class="nle-track nle-gfx-track" id="nle-gfx-track"><svg id="fx-ramp-svg" class="fx-ramp-svg" viewBox="0 0 1000 100" preserveAspectRatio="none"></svg></div>
               <div class="nle-playhead" id="nle-playhead"></div>
               <div id="nle-snap-line" class="nle-snap-line hidden"></div>
             </div>

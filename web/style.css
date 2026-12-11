@@ -1438,21 +1438,28 @@ input[type="range"]:disabled {
 .nle-label-a1 { color: var(--track-a1); }
 .nle-label-a2 { color: var(--track-a2); }
 .nle-label-a3 { color: var(--track-a3); }
-.nle-label-fx { color: var(--track-fx); }
-.nle-label-gfx {
-  color: var(--track-gfx);
-  gap: 2px;
+.nle-label-fx {
+  color: var(--track-fx);
+  height: 28px;
+  gap: 3px;
   white-space: nowrap;
 }
 
-.gfx-label-btns {
+.fx-track-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fx-label-btns {
   display: inline-flex;
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
 }
 
-.gfx-lane-btn {
+.fx-lane-btn {
   width: 16px;
   height: 16px;
   padding: 0;
@@ -1466,81 +1473,22 @@ input[type="range"]:disabled {
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  flex-shrink: 0;
 }
 
-.gfx-lane-btn:hover {
+.fx-lane-btn:hover {
   color: var(--text-main);
   background: var(--bg-hover);
   border-color: var(--border-ctrl);
 }
 
-.nle-label-ramp {
-  height: 28px;
-  border-left: 3px solid var(--ramp-color, var(--track-gfx));
-  padding: 0 4px;
-  gap: 3px;
-  color: var(--text-main);
-  cursor: pointer;
-}
-
-.nle-label-ramp.selected {
-  background: color-mix(in srgb, var(--ramp-color, var(--track-gfx)) 16%, transparent);
-}
-
-.ramp-label-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 10.5px;
-  font-weight: 600;
-  color: var(--ramp-color, var(--track-gfx));
-}
-
-.ramp-hook-count {
-  font-family: var(--mono);
-  font-size: 9.5px;
-  padding: 0 3px;
-  border-radius: var(--radius);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-ctrl);
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-
-.ramp-bypass-btn,
-.ramp-del-btn {
-  height: 16px;
-  padding: 0 3px;
-  border: 1px solid transparent;
-  border-radius: var(--radius);
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 9.5px;
-  font-weight: 600;
-  line-height: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.ramp-bypass-btn:hover,
-.ramp-del-btn:hover {
-  color: var(--text-main);
-  background: var(--bg-hover);
-  border-color: var(--border-ctrl);
-}
-
-.ramp-bypass-btn.muted {
+.fx-lane-btn.muted {
   color: var(--err);
   background: var(--err-bg);
   border-color: var(--err);
 }
 
-.ramp-del-btn:hover {
+.fx-lane-del-btn:hover {
   color: var(--err);
 }
 
@@ -2010,7 +1958,15 @@ input[type="range"]:disabled {
   white-space: nowrap;
 }
 
-.fx-ramp-svg {
+.nle-fx-track {
+  height: 28px;
+}
+
+.nle-fx-track.fx-muted {
+  opacity: 0.4;
+}
+
+.fx-seg-ramp-svg {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -2020,12 +1976,12 @@ input[type="range"]:disabled {
 }
 
 .fx-ramp-fill {
-  fill: color-mix(in srgb, var(--track-gfx) 24%, transparent);
+  fill: color-mix(in srgb, var(--track-fx) 24%, transparent);
 }
 
 .fx-ramp-stroke {
   fill: none;
-  stroke: var(--track-gfx);
+  stroke: var(--track-fx);
   stroke-width: 1.5;
   vector-effect: non-scaling-stroke;
 }
@@ -2035,7 +1991,7 @@ input[type="range"]:disabled {
   top: 50%;
   width: 9px;
   height: 9px;
-  background: var(--track-gfx);
+  background: var(--track-fx);
   border: 1px solid var(--seam);
   transform: translate(-50%, -50%) rotate(45deg);
   cursor: grab;
@@ -2049,75 +2005,18 @@ input[type="range"]:disabled {
 
 .fx-kf-diamond.active {
   background: var(--text-main);
-  border-color: var(--track-gfx);
+  border-color: var(--track-fx);
   transform: translate(-50%, -50%) rotate(45deg) scale(1.2);
 }
 
 .fx-kf-diamond.dragging {
   cursor: grabbing;
   background: var(--text-main);
-  border-color: var(--track-gfx);
+  border-color: var(--track-fx);
   transform: translate(-50%, -50%) rotate(45deg) scale(1.25);
 }
 
 .fx-kf-diamond.selected-kf {
-  background: var(--accent);
-  border-color: var(--text-main);
-  transform: translate(-50%, -50%) rotate(45deg) scale(1.25);
-  z-index: 17;
-}
-
-.nle-ramp-track {
-  height: 28px;
-}
-
-.nle-ramp-track.selected {
-  background: color-mix(in srgb, var(--ramp-color, var(--track-gfx)) 8%, transparent);
-}
-
-.nle-ramp-track.ramp-disabled {
-  opacity: 0.4;
-}
-
-.nle-ramp-track .fx-ramp-fill {
-  fill: color-mix(in srgb, var(--ramp-color, var(--track-gfx)) 24%, transparent);
-}
-
-.nle-ramp-track .fx-ramp-stroke {
-  stroke: var(--ramp-color, var(--track-gfx));
-}
-
-.ramp-kf-diamond {
-  position: absolute;
-  top: 50%;
-  width: 9px;
-  height: 9px;
-  background: var(--ramp-color, var(--track-gfx));
-  border: 1px solid var(--seam);
-  transform: translate(-50%, -50%) rotate(45deg);
-  cursor: grab;
-  z-index: 16;
-  pointer-events: auto;
-}
-
-.ramp-kf-diamond:hover {
-  transform: translate(-50%, -50%) rotate(45deg) scale(1.2);
-}
-
-.ramp-kf-diamond.active {
-  background: var(--text-main);
-  border-color: var(--ramp-color, var(--track-gfx));
-  transform: translate(-50%, -50%) rotate(45deg) scale(1.2);
-}
-
-.ramp-kf-diamond.dragging {
-  cursor: grabbing;
-  background: var(--text-main);
-  border-color: var(--ramp-color, var(--track-gfx));
-  transform: translate(-50%, -50%) rotate(45deg) scale(1.25);
-}
-
-.ramp-kf-diamond.selected-kf {
   background: var(--accent);
   border-color: var(--text-main);
   transform: translate(-50%, -50%) rotate(45deg) scale(1.25);
@@ -2781,60 +2680,6 @@ input[type="range"]:disabled {
 
 .slider-item.active .slider-top output {
   color: var(--accent);
-}
-
-.hook-cluster-btn {
-  display: none;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border-radius: var(--radius);
-  border: 1px solid var(--border-ctrl);
-  background: var(--bg-panel);
-  color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex-shrink: 0;
-  pointer-events: auto;
-}
-
-#hook-sliders.ramp-cluster-mode .hook-cluster-btn {
-  display: inline-flex;
-}
-
-.hook-cluster-btn:hover {
-  color: var(--text-main);
-  border-color: var(--accent);
-}
-
-.hook-cluster-btn.active,
-.slider-item.in-cluster .hook-cluster-btn {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--text-main);
-}
-
-.slider-item.cluster-mode.in-cluster {
-  border-color: var(--accent);
-}
-
-.slider-item.cluster-mode:not(.in-cluster) {
-  opacity: 1;
-  cursor: default;
-}
-
-.slider-item.cluster-mode:not(.in-cluster) label,
-.slider-item.cluster-mode:not(.in-cluster) input[type="range"],
-.slider-item.cluster-mode:not(.in-cluster) output {
-  opacity: 0.45;
-}
-
-.slider-item.cluster-mode:not(.in-cluster) input[type="range"] {
-  cursor: not-allowed;
 }
 
 /* --- Help / Reference --- */

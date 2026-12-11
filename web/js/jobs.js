@@ -10,7 +10,6 @@ import {
   v1ClipStart,
   cloneV2Keyframes,
   cloneKeyframes,
-  cloneFxRamps,
   cloneHooks,
 } from "./state.js";
 import { getCheckedLibs } from "./hooks.js";
@@ -187,6 +186,12 @@ export function buildTranscodePayload() {
     })),
     muted_tracks: { ...state.mutedTracks },
     segments: state.segments
+      .filter((s) => {
+        const track = Array.isArray(state.fxTracks)
+          ? state.fxTracks.find((t) => t.id === s.trackId)
+          : null;
+        return !(track && track.muted);
+      })
       .slice()
       .sort((a, b) => a.start - b.start)
       .map((s) => ({
@@ -196,9 +201,8 @@ export function buildTranscodePayload() {
         fade_in: Math.max(0, Number(s.fade_in) || 0),
         fade_out: Math.max(0, Number(s.fade_out) || 0),
         hooks: cloneHooks(s.hooks),
+        keyframes: Array.isArray(s.keyframes) ? cloneKeyframes(s.keyframes) : [],
       })),
-    global_keyframes: cloneKeyframes(state.globalKeyframes),
-    fx_ramps: cloneFxRamps(state.fxRamps),
     hooks: cloneHooks(state.globalHooks),
     elf_mode: elfSel ? elfSel.value : "none",
     elf_intensity: elfInt ? Number(elfInt.value) : 0.25,

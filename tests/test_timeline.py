@@ -387,6 +387,152 @@ class TestTimeline(unittest.TestCase):
                 os.environ["CORRU_SEGMENTS"] = prev_segs
             lib.corru_init_config()
 
+    def test_serialize_segments_segment_keyframes_spans_and_easing(self) -> None:
+        raw_segments = [
+            {
+                "start": 1.0,
+                "end": 5.0,
+                "mode": "custom",
+                "keyframes": [
+                    {"t": 2.5, "ease": "linear", "hooks": {"chroma_shift": 0.8}},
+                    {"t": 0.5, "ease": "ease_in", "hooks": {"chroma_shift": 0.2}},
+                ],
+            }
+        ]
+        spec = serialize_segments(raw_segments, {}, total_dur=6.0)
+        self.assertEqual(
+            spec,
+            "1-1.5:chroma_shift=0.2;1.5-3.5:ease=ease_in,chroma_shift=0.2~0.8;3.5-5:chroma_shift=0.8",
+        )
+
+    def test_serialize_segments_segment_keyframes_single_and_clamped(self) -> None:
+        raw_segments = [
+            {
+                "start": 2.0,
+                "end": 4.5,
+                "mode": "custom",
+                "keyframes": [
+                    {"t": 1.0, "ease": "linear", "hooks": {"scanline_tear": 0.6}},
+                ],
+            },
+            {
+                "start": 5.0,
+                "end": 7.0,
+                "mode": "custom",
+                "keyframes": [
+                    {"t": -1.0, "ease": "linear", "hooks": {}},
+                    {"t": 5.0, "ease": "linear", "hooks": {"luma_quant": 0.5}},
+                ],
+            },
+        ]
+        spec = serialize_segments(raw_segments, {}, total_dur=8.0)
+        self.assertEqual(spec, "2-4.5:scanline_tear=0.6;5-7:luma_quant=0~0.5")
+
+        empty_spec = serialize_segments(
+            [
+                {
+                    "start": 0.0,
+                    "end": 2.0,
+                    "mode": "custom",
+                    "keyframes": [
+                        {"t": 0.0, "ease": "linear", "hooks": {}},
+                        {"t": 2.0, "ease": "linear", "hooks": {}},
+                    ],
+                }
+            ],
+            {},
+            total_dur=2.0,
+        )
+        self.assertEqual(empty_spec, "")
+
+    def test_serialize_segments_overlapping_segments_different_tracks(self) -> None:
+        raw_segments = [
+            {
+                "trackId": 2,
+                "start": 1.0,
+                "end": 3.0,
+                "mode": "custom",
+                "keyframes": [
+                    {"t": 0.0, "ease": "ease_out", "hooks": {"chroma_shift": 0.2}},
+                    {"t": 2.0, "ease": "linear", "hooks": {"chroma_shift": 0.9}},
+                ],
+            },
+            {
+                "trackId": 1,
+                "start": 0.0,
+                "end": 4.0,
+                "mode": "custom",
+                "keyframes": [
+                    {"t": 0.0, "ease": "linear", "hooks": {"audio_crush": 0.0}},
+                    {"t": 4.0, "ease": "linear", "hooks": {"audio_crush": 0.8}},
+                ],
+            },
+        ]
+        spec = serialize_segments(raw_segments, {}, total_dur=4.0)
+        self.assertEqual(
+            spec,
+            "0-4:audio_crush=0~0.8;1-3:ease=ease_out,chroma_shift=0.2~0.9",
+        )
+
+    def test_serialize_segments_segment_keyframes_hard_stop_outside_bounds(self) -> None:
+        lib_path = REPO_ROOT / "build" / "libcorru.so"
+        if not lib_path.exists():
+            self.skipTest("build/libcorru.so not built")
+
+        hook_fields = [
+            "chroma_shift", "luma_quant", "color_matrix", "slice_jitter",
+            "temporal_echo", "bitplane_rot", "block_scramble", "scanline_tear",
+            "frame_chaos", "header_pts", "header_meta", "audio_drift",
+            "audio_crush", "audio_stutter", "audio_feedback", "audio_fold",
+            "audio_stereo", "audio_pitch", "packet_nibble", "chroma_swap",
+            "feedback_trail", "edge_ring", "pixel_melt", "interlace_hell",
+            "audio_robot", "audio_reverse", "audio_clip", "demux_rot",
+            "decode_skip", "nal_smash", "ref_desync", "bitstream_chop",
+            "mem_poison", "datamosh",
+        ]
+
+        class CorruConfig(ctypes.Structure):
+            _fields_ = (
+                [("seed", ctypes.c_uint64), ("intensity", ctypes.c_double)]
+                + [(f, ctypes.c_double) for f in hook_fields]
+                + [("mosh_cut", ctypes.c_double), ("verbose", ctypes.c_int)]
+            )
+
+        lib = ctypes.CDLL(str(lib_path))
+        lib.corru_init_config.argtypes = []
+        lib.corru_init_config.restype = None
+        lib.corru_active_cfg.argtypes = [ctypes.c_double]
+        lib.corru_active_cfg.restype = ctypes.POINTER(CorruConfig)
+
+        raw_segments = [
+            {
+                "start": 1.0,
+                "end": 3.0,
+                "mode": "custom",
+                "keyframes": [
+                    {"t": 0.0, "ease": "linear", "hooks": {"chroma_shift": 0.2}},
+                    {"t": 2.0, "ease": "linear", "hooks": {"chroma_shift": 0.8}},
+                ],
+            }
+        ]
+        spec = serialize_segments(raw_segments, {}, total_dur=4.0)
+        self.assertEqual(spec, "1-3:chroma_shift=0.2~0.8")
+
+        prev_segs = os.environ.get("CORRU_SEGMENTS")
+        try:
+            os.environ["CORRU_SEGMENTS"] = spec
+            lib.corru_init_config()
+
+            self.assertAlmostEqual(lib.corru_active_cfg(0.5).contents.chroma_shift, 0.0)
+            self.assertAlmostEqual(lib.corru_active_cfg(2.0).contents.chroma_shift, 0.5)
+            self.assertAlmostEqual(lib.corru_active_cfg(3.5).contents.chroma_shift, 0.0)
+        finally:
+            if prev_segs is None:
+                os.environ.pop("CORRU_SEGMENTS", None)
+            else:
+                os.environ["CORRU_SEGMENTS"] = prev_segs
+            lib.corru_init_config()
+
 
 if __name__ == "__main__":
     unittest.main()

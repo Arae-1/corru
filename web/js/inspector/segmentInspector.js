@@ -23,8 +23,6 @@ import {
 } from "../state.js";
 import {
   getSelectedFxSegment,
-  getSelectedFxRamp,
-  createFxRampFromActive,
   syncSlidersToPlayhead,
   addOrUpdateGlobalKeyframe,
   deleteGlobalKeyframeAtPlayhead,
@@ -42,10 +40,33 @@ function numOr(val, fallback) {
   return Number.isFinite(n) ? n : fallback;
 }
 
-function findFreeFxGaps(dur) {
+function resolveTargetFxTrackId(t) {
+  const tracks = Array.isArray(state.fxTracks) && state.fxTracks.length > 0
+    ? state.fxTracks
+    : [{ id: 1 }];
+  const defaultId = tracks[0].id;
+  if (typeof state.lastClickedTrack === "string") {
+    const m = /^fx-(\d+)$/.exec(state.lastClickedTrack);
+    if (m) {
+      const id = Number(m[1]);
+      if (tracks.some((tr) => tr.id === id)) return id;
+    }
+    if (state.lastClickedTrack === "fx") return defaultId;
+  }
+  const freeTrack = tracks.find(
+    (tr) => !(state.segments || []).some(
+      (s) => (s.trackId ?? defaultId) === tr.id && t >= s.start && t <= s.end,
+    ),
+  );
+  return freeTrack ? freeTrack.id : defaultId;
+}
+
+function findFreeFxGaps(dur, trackId) {
+  const defaultId = state.fxTracks?.[0]?.id ?? 1;
   const gaps = [];
   let cursor = 0;
   for (const seg of state.segments) {
+    if ((seg.trackId ?? defaultId) !== trackId) continue;
     const s = clamp(seg.start, 0, dur);
     const e = clamp(seg.end, 0, dur);
     if (s - cursor >= MIN_SEG_LEN) {
@@ -64,14 +85,16 @@ function resolveFxTarget(anchorSec) {
   if (dur < MIN_SEG_LEN) return null;
   sortSegments();
   const t = clamp(anchorSec, 0, dur);
-  const gaps = findFreeFxGaps(dur);
+  const trackId = resolveTargetFxTrackId(t);
+  const gaps = findFreeFxGaps(dur, trackId);
   if (gaps.length === 0) {
-    return { splitLongest: true, t };
+    return { splitLongest: true, t, trackId };
   }
   const containing = gaps.find((g) => t >= g.start && t <= g.end);
   const chosen = containing || gaps.find((g) => g.start >= t) || gaps[0];
   const anchor = containing ? t : chosen.start;
   return {
+    trackId,
     gapStart: chosen.start,
     gapEnd: chosen.end,
     anchor,
@@ -79,10 +102,12 @@ function resolveFxTarget(anchorSec) {
   };
 }
 
-function splitLongestFxSegment(t) {
+function splitLongestFxSegment(t, trackId) {
+  const defaultId = state.fxTracks?.[0]?.id ?? 1;
   let longest = null;
   let longestLen = 0;
   for (const seg of state.segments) {
+    if (trackId !== undefined && (seg.trackId ?? defaultId) !== trackId) continue;
     const len = seg.end - seg.start;
     if (len >= MIN_SEG_LEN * 2 && len > longestLen) {
       longest = seg;
@@ -96,12 +121,14 @@ function splitLongestFxSegment(t) {
   pushHistory();
   const right = {
     id: state.nextId++,
+    trackId: longest.trackId ?? defaultId,
     start: splitAt,
     end: longest.end,
     mode: longest.mode,
     fade_in: longest.fade_in || 0,
     fade_out: longest.fade_out || 0,
     hooks: cloneHooks(longest.hooks),
+    keyframes: [],
   };
   longest.end = splitAt;
   state.segments.push(right);
@@ -123,7 +150,7 @@ function computeFxRangeInTarget(target, requestedDur) {
   return { start: segStart, end: segEnd, dur: segDur };
 }
 
-function createFxSegmentRange(segStart, segEnd) {
+function createFxSegmentRange(segStart, segEnd, trackId) {
   const start = round2(segStart);
   const end = round2(segEnd);
   if (end - start < MIN_SEG_LEN) return;
@@ -131,12 +158,14 @@ function createFxSegmentRange(segStart, segEnd) {
   pushHistory();
   const seg = {
     id: state.nextId++,
+    trackId: trackId ?? state.fxTracks?.[0]?.id ?? 1,
     start,
     end,
     mode: "custom",
     fade_in: 0,
     fade_out: 0,
     hooks: cloneHooks(state.globalHooks),
+    keyframes: [],
   };
   state.segments.push(seg);
   sortSegments();
@@ -148,7 +177,7 @@ function createFxSegmentInTarget(target, requestedDur) {
   const range = computeFxRangeInTarget(target, requestedDur);
   if (!range) return;
   state.lastFxDuration = range.dur;
-  createFxSegmentRange(range.start, range.end);
+  createFxSegmentRange(range.start, range.end, target.trackId ?? state.fxTracks?.[0]?.id ?? 1);
 }
 
 function getClipBoundsForMatch() {
@@ -218,7 +247,7 @@ function getFxFillRanges(target) {
     ? { start: round2(target.gapStart), end: round2(target.gapEnd) }
     : null;
 
-  const sortedKfs = Array.isArray(state.globalKeyframes) ? state.globalKeyframes : [];
+  const sortedKfs = [];
   let prevKfObj = null;
   let nextKfObj = null;
   for (const kf of sortedKfs) {
@@ -358,7 +387,7 @@ export function addFxSegment(anchorSec) {
   const target = resolveFxTarget(t);
   if (!target) return;
   if (target.splitLongest) {
-    splitLongestFxSegment(target.t);
+    splitLongestFxSegment(target.t, target.trackId);
     return;
   }
   openFxDurationModal(target);
@@ -427,8 +456,9 @@ function bindFxDurationModalEvents() {
       const ranges = getFxFillRanges(pendingFxTarget);
       const r = ranges[key];
       if (!r) return;
+      const trackId = pendingFxTarget.trackId;
       closeFxDurationModal();
-      createFxSegmentRange(r.start, r.end);
+      createFxSegmentRange(r.start, r.end, trackId);
     });
   }
 
@@ -496,11 +526,11 @@ export function bindSegmentInspectorEvents() {
   el("global-kf-ease")?.addEventListener("change", () => {
     const ease = normalizeEase(el("global-kf-ease").value);
     state.defaultGlobalEase = ease;
-    const ramp = getSelectedFxRamp();
-    const kfs = ramp
-      ? (Array.isArray(ramp.keyframes) ? ramp.keyframes : [])
-      : (Array.isArray(state.globalKeyframes) ? state.globalKeyframes : []);
-    const kf = kfs.find((k) => Math.abs(k.t - state.playheadSec) <= 0.05);
+    const seg = getSelectedFxSegment();
+    if (!seg || !Array.isArray(seg.keyframes)) return;
+    if (state.playheadSec < seg.start - 0.05 || state.playheadSec > seg.end + 0.05) return;
+    const localT = state.playheadSec - seg.start;
+    const kf = seg.keyframes.find((k) => Math.abs(k.t - localT) <= 0.05);
     if (kf) {
       pushHistory();
       kf.ease = ease;
@@ -510,5 +540,4 @@ export function bindSegmentInspectorEvents() {
       scheduleAutosave();
     }
   });
-  el("ramp-from-active-btn")?.addEventListener("click", () => createFxRampFromActive());
 }
