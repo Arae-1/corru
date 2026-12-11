@@ -265,9 +265,12 @@ export function stepActiveFxTrack(delta) {
 export function addFxTrack() {
   pushHistory();
   if (!Array.isArray(state.fxTracks)) state.fxTracks = [];
+  const usedNames = new Set(state.fxTracks.map((t) => String(t.name || "").trim()));
+  let n = 1;
+  while (usedNames.has(`FX ${n}`)) n += 1;
   const track = {
     id: state.nextId++,
-    name: `FX ${state.fxTracks.length + 1}`,
+    name: `FX ${n}`,
     muted: false,
     keyframes: [],
   };
