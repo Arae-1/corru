@@ -556,9 +556,12 @@ static void apply_scanline_tear_plane(uint8_t *plane, int stride, int w, int h,
                                       uint64_t *rng) {
     if (!plane || w < 16 || h < 8 || stride < w) return;
 
-    int max_shift = w / 3;
-    if (max_shift > 256) max_shift = 256;
-    if (max_shift < 2) return;
+    int cap_shift = w / 3;
+    if (cap_shift > 256) cap_shift = 256;
+    if (cap_shift < 2) return;
+
+    int max_shift = (int)lrint((double)cap_shift * clamp_d(strength, 0.0, 1.0));
+    if (max_shift < 2) max_shift = 2;
 
     double phase_rad = (double)frame_id * 0.41 + (double)rng_bound_u32(rng, 100u) * 0.015;
     double freq_rad = 0.035 + strength * 0.11;

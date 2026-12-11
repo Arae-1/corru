@@ -351,6 +351,16 @@ const CorruConfig *corru_active_cfg(double t_sec) {
     return &tls_cfg;
 }
 
+double corru_pts_to_sec(int64_t pts, AVRational tb) {
+    if (pts != AV_NOPTS_VALUE && tb.den > 0 && tb.num > 0) {
+        double t = (double)pts * (double)tb.num / (double)tb.den;
+        if (t >= 0.0) {
+            return t;
+        }
+    }
+    return atomic_load_explicit(&g_cur_video_sec, memory_order_relaxed);
+}
+
 double corru_update_video_time(int64_t pts, AVRational tb) {
     if (pts != AV_NOPTS_VALUE && tb.den > 0 && tb.num > 0) {
         double t = (double)pts * (double)tb.num / (double)tb.den;

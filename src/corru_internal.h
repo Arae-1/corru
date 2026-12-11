@@ -202,6 +202,7 @@ extern atomic_int g_video_pts_seen;
 
 void corru_init_config(void);
 const CorruConfig *corru_active_cfg(double t_sec);
+double corru_pts_to_sec(int64_t pts, AVRational tb);
 double corru_update_video_time(int64_t pts, AVRational tb);
 double corru_update_audio_time(int nb_samples, int sample_rate);
 

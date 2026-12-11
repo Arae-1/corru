@@ -761,8 +761,8 @@ static void corru_apply_datamosh(const CorruConfig *cfg, AVPacket *pkt,
                 uint64_t rng = cfg->seed ^ (pid * 0x517cc1b727220a95ULL) ^
                                (is_encoder ? 0x444d4f5554ULL : 0x444d494eULL);
                 double strip_prob = (!is_encoder)
-                                        ? 1.0
-                                        : clamp_d(0.25 + eff * 1.5, 0.0, 1.0);
+                                        ? clamp_d(eff * 1.15, 0.0, 1.0)
+                                        : clamp_d(eff * 1.5, 0.0, 1.0);
                 if ((double)(xorshift64(&rng) % 10000u) / 10000.0 < strip_prob) {
                     do_strip = 1;
                 }
@@ -1292,7 +1292,7 @@ int av_read_frame(AVFormatContext *s, AVPacket *pkt) {
         s->streams[pkt->stream_index]->codecpar &&
         s->streams[pkt->stream_index]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
         int64_t ts = (pkt->pts != AV_NOPTS_VALUE) ? pkt->pts : pkt->dts;
-        double t_sec = corru_update_video_time(ts, s->streams[pkt->stream_index]->time_base);
+        double t_sec = corru_pts_to_sec(ts, s->streams[pkt->stream_index]->time_base);
         const CorruConfig *cfg = corru_active_cfg(t_sec);
         uint64_t did = atomic_fetch_add(&g_demux_pkt_seq, 1);
 
@@ -1357,7 +1357,7 @@ int avcodec_receive_frame(AVCodecContext *avctx, AVFrame *frame) {
                                ? avctx->pkt_timebase
                                : (avctx->time_base.den > 0 ? avctx->time_base : (AVRational){1, 30}));
     int64_t ts = (frame->pts != AV_NOPTS_VALUE) ? frame->pts : frame->pkt_dts;
-    double t_sec = corru_update_video_time(ts, tb);
+    double t_sec = corru_pts_to_sec(ts, tb);
     const CorruConfig *cfg = corru_active_cfg(t_sec);
 
     if (cfg->intensity <= 0.0) {
