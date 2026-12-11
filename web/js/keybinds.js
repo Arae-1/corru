@@ -11,6 +11,9 @@ import {
   jumpToGlobalKeyframe,
   toggleAutoGlobalKeyframe,
   stepActiveFxTrack,
+  addFxTrack,
+  deleteFxTrack,
+  getActiveFxTrack,
 } from "./hooks.js";
 
 export const KEYBINDS_STORAGE_KEY = "corru_keybinds";
@@ -31,6 +34,8 @@ export const KEYBIND_DEFS = [
   { id: "next_clip", label: "Next V1 Clip", defaultCombo: "BracketRight" },
   { id: "prev_fx_track", label: "Previous FX Track", defaultCombo: "ArrowUp" },
   { id: "next_fx_track", label: "Next FX Track", defaultCombo: "ArrowDown" },
+  { id: "add_fx_track", label: "Add FX Track", defaultCombo: "Shift+Equal" },
+  { id: "delete_fx_track", label: "Delete Active FX Track", defaultCombo: "Shift+Minus" },
   { id: "split", label: "Split at Playhead", defaultCombo: "KeyS" },
   { id: "join_next", label: "Join with Next", defaultCombo: "KeyJ" },
   { id: "join_prev", label: "Join with Previous", defaultCombo: "Shift+KeyJ" },
@@ -364,6 +369,14 @@ export function runKeybindAction(actionId) {
     case "next_fx_track":
       stepActiveFxTrack(1);
       break;
+    case "add_fx_track":
+      addFxTrack();
+      return true;
+    case "delete_fx_track": {
+      const tr = getActiveFxTrack();
+      if (tr) deleteFxTrack(tr.id);
+      return true;
+    }
     case "split":
       actionCallbacks.splitAtPlayhead();
       break;
