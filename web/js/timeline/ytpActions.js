@@ -124,6 +124,9 @@ export function addYtpMarkerAt(t = state.playheadSec) {
   const clampedT = round2(clamp(Number(t) || 0, 0, dur));
   const existing = state.ytpMarkers.find((m) => Math.abs(m.t - clampedT) <= 0.02);
   if (existing) {
+    state.selection = { type: null, id: null };
+    state.selectedKeyframe = { kind: "ytp", id: existing.id, t: existing.t, v2Id: null };
+    emit("keyframe:navigated");
     seekSequenceTo(existing.t);
     emit("render:all");
     return existing;
@@ -132,6 +135,9 @@ export function addYtpMarkerAt(t = state.playheadSec) {
   const marker = { id: state.nextId++, t: clampedT };
   state.ytpMarkers.push(marker);
   sortYtpMarkers();
+  state.selection = { type: null, id: null };
+  state.selectedKeyframe = { kind: "ytp", id: marker.id, t: marker.t, v2Id: null };
+  emit("keyframe:navigated");
   emit("render:all");
   scheduleAutosave();
   return marker;
@@ -206,6 +212,9 @@ export function jumpToYtpMarker(dir) {
     if (!target) target = markers[markers.length - 1];
   }
   if (!target) return false;
+  state.selection = { type: null, id: null };
+  state.selectedKeyframe = { kind: "ytp", id: target.id, t: target.t, v2Id: null };
+  emit("keyframe:navigated");
   seekSequenceTo(target.t);
   emit("render:all");
   return true;

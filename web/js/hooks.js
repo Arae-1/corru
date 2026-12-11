@@ -573,7 +573,7 @@ export function applySingleHookEdit(key, value) {
         };
         seg.keyframes.push(kf);
         sortKeyframes(seg.keyframes);
-        state.selectedKeyframe = { kind: "fx", segId: seg.id, t: kf.t };
+        state.selectedKeyframe = { kind: "fx", segId: seg.id, t: kf.t, v2Id: null };
       }
       kf.hooks[key] = value;
       emit("render:fxTrack");
@@ -601,7 +601,8 @@ export function applySingleHookEdit(key, value) {
       };
       track.keyframes.push(kf);
       sortKeyframes(track.keyframes);
-      state.selectedKeyframe = { kind: "fx-track", trackId: track.id, t: kf.t };
+      clearNonFxSelectionForTrackKeyframe();
+      state.selectedKeyframe = { kind: "fx-track", trackId: track.id, t: kf.t, v2Id: null };
     }
     kf.hooks[key] = value;
     emit("render:fxTrack");
@@ -700,6 +701,14 @@ export function syncSlidersToPlayhead() {
   updateGlobalKeyframeControlsState();
 }
 
+function clearNonFxSelectionForTrackKeyframe() {
+  if (state.selection && (state.selection.type !== null || state.selection.id !== null)) {
+    state.selection = { type: null, id: null };
+    updateHooksTargetUI();
+    emit("render:inspector");
+  }
+}
+
 export function addOrUpdateGlobalKeyframe() {
   const target = getActiveKeyframeTarget();
   if (!target) {
@@ -737,10 +746,13 @@ export function addOrUpdateGlobalKeyframe() {
     kfs.push(kf);
     sortKeyframes(kfs);
   }
-  state.selectedKeyframe =
-    target.kind === "fx"
-      ? { kind: "fx", segId: target.seg.id, t: kf.t }
-      : { kind: "fx-track", trackId: target.track.id, t: kf.t };
+  if (target.kind === "fx") {
+    state.selectedKeyframe = { kind: "fx", segId: target.seg.id, t: kf.t, v2Id: null };
+  } else {
+    clearNonFxSelectionForTrackKeyframe();
+    state.selectedKeyframe = { kind: "fx-track", trackId: target.track.id, t: kf.t, v2Id: null };
+  }
+  emit("keyframe:navigated");
   emit("render:fxTrack");
   syncSlidersToPlayhead();
   emit("render:preview");
@@ -804,7 +816,21 @@ export function jumpToGlobalKeyframe(dir) {
   }
   if (!kf) return false;
   const targetTime = round2(target.toTimeline(kf.t));
-  if (Math.abs(targetTime - state.playheadSec) <= 0.001) return false;
+  if (target.kind === "fx") {
+    state.selectedKeyframe = { kind: "fx", segId: target.seg.id, t: kf.t, v2Id: null };
+  } else {
+    if (state.selection && (state.selection.type !== null || state.selection.id !== null)) {
+      state.selection = { type: null, id: null };
+    }
+    updateHooksTargetUI();
+    state.selectedKeyframe = { kind: "fx-track", trackId: target.track.id, t: kf.t, v2Id: null };
+  }
+  emit("keyframe:navigated");
+  if (Math.abs(targetTime - state.playheadSec) <= 0.001) {
+    emit("render:fxTrack");
+    emit("render:inspector");
+    return true;
+  }
   emit("playhead:seek", targetTime);
   emit("render:all");
   return true;
@@ -832,7 +858,7 @@ export function loadHooksIntoUI(hooks, forceDisable = false) {
           };
           seg.keyframes.push(kf);
           sortKeyframes(seg.keyframes);
-          state.selectedKeyframe = { kind: "fx", segId: seg.id, t: kf.t };
+          state.selectedKeyframe = { kind: "fx", segId: seg.id, t: kf.t, v2Id: null };
         } else {
           showMissingKeyframeToast();
           uiHooks = interpolateFxSegmentHooks(seg, state.playheadSec);
@@ -859,7 +885,8 @@ export function loadHooksIntoUI(hooks, forceDisable = false) {
         };
         track.keyframes.push(kf);
         sortKeyframes(track.keyframes);
-        state.selectedKeyframe = { kind: "fx-track", trackId: track.id, t: kf.t };
+        clearNonFxSelectionForTrackKeyframe();
+        state.selectedKeyframe = { kind: "fx-track", trackId: track.id, t: kf.t, v2Id: null };
       } else {
         showMissingKeyframeToast();
         uiHooks = interpolateFxTrackHooks(track, state.playheadSec);

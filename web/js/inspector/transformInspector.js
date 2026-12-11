@@ -122,12 +122,15 @@ function addOrUpdateV2Keyframe() {
   pushHistory();
   const localT = getV2LocalTime(clip);
   const cur = interpolateV2Transform(clip, localT);
-  upsertV2KeyframeAtPlayhead(clip, {
+  const kf = upsertV2KeyframeAtPlayhead(clip, {
     x: cur.x,
     y: cur.y,
     opacity: cur.opacity,
     ease: state.defaultV2Ease,
   });
+  if (kf) {
+    state.selectedKeyframe = { kind: "v2", t: kf.t, v2Id: clip.id };
+  }
   renderV2Track();
   syncV2InspectorToPlayhead();
   renderPreviewFrame();
@@ -171,7 +174,11 @@ function jumpToV2Keyframe(dir) {
       }
     }
   }
-  if (target) seekSequenceTo(round2((Number(clip.timeline_start) || 0) + target.t));
+  if (!target) return;
+  state.selectedKeyframe = { kind: "v2", t: target.t, v2Id: clip.id };
+  emit("keyframe:navigated");
+  seekSequenceTo(round2((Number(clip.timeline_start) || 0) + target.t));
+  renderV2Track();
 }
 
 export function renderV2Inspector(clip) {

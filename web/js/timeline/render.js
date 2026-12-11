@@ -179,6 +179,9 @@ export function renderRuler() {
     if ((kA && m.id === kA.id) || (kB && m.id === kB.id)) {
       pin.classList.add("in-range");
     }
+    if (state.selectedKeyframe?.kind === "ytp" && state.selectedKeyframe.id === m.id) {
+      pin.classList.add("selected-kf");
+    }
     pin.dataset.ytpKfId = String(m.id);
     pin.style.left = `${clamp((m.t / dur) * 100, 0, 100).toFixed(3)}%`;
     pin.title = `YTP Keyframe @ ${m.t.toFixed(2)}s (drag to move, click to seek)`;

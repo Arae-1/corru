@@ -784,6 +784,11 @@ export function duplicateSelected() {
 let lastPointerX = null;
 let lastPointerY = null;
 
+on("keyframe:navigated", () => {
+  lastPointerX = null;
+  lastPointerY = null;
+});
+
 function getHoveredKeyframe() {
   if (lastPointerX === null || lastPointerY === null) return null;
   const hit = document.elementFromPoint(lastPointerX, lastPointerY);
@@ -868,19 +873,36 @@ function deleteKeyframeRef(ref) {
     emit("render:all");
     return true;
   }
+  if (ref.kind === "ytp") {
+    const idx = (state.ytpMarkers || []).findIndex((m) => m.id === ref.id);
+    if (idx < 0) return false;
+    pushHistory();
+    state.ytpMarkers.splice(idx, 1);
+    if (state.selectedKeyframe?.kind === "ytp" && state.selectedKeyframe.id === ref.id) {
+      state.selectedKeyframe = null;
+    }
+    emit("render:all");
+    return true;
+  }
   return false;
 }
 
 export function deleteSelected(ripple = false) {
-  const hovered = getHoveredKeyframe();
-  if (hovered && deleteKeyframeRef(hovered)) {
-    return;
-  }
+  if (!(ripple && state.selection.type === "v1")) {
+    if (state.selectedKeyframe) {
+      const deleted = deleteKeyframeRef(state.selectedKeyframe);
+      if (!deleted) {
+        state.selectedKeyframe = null;
+        emit("render:all");
+      }
+      return;
+    }
 
-  if (state.selectedKeyframe) {
-    const deleted = deleteKeyframeRef(state.selectedKeyframe);
-    state.selectedKeyframe = null;
-    if (deleted) return;
+    const hovered = getHoveredKeyframe();
+    if (hovered) {
+      deleteKeyframeRef(hovered);
+      return;
+    }
   }
 
   const { type, id } = state.selection;
@@ -1002,6 +1024,9 @@ export function setupTimelineInteractions() {
         const kfId = Number(kfPin.dataset.ytpKfId);
         const marker = state.ytpMarkers.find((m) => m.id === kfId);
         if (!marker) return;
+        state.selection = { type: null, id: null };
+        state.selectedKeyframe = { kind: "ytp", id: marker.id, t: marker.t, v2Id: null };
+        kfPin.classList.add("selected-kf");
         state.dragState = {
           kind: "ytp-kf",
           marker,
@@ -1165,7 +1190,8 @@ export function setupTimelineInteractions() {
 
       const fxTrackEl = e.target.closest(".nle-fx-track");
       if (fxTrackEl) {
-        clearSelectedKeyframe();
+        if (state.selection.type !== null) selectItem(null, null);
+        else clearSelectedKeyframe();
         const trackId = Number(fxTrackEl.dataset.fxTrackId);
         if (Number.isFinite(trackId)) setActiveFxTrack(trackId);
         else state.lastClickedTrack = `fx-${fxTrackEl.dataset.fxTrackId}`;
@@ -1174,7 +1200,8 @@ export function setupTimelineInteractions() {
 
       const trackEl = e.target.closest("#nle-v2-track, #nle-v1-track, #nle-a1-track, #nle-a2-track, #nle-a3-track");
       if (trackEl) {
-        clearSelectedKeyframe();
+        if (state.selection.type !== null) selectItem(null, null);
+        else clearSelectedKeyframe();
         state.lastClickedTrack = trackEl.id.replace(/^nle-/, "").replace(/-track$/, "");
       }
     });
@@ -1192,6 +1219,21 @@ export function setupTimelineInteractions() {
   document.addEventListener("pointerdown", (e) => {
     if (!e.target.closest("#nle-context-menu")) {
       closeContextMenu();
+    }
+  });
+  document.addEventListener("click", (e) => {
+    const btn = e.target instanceof Element
+      ? e.target.closest("#editor-view button, .nle-toolbar button, .nle-track-labels button, .fx-kf-bar button, .hooks-toolbar button")
+      : null;
+    if (btn) btn.blur();
+  });
+  document.addEventListener("change", (e) => {
+    const target = e.target;
+    if (
+      (target instanceof HTMLSelectElement || (target instanceof HTMLInputElement && target.type === "range")) &&
+      target.closest("#editor-view")
+    ) {
+      target.blur();
     }
   });
   window.addEventListener("blur", closeContextMenu);

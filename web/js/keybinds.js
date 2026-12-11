@@ -572,6 +572,10 @@ export function setupKeyboardShortcuts() {
       const target = e.target;
       const tag = target && target.tagName ? target.tagName.toUpperCase() : "";
       const inputType = tag === "INPUT" ? String(target.type || "text").toLowerCase() : "";
+      const isRangeInput = tag === "INPUT" && inputType === "range";
+      const isArrowKey =
+        e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown";
+      if (isRangeInput && isArrowKey) return;
       const isTextInput =
         tag === "TEXTAREA" ||
         (tag === "INPUT" && TEXT_INPUT_TYPES.has(inputType)) ||
