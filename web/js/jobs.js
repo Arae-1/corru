@@ -10,6 +10,7 @@ import {
   v1ClipStart,
   cloneV2Keyframes,
   cloneKeyframes,
+  cloneFxRamps,
   cloneHooks,
 } from "./state.js";
 import { getCheckedLibs } from "./hooks.js";
@@ -197,6 +198,7 @@ export function buildTranscodePayload() {
         hooks: cloneHooks(s.hooks),
       })),
     global_keyframes: cloneKeyframes(state.globalKeyframes),
+    fx_ramps: cloneFxRamps(state.fxRamps),
     hooks: cloneHooks(state.globalHooks),
     elf_mode: elfSel ? elfSel.value : "none",
     elf_intensity: elfInt ? Number(elfInt.value) : 0.25,

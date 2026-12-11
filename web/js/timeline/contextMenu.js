@@ -28,6 +28,7 @@ import {
   getTimelineDuration,
   cloneHooks,
   cloneV2Keyframes,
+  sortKeyframes,
   interpolateGlobalKeyframes,
   pushHistory,
   scheduleAutosave,
@@ -35,6 +36,8 @@ import {
 import {
   HOOK_DEFS,
   getSelectedFxSegment,
+  deleteFxRamp,
+  renameFxRamp,
   syncHooksUI,
   updateHooksTargetUI,
   syncSlidersToPlayhead,
@@ -212,6 +215,79 @@ export function buildNleContextMenuItems(e, clickSec) {
           clip.keyframes.splice(idx, 1);
           renderV2Track();
           emit("render:v2Inspector", clip);
+          renderPreviewFrame();
+          scheduleAutosave();
+        },
+      },
+    ];
+  }
+
+  const rampKfEl = e.target.closest(".ramp-kf-diamond");
+  if (rampKfEl) {
+    const rampId = Number(rampKfEl.dataset.rampId);
+    const kfT = Number(rampKfEl.dataset.kfT);
+    const ramp = Array.isArray(state.fxRamps) ? state.fxRamps.find((r) => r.id === rampId) : null;
+    const kfs = ramp && Array.isArray(ramp.keyframes) ? ramp.keyframes : [];
+    const kf = kfs.find((k) => Math.abs(k.t - kfT) <= 0.02);
+    if (!ramp || !kf) return [];
+    const curEase = normalizeEase(kf.ease);
+    return [
+      { label: "Jump Here", onClick: () => seekSequenceTo(kf.t) },
+      {
+        label: "Duplicate to Playhead",
+        onClick: () => {
+          pushHistory();
+          const dur = Math.max(0, totalDuration());
+          const t = round2(clamp(state.playheadSec, 0, dur));
+          const values = { ...(kf.values || {}) };
+          const existing = kfs.find((k) => Math.abs(k.t - t) <= 0.05);
+          if (existing) {
+            existing.values = values;
+            existing.ease = normalizeEase(kf.ease);
+          } else {
+            kfs.push({ t, ease: normalizeEase(kf.ease), values });
+            sortKeyframes(kfs);
+          }
+          renderFxTrack();
+          syncSlidersToPlayhead();
+          renderPreviewFrame();
+          scheduleAutosave();
+        },
+      },
+      { sep: true },
+      ...VALID_EASES.map((mode) => ({
+        label: `Ease: ${EASE_LABELS[mode]}`,
+        checked: curEase === mode,
+        onClick: () => {
+          pushHistory();
+          kf.ease = mode;
+          state.defaultGlobalEase = mode;
+          renderFxTrack();
+          syncSlidersToPlayhead();
+          renderPreviewFrame();
+          scheduleAutosave();
+        },
+      })),
+      { sep: true },
+      {
+        label: "Delete Keyframe",
+        danger: true,
+        onClick: () => {
+          const idx = kfs.indexOf(kf);
+          if (idx < 0) return;
+          pushHistory();
+          kfs.splice(idx, 1);
+          if (
+            state.selectedKeyframe &&
+            state.selectedKeyframe.kind === "ramp" &&
+            state.selectedKeyframe.rampId === ramp.id &&
+            Math.abs(state.selectedKeyframe.t - kf.t) <= 0.02
+          ) {
+            state.selectedKeyframe = null;
+          }
+          syncSlidersToPlayhead();
+          renderFxTrack();
+          updateGlobalKeyframeControlsState();
           renderPreviewFrame();
           scheduleAutosave();
         },
@@ -479,6 +555,37 @@ export function buildNleContextMenuItems(e, clickSec) {
       },
       { sep: true },
       { label: "Delete", kbd: "Del", danger: true, onClick: () => deleteSelected(false) },
+    ];
+  }
+
+  const rampTrackEl = e.target.closest(".nle-ramp-track");
+  if (rampTrackEl) {
+    const rampId = Number(rampTrackEl.dataset.rampId);
+    const ramp = Array.isArray(state.fxRamps) ? state.fxRamps.find((r) => r.id === rampId) : null;
+    if (!ramp) return [];
+    return [
+      { label: `Seek Here (${clickSec.toFixed(2)}s)`, onClick: () => seekSequenceTo(clickSec) },
+      {
+        label: "Add Ramp Keyframe Here",
+        onClick: () => {
+          selectItem("ramp", ramp.id);
+          seekSequenceTo(clickSec);
+          addOrUpdateGlobalKeyframe();
+        },
+      },
+      { sep: true },
+      {
+        label: "Rename Ramp",
+        onClick: () => {
+          const next = window.prompt("Rename FX Ramp:", ramp.name);
+          if (next !== null) renameFxRamp(ramp.id, next);
+        },
+      },
+      {
+        label: "Delete Ramp",
+        danger: true,
+        onClick: () => deleteFxRamp(ramp.id),
+      },
     ];
   }
 

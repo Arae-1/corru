@@ -38,6 +38,7 @@ export const AUDIO_TRACKS = ["a1", "a2", "a3"];
 export const ALL_TRACKS = ["v2", "v1", "a1", "a2", "a3", "fx"];
 
 export const VALID_EASES = ["linear", "ease_in", "ease_out", "hold"];
+export const FX_RAMP_COLORS = ["#38bdf8", "#a855f7", "#f59e0b", "#10b981", "#f43f5e", "#ec4899"];
 export const EASE_LABELS = {
   linear: "Linear",
   ease_in: "Ease In",
@@ -258,6 +259,84 @@ export function interpolateGlobalKeyframes(t) {
   return out;
 }
 
+export function cloneFxRamps(ramps) {
+  if (!Array.isArray(ramps)) return [];
+  return ramps
+    .filter((r) => r && typeof r === "object")
+    .map((r, idx) => {
+      const hooks = Array.isArray(r.hooks)
+        ? [...new Set(r.hooks.map((h) => String(h)).filter(Boolean))]
+        : [];
+      const keyframes = Array.isArray(r.keyframes)
+        ? sortKeyframes(
+            r.keyframes
+              .filter((kf) => kf && typeof kf === "object")
+              .map((kf) => {
+                const values = {};
+                if (kf.values && typeof kf.values === "object") {
+                  for (const [k, v] of Object.entries(kf.values)) {
+                    values[String(k)] = Number(v) || 0;
+                  }
+                }
+                return {
+                  t: round2(Math.max(0, Number(kf.t) || 0)),
+                  ease: normalizeEase(kf.ease),
+                  values,
+                };
+              }),
+          )
+        : [];
+      return {
+        id: Number.isFinite(Number(r.id)) ? Number(r.id) : state.nextId++,
+        name: typeof r.name === "string" && r.name.trim() ? r.name : `FX Ramp ${idx + 1}`,
+        color: typeof r.color === "string" && r.color ? r.color : FX_RAMP_COLORS[idx % FX_RAMP_COLORS.length],
+        enabled: r.enabled === undefined ? true : Boolean(r.enabled),
+        hooks,
+        keyframes,
+      };
+    });
+}
+
+/**
+ * Interpolate a single FX ramp at `t`, returning only keys in `ramp.hooks`.
+ * Assumes `ramp.keyframes` is kept sorted via `sortKeyframes`.
+ */
+export function interpolateFxRamp(ramp, t) {
+  if (!ramp || !Array.isArray(ramp.keyframes) || ramp.keyframes.length === 0) return {};
+  const hooks = Array.isArray(ramp.hooks) ? ramp.hooks : [];
+  const kfs = ramp.keyframes;
+  const pick = (kf) => {
+    const src = (kf && kf.values) || {};
+    const out = {};
+    for (const key of hooks) {
+      out[key] = Number(src[key] ?? 0);
+    }
+    return out;
+  };
+  if (kfs.length === 1 || t <= kfs[0].t) return pick(kfs[0]);
+  const last = kfs[kfs.length - 1];
+  if (t >= last.t) return pick(last);
+  let a = kfs[0];
+  let b = last;
+  for (let i = 0; i < kfs.length - 1; i++) {
+    if (t >= kfs[i].t && t <= kfs[i + 1].t) {
+      a = kfs[i];
+      b = kfs[i + 1];
+      break;
+    }
+  }
+  const span = b.t - a.t;
+  if (span <= 1e-6) return pick(a);
+  const alpha = applyEase(clamp((t - a.t) / span, 0, 1), normalizeEase(a.ease));
+  const out = {};
+  for (const key of hooks) {
+    const va = Number(a.values?.[key] ?? 0);
+    const vb = Number(b.values?.[key] ?? 0);
+    out[key] = va + (vb - va) * alpha;
+  }
+  return out;
+}
+
 export const EARRAPE_GAIN_MIN = 1.5;
 export const EARRAPE_GAIN_MAX = 30.0;
 export const EARRAPE_GAIN_DEFAULT = 6.0;
@@ -307,6 +386,8 @@ export const state = {
   hookSearch: "",
   globalHooks: createDefaultHooks(1.0),
   globalKeyframes: [],
+  fxRamps: [],
+  fxRampsCollapsed: false,
   defaultGlobalEase: "linear",
   autoGlobalKeyframe: false,
   defaultV2Ease: "linear",
@@ -475,6 +556,8 @@ export function captureSnapshot() {
     segments: state.segments.map(cloneSegment),
     globalHooks: cloneHooks(state.globalHooks),
     globalKeyframes: cloneKeyframes(state.globalKeyframes),
+    fxRamps: cloneFxRamps(state.fxRamps),
+    fxRampsCollapsed: Boolean(state.fxRampsCollapsed),
     ytpMarkers: cloneYtpMarkers(state.ytpMarkers),
     ytp: { earrapeGain: getEarrapeGain() },
     elfMode: elfSel ? elfSel.value : "none",
@@ -497,6 +580,8 @@ export function restoreSnapshot(snap) {
   state.segments = (snap.segments || []).map(cloneSegment);
   state.globalHooks = cloneHooks(snap.globalHooks);
   state.globalKeyframes = cloneKeyframes(snap.globalKeyframes);
+  state.fxRamps = cloneFxRamps(snap.fxRamps);
+  state.fxRampsCollapsed = Boolean(snap.fxRampsCollapsed);
   state.ytpMarkers = cloneYtpMarkers(snap.ytpMarkers);
   if (snap.ytp) {
     state.ytp = { earrapeGain: normalizeEarrapeGain(snap.ytp.earrapeGain) };
@@ -584,6 +669,7 @@ export function clearSequence(cbs = {}) {
     !hasAudio &&
     state.segments.length === 0 &&
     state.globalKeyframes.length === 0 &&
+    state.fxRamps.length === 0 &&
     state.ytpMarkers.length === 0 &&
     !hasGlobalHooks &&
     !hasMutedTrack &&
@@ -597,6 +683,8 @@ export function clearSequence(cbs = {}) {
   for (const track of AUDIO_TRACKS) state[track] = [];
   state.segments = [];
   state.globalKeyframes = [];
+  state.fxRamps = [];
+  state.fxRampsCollapsed = false;
   state.ytpMarkers = [];
   state.globalHooks = createDefaultHooks(1.0);
   state.selectedKeyframe = null;
@@ -643,6 +731,8 @@ export function buildProjectPayload() {
     fx: segs.map(cloneSegment),
     globalHooks: cloneHooks(state.globalHooks),
     globalKeyframes: cloneKeyframes(state.globalKeyframes),
+    fxRamps: cloneFxRamps(state.fxRamps),
+    fxRampsCollapsed: Boolean(state.fxRampsCollapsed),
     ytpMarkers: cloneYtpMarkers(state.ytpMarkers),
     ytp: { earrapeGain: getEarrapeGain() },
     elfMode: elfSel ? elfSel.value : "none",
@@ -685,12 +775,14 @@ export function applyProjectPayload(proj, projectName = "", { pushUndo = true } 
     state.segments = segsSrc.map(cloneSegment);
     state.globalHooks = cloneHooks(proj.globalHooks);
     state.globalKeyframes = cloneKeyframes(proj.globalKeyframes || proj.global_keyframes);
+    state.fxRamps = cloneFxRamps(proj.fxRamps || proj.fx_ramps);
+    state.fxRampsCollapsed = Boolean(proj.fxRampsCollapsed ?? proj.fx_ramps_collapsed ?? false);
     state.ytpMarkers = cloneYtpMarkers(proj.ytpMarkers || proj.ytp_markers);
     state.ytp = { earrapeGain: normalizeEarrapeGain(proj.ytp?.earrapeGain ?? proj.earrapeGain) };
     state.selection = { type: null, id: null };
 
     let maxId = state.nextId - 1;
-    for (const item of [...state.v1, ...state.v2, ...state.a1, ...state.a2, ...state.a3, ...state.segments, ...state.ytpMarkers]) {
+    for (const item of [...state.v1, ...state.v2, ...state.a1, ...state.a2, ...state.a3, ...state.segments, ...state.ytpMarkers, ...state.fxRamps]) {
       if (item && typeof item.id === "number" && item.id > maxId) maxId = item.id;
     }
     state.nextId = maxId + 1;

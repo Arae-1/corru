@@ -35,7 +35,9 @@ import {
   renderV2Track,
   renderFxTrack,
   renderFxRampSvg,
+  renderRampLaneSvg,
   formatKfTooltip,
+  formatRampKfTooltip,
   formatV2KfTooltip,
 } from "./render.js";
 import { addV1Clip, addV2Clip, addAudioClip, selectItem } from "./interactions.js";
@@ -414,7 +416,7 @@ export function startV2KeyframeDrag(e, clip, kf, diamond) {
   window.addEventListener("mouseup", onUp);
 }
 
-export function startFxKeyframeDrag(e, kf, diamond) {
+function startKeyframeLaneDrag({ e, kf, diamond, isSelectedMatch, getTooltip, updateSvg, sortKeyframesList }) {
   const area = el("nle-tracks-inner");
   const rect = area ? area.getBoundingClientRect() : { left: 0, width: 1 };
   const dur = getTimelineDuration();
@@ -442,15 +444,15 @@ export function startFxKeyframeDrag(e, kf, diamond) {
       hideSnapLine();
     }
     kf.t = round2(nextT);
-    if (state.selectedKeyframe && state.selectedKeyframe.kind === "global") {
+    if (isSelectedMatch()) {
       state.selectedKeyframe.t = kf.t;
     }
     const pct = dur > 0 ? clamp((kf.t / dur) * 100, 0, 100) : 0;
     diamond.style.left = `${pct.toFixed(3)}%`;
     diamond.dataset.kfT = String(kf.t);
-    diamond.title = formatKfTooltip(kf);
+    diamond.title = getTooltip();
     showDragTooltip(me.clientX, me.clientY, `\u25C6 ${kf.t.toFixed(2)}s`);
-    renderFxRampSvg();
+    updateSvg();
     syncSlidersToPlayhead();
     renderPreviewFrame();
   };
@@ -465,7 +467,7 @@ export function startFxKeyframeDrag(e, kf, diamond) {
       seekSequenceTo(kf.t);
       return;
     }
-    state.globalKeyframes.sort((a, b) => a.t - b.t);
+    sortKeyframesList();
     renderFxTrack();
     syncSlidersToPlayhead();
     renderPreviewFrame();
@@ -474,6 +476,40 @@ export function startFxKeyframeDrag(e, kf, diamond) {
 
   window.addEventListener("mousemove", onMove);
   window.addEventListener("mouseup", onUp);
+}
+
+export function startFxKeyframeDrag(e, kf, diamond) {
+  startKeyframeLaneDrag({
+    e,
+    kf,
+    diamond,
+    isSelectedMatch: () => Boolean(state.selectedKeyframe && state.selectedKeyframe.kind === "global"),
+    getTooltip: () => formatKfTooltip(kf),
+    updateSvg: () => renderFxRampSvg(),
+    sortKeyframesList: () => state.globalKeyframes.sort((a, b) => a.t - b.t),
+  });
+}
+
+export function startRampKeyframeDrag(e, ramp, kf, diamond) {
+  startKeyframeLaneDrag({
+    e,
+    kf,
+    diamond,
+    isSelectedMatch: () =>
+      Boolean(
+        state.selectedKeyframe &&
+        state.selectedKeyframe.kind === "ramp" &&
+        state.selectedKeyframe.rampId === ramp.id
+      ),
+    getTooltip: () => formatRampKfTooltip(ramp, kf),
+    updateSvg: () => {
+      const laneSvg = diamond.closest(".nle-ramp-track")?.querySelector(".fx-ramp-svg");
+      if (laneSvg) renderRampLaneSvg(ramp, laneSvg);
+    },
+    sortKeyframesList: () => {
+      if (Array.isArray(ramp.keyframes)) ramp.keyframes.sort((a, b) => a.t - b.t);
+    },
+  });
 }
 
 export function bindTrackDrop(trackEl, trackType) {

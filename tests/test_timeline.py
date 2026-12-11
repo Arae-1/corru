@@ -234,6 +234,74 @@ class TestTimeline(unittest.TestCase):
         spec = serialize_segments([], {}, global_keyframes=global_keyframes, total_dur=4.0)
         self.assertEqual(spec, "0-4:audio_crush=0.7")
 
+    def test_serialize_segments_fx_ramps_independent_sparse_clusters(self) -> None:
+        fx_ramps = [
+            {
+                "id": 1,
+                "name": "Color",
+                "enabled": True,
+                "hooks": ["chroma_shift", "luma_quant"],
+                "keyframes": [
+                    {
+                        "t": 1.0,
+                        "ease": "ease_in",
+                        "values": {"chroma_shift": 0.2, "luma_quant": 0.0, "audio_crush": 0.9},
+                    },
+                    {
+                        "t": 3.0,
+                        "ease": "linear",
+                        "values": {"chroma_shift": 0.8, "luma_quant": 0.0, "audio_crush": 0.9},
+                    },
+                ],
+            },
+            {
+                "id": 2,
+                "name": "Audio",
+                "enabled": True,
+                "hooks": ["audio_crush"],
+                "keyframes": [
+                    {"t": 0.0, "ease": "linear", "values": {"audio_crush": 0.0}},
+                    {"t": 4.0, "ease": "linear", "values": {"audio_crush": 0.6}},
+                ],
+            },
+        ]
+        spec = serialize_segments([], {}, total_dur=4.0, fx_ramps=fx_ramps)
+        parts = spec.split(";")
+        self.assertEqual(
+            parts,
+            [
+                "0-1:chroma_shift=0.2",
+                "0-4:audio_crush=0~0.6",
+                "1-3:ease=ease_in,chroma_shift=0.2~0.8",
+                "3-4:chroma_shift=0.8",
+            ],
+        )
+
+    def test_serialize_segments_fx_ramps_skips_disabled_and_zero_spans(self) -> None:
+        fx_ramps = [
+            {
+                "id": 1,
+                "enabled": False,
+                "hooks": ["chroma_shift"],
+                "keyframes": [
+                    {"t": 0.0, "ease": "linear", "values": {"chroma_shift": 0.5}},
+                    {"t": 2.0, "ease": "linear", "values": {"chroma_shift": 1.0}},
+                ],
+            },
+            {
+                "id": 2,
+                "enabled": True,
+                "hooks": ["scanline_tear"],
+                "keyframes": [
+                    {"t": 0.0, "ease": "linear", "values": {"scanline_tear": 0.0}},
+                    {"t": 1.0, "ease": "linear", "values": {"scanline_tear": 0.0}},
+                    {"t": 3.0, "ease": "linear", "values": {"scanline_tear": 0.7}},
+                ],
+            },
+        ]
+        spec = serialize_segments([], {}, total_dur=4.0, fx_ramps=fx_ramps)
+        self.assertEqual(spec, "1-3:scanline_tear=0~0.7;3-4:scanline_tear=0.7")
+
     def test_requires_premuxed_input_expands_preset_segments(self) -> None:
         presets = {
             "bitstream-rot": {

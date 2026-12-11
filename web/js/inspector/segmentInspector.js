@@ -23,6 +23,8 @@ import {
 } from "../state.js";
 import {
   getSelectedFxSegment,
+  getSelectedFxRamp,
+  createFxRampFromActive,
   syncSlidersToPlayhead,
   addOrUpdateGlobalKeyframe,
   deleteGlobalKeyframeAtPlayhead,
@@ -494,7 +496,10 @@ export function bindSegmentInspectorEvents() {
   el("global-kf-ease")?.addEventListener("change", () => {
     const ease = normalizeEase(el("global-kf-ease").value);
     state.defaultGlobalEase = ease;
-    const kfs = Array.isArray(state.globalKeyframes) ? state.globalKeyframes : [];
+    const ramp = getSelectedFxRamp();
+    const kfs = ramp
+      ? (Array.isArray(ramp.keyframes) ? ramp.keyframes : [])
+      : (Array.isArray(state.globalKeyframes) ? state.globalKeyframes : []);
     const kf = kfs.find((k) => Math.abs(k.t - state.playheadSec) <= 0.05);
     if (kf) {
       pushHistory();
@@ -505,4 +510,5 @@ export function bindSegmentInspectorEvents() {
       scheduleAutosave();
     }
   });
+  el("ramp-from-active-btn")?.addEventListener("click", () => createFxRampFromActive());
 }

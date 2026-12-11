@@ -71,13 +71,74 @@ def lerp_hooks(hooks_a: dict[str, Any], hooks_b: dict[str, Any], alpha: float) -
     return out
 
 
+def _serialize_sparse_ramp_hooks(
+    hooks_a: dict[str, Any],
+    hooks_b: dict[str, Any],
+    ramp_hooks: list[str],
+) -> str:
+    """Serialize only the specified ramp_hooks keys into sparse a~b format."""
+    kvs: list[str] = []
+    for field in ramp_hooks:
+        raw_a = hooks_a.get(field, hooks_a.get(f"CORRU_{field.upper()}"))
+        raw_b = hooks_b.get(field, hooks_b.get(f"CORRU_{field.upper()}"))
+        va = float(raw_a) if raw_a is not None else 0.0
+        vb = float(raw_b) if raw_b is not None else 0.0
+        if max(va, vb) <= 0.0 and abs(va - vb) < 1e-4:
+            continue
+        if abs(va - vb) < 1e-4:
+            kvs.append(f"{field}={va:g}")
+        else:
+            kvs.append(f"{field}={va:g}~{vb:g}")
+    return ",".join(kvs)
+
+
+def _normalize_kf_ease(raw_ease: Any) -> str:
+    ease_val = str(raw_ease or "linear").strip().lower()
+    return ease_val if ease_val in ("linear", "ease_in", "ease_out", "hold") else "linear"
+
+
+def _build_keyframe_spans(
+    raw_kfs: list[tuple[float, dict[str, Any], str]],
+    end_dur: float,
+) -> list[tuple[float, float, dict[str, Any], dict[str, Any], str]]:
+    """Clamp, sort, deduplicate keyframes and build [0..end_dur] spans."""
+    if not raw_kfs or end_dur <= 1e-4:
+        return []
+    clamped_kfs = sorted(
+        ((min(end_dur, max(0.0, t)), h, ez) for t, h, ez in raw_kfs),
+        key=lambda item: item[0],
+    )
+    kfs: list[tuple[float, dict[str, Any], str]] = []
+    for t_val, h_val, ez_val in clamped_kfs:
+        if kfs and abs(t_val - kfs[-1][0]) <= 1e-4:
+            kfs[-1] = (kfs[-1][0], h_val, ez_val)
+        else:
+            kfs.append((t_val, h_val, ez_val))
+
+    spans: list[tuple[float, float, dict[str, Any], dict[str, Any], str]] = []
+    if len(kfs) == 1:
+        spans.append((0.0, end_dur, kfs[0][1], kfs[0][1], "linear"))
+    else:
+        if kfs[0][0] > 1e-4:
+            spans.append((0.0, kfs[0][0], kfs[0][1], kfs[0][1], "linear"))
+        for idx in range(len(kfs) - 1):
+            t_a, hooks_a, ease_a = kfs[idx]
+            t_b, hooks_b, _ = kfs[idx + 1]
+            if t_b > t_a + 1e-4:
+                spans.append((t_a, t_b, hooks_a, hooks_b, ease_a))
+        if kfs[-1][0] < end_dur - 1e-4:
+            spans.append((kfs[-1][0], end_dur, kfs[-1][1], kfs[-1][1], "linear"))
+    return spans
+
+
 def serialize_segments(
     raw_segments: Any,
     global_hooks: dict[str, Any],
     global_keyframes: Any = None,
     total_dur: float = 0.0,
+    fx_ramps: Any = None,
 ) -> str:
-    """Serialize request segments and global keyframes into CORRU_SEGMENTS format."""
+    """Serialize request segments, global keyframes, and FX ramps into CORRU_SEGMENTS format."""
     if isinstance(raw_segments, str):
         return raw_segments.strip()
     if raw_segments is None:
@@ -87,6 +148,8 @@ def serialize_segments(
 
     if global_keyframes is not None and not isinstance(global_keyframes, list):
         raise ValueError("global_keyframes must be a list")
+    if fx_ramps is not None and not isinstance(fx_ramps, list):
+        raise ValueError("fx_ramps must be a list")
 
     raw_kfs: list[tuple[float, dict[str, Any], str]] = []
     for kf in (global_keyframes or []):
@@ -94,12 +157,26 @@ def serialize_segments(
             continue
         t_val = max(0.0, float(kf.get("t", 0.0)))
         kf_hooks = kf.get("hooks") if isinstance(kf.get("hooks"), dict) else {}
-        ease_val = str(kf.get("ease") or "linear").strip().lower()
-        if ease_val not in ("linear", "ease_in", "ease_out", "hold"):
-            ease_val = "linear"
-        raw_kfs.append((t_val, kf_hooks, ease_val))
+        raw_kfs.append((t_val, kf_hooks, _normalize_kf_ease(kf.get("ease"))))
 
-    if not raw_kfs and not raw_segments:
+    active_ramps: list[tuple[list[str], list[tuple[float, dict[str, Any], str]]]] = []
+    for ramp in (fx_ramps or []):
+        if not isinstance(ramp, dict) or not ramp.get("enabled", True):
+            continue
+        ramp_hooks = [str(h) for h in (ramp.get("hooks") or []) if h]
+        if not ramp_hooks:
+            continue
+        ramp_kfs: list[tuple[float, dict[str, Any], str]] = []
+        for kf in (ramp.get("keyframes") or []):
+            if not isinstance(kf, dict):
+                continue
+            t_val = max(0.0, float(kf.get("t", 0.0)))
+            kf_vals = kf.get("values") if isinstance(kf.get("values"), dict) else {}
+            ramp_kfs.append((t_val, kf_vals, _normalize_kf_ease(kf.get("ease"))))
+        if ramp_kfs:
+            active_ramps.append((ramp_hooks, ramp_kfs))
+
+    if not raw_kfs and not raw_segments and not active_ramps:
         return ""
 
     explicit_segs: list[tuple[float, float, str]] = []
@@ -158,38 +235,15 @@ def serialize_segments(
         else:
             raise ValueError(f"unknown segment mode: {mode}")
 
-    if len(raw_kfs) == 0:
+    if not raw_kfs and not active_ramps:
         return ";".join(f"{s:g}-{e:g}:{body}" for s, e, body in explicit_segs)
 
     end_dur = float(total_dur) if total_dur and total_dur > 0.0 else 0.0
     if end_dur <= 0.0:
-        end_dur = max([t for t, _, _ in raw_kfs] + [e for _, e, _ in explicit_segs] + [0.0])
+        ramp_times = [t for _, rkfs in active_ramps for t, _, _ in rkfs]
+        end_dur = max([t for t, _, _ in raw_kfs] + ramp_times + [e for _, e, _ in explicit_segs] + [0.0])
 
-    clamped_kfs = sorted(
-        ((min(end_dur, max(0.0, t)), h, ez) for t, h, ez in raw_kfs),
-        key=lambda item: item[0],
-    )
-    kfs: list[tuple[float, dict[str, Any], str]] = []
-    for t_val, h_val, ez_val in clamped_kfs:
-        if kfs and abs(t_val - kfs[-1][0]) <= 1e-4:
-            kfs[-1] = (kfs[-1][0], h_val, ez_val)
-        else:
-            kfs.append((t_val, h_val, ez_val))
-
-    base_spans: list[tuple[float, float, dict[str, Any], dict[str, Any], str]] = []
-    if len(kfs) == 1:
-        if end_dur > 1e-4:
-            base_spans.append((0.0, end_dur, kfs[0][1], kfs[0][1], "linear"))
-    else:
-        if kfs[0][0] > 1e-4:
-            base_spans.append((0.0, kfs[0][0], kfs[0][1], kfs[0][1], "linear"))
-        for idx in range(len(kfs) - 1):
-            t_a, hooks_a, ease_a = kfs[idx]
-            t_b, hooks_b, _ = kfs[idx + 1]
-            if t_b > t_a + 1e-4:
-                base_spans.append((t_a, t_b, hooks_a, hooks_b, ease_a))
-        if kfs[-1][0] < end_dur - 1e-4:
-            base_spans.append((kfs[-1][0], end_dur, kfs[-1][1], kfs[-1][1], "linear"))
+    base_spans = _build_keyframe_spans(raw_kfs, end_dur)
 
     combined: list[tuple[float, str]] = []
     for a, b, ha, hb, ez in base_spans:
@@ -198,6 +252,17 @@ def serialize_segments(
             if body != "none" and ez != "linear":
                 body = f"ease={ez},{body}"
             combined.append((a, f"{a:g}-{b:g}:{body}"))
+
+    for ramp_hooks, ramp_kfs in active_ramps:
+        for a, b, ha, hb, ez in _build_keyframe_spans(ramp_kfs, end_dur):
+            if b - a > 1e-4:
+                body = _serialize_sparse_ramp_hooks(ha, hb, ramp_hooks)
+                if not body:
+                    continue
+                if ez != "linear":
+                    body = f"ease={ez},{body}"
+                combined.append((a, f"{a:g}-{b:g}:{body}"))
+
     for s, e, body in explicit_segs:
         combined.append((s, f"{s:g}-{e:g}:{body}"))
     combined.sort(key=lambda item: item[0])

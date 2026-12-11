@@ -827,6 +827,7 @@ class CorruHandler(BaseHTTPRequestHandler):
                     hooks,
                     global_keyframes=body.get("global_keyframes"),
                     total_dur=expected_duration,
+                    fx_ramps=body.get("fx_ramps"),
                 )
             except (TypeError, ValueError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid segments: {exc}"})

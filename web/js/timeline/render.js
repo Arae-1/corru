@@ -20,8 +20,19 @@ import {
   getTimelineDuration,
   getAudioTrackArray,
   interpolateGlobalKeyframes,
+  interpolateFxRamp,
 } from "../state.js";
-import { HOOK_DEFS, countActiveHooks, updateGlobalKeyframeControlsState } from "../hooks.js";
+import {
+  HOOK_DEFS,
+  HOOK_BY_KEY,
+  countActiveHooks,
+  updateGlobalKeyframeControlsState,
+  getSelectedFxRamp,
+  addFxRamp,
+  deleteFxRamp,
+  toggleFxRampEnabled,
+  renameFxRamp,
+} from "../hooks.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -99,6 +110,40 @@ export function formatKfTooltip(kf) {
 export function formatV2KfTooltip(kf) {
   const easeLbl = EASE_LABELS[normalizeEase(kf.ease)] || "Linear";
   return `${kf.t.toFixed(2)}s [${easeLbl}] \u00B7 X:${kf.x.toFixed(2)} Y:${kf.y.toFixed(2)} Op:${kf.opacity.toFixed(2)}`;
+}
+
+export function formatRampKfTooltip(ramp, kf) {
+  const easeLabel = EASE_LABELS[normalizeEase(kf.ease)] || "Linear";
+  const hooks = Array.isArray(ramp?.hooks) ? ramp.hooks : [];
+  const active = hooks
+    .map((key) => ({ label: HOOK_BY_KEY[key]?.label || key, val: Number(kf.values?.[key] ?? 0) }))
+    .filter((item) => item.val > 0.005)
+    .sort((a, b) => b.val - a.val)
+    .slice(0, 3)
+    .map((item) => `${item.label} ${item.val.toFixed(2)}`);
+  const hooksText = active.length > 0 ? active.join(", ") : "All 0";
+  return `${kf.t.toFixed(2)}s [${easeLabel}] \u00B7 ${hooksText}`;
+}
+
+function getRampNormalizedLevel(ramp, vals) {
+  const hooks = Array.isArray(ramp?.hooks) ? ramp.hooks : [];
+  if (hooks.length === 0 || !vals) return 0;
+  let peak = 0;
+  let sum = 0;
+  let active = 0;
+  for (const key of hooks) {
+    const raw = Number(vals[key] ?? 0);
+    if (raw > 0) {
+      const max = HOOK_BY_KEY[key]?.max || 1;
+      const norm = clamp(raw / max, 0, 1);
+      if (norm > peak) peak = norm;
+      sum += norm;
+      active++;
+    }
+  }
+  if (active === 0) return 0;
+  const avg = sum / active;
+  return clamp(peak * 0.65 + avg * 0.35, 0, 1);
 }
 
 function getHooksNormalizedLevel(hooks) {
@@ -443,6 +488,30 @@ export function renderFxRampSvg() {
   svg.innerHTML = `<path class="fx-ramp-fill" d="${fillD}"></path><path class="fx-ramp-stroke" d="${lineD}"></path>`;
 }
 
+export function renderRampLaneSvg(ramp, svgEl) {
+  if (!svgEl) return;
+  const kfs = Array.isArray(ramp?.keyframes) ? ramp.keyframes : [];
+  const hooks = Array.isArray(ramp?.hooks) ? ramp.hooks : [];
+  if (kfs.length < 2 || hooks.length === 0) {
+    svgEl.innerHTML = "";
+    return;
+  }
+  const dur = Math.max(0.01, getTimelineDuration());
+  const samples = 120;
+  let lineD = "";
+  for (let i = 0; i <= samples; i++) {
+    const frac = i / samples;
+    const t = frac * dur;
+    const x = (frac * 1000).toFixed(2);
+    const lvl = getRampNormalizedLevel(ramp, interpolateFxRamp(ramp, t));
+    const y = (96 - lvl * 88).toFixed(2);
+    lineD += i === 0 ? `M ${x} ${y}` : ` L ${x} ${y}`;
+  }
+  const fillD = `M 0 100 ${lineD.replace(/^M /, "L ")} L 1000 100 Z`;
+  const color = ramp.color || "var(--track-gfx)";
+  svgEl.innerHTML = `<path class="fx-ramp-fill" style="fill: color-mix(in srgb, ${color} 24%, transparent)" d="${fillD}"></path><path class="fx-ramp-stroke" style="stroke: ${color}" d="${lineD}"></path>`;
+}
+
 export function renderFxTrack() {
   const track = el("nle-fx-track");
   const gfxTrack = el("nle-gfx-track");
@@ -544,6 +613,135 @@ export function renderFxTrack() {
       gfxTrack.appendChild(kfFrag);
     }
   }
+
+  const labelsContainer = document.querySelector(".nle-track-labels");
+  const tracksInner = el("nle-tracks-inner");
+  if (labelsContainer) {
+    labelsContainer.querySelectorAll(".nle-label-ramp").forEach((node) => node.remove());
+  }
+  if (tracksInner) {
+    tracksInner.querySelectorAll(".nle-ramp-track").forEach((node) => node.remove());
+  }
+
+  const ramps = Array.isArray(state.fxRamps) ? state.fxRamps : [];
+  const collapseBtn = el("gfx-ramps-collapse-btn");
+  if (collapseBtn) {
+    collapseBtn.classList.toggle("hidden", ramps.length === 0);
+    collapseBtn.textContent = state.fxRampsCollapsed ? "\u25B8" : "\u25BE";
+  }
+
+  if (!state.fxRampsCollapsed && ramps.length > 0) {
+    let labelAnchor = labelsContainer?.querySelector(".nle-label-gfx") || null;
+    let trackAnchor = gfxTrack || null;
+    const selectedRamp = getSelectedFxRamp();
+
+    for (const ramp of ramps) {
+      const isSelected = Boolean(selectedRamp && selectedRamp.id === ramp.id);
+      const hooks = Array.isArray(ramp.hooks) ? ramp.hooks : [];
+      const rampKfs = Array.isArray(ramp.keyframes) ? ramp.keyframes : [];
+
+      if (labelsContainer && labelAnchor) {
+        const labelEl = document.createElement("div");
+        labelEl.className = "nle-track-label nle-label-ramp";
+        if (isSelected) labelEl.classList.add("selected");
+        labelEl.dataset.rampId = String(ramp.id);
+        labelEl.style.setProperty("--ramp-color", ramp.color || "var(--track-gfx)");
+        labelEl.addEventListener("click", () => {
+          emit("ramp:select", ramp.id);
+        });
+
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "ramp-label-name";
+        nameSpan.textContent = ramp.name;
+        nameSpan.title = `${ramp.name} (double-click to rename)`;
+        nameSpan.addEventListener("dblclick", (e) => {
+          e.stopPropagation();
+          const next = window.prompt("Rename FX Ramp:", ramp.name);
+          if (next !== null) renameFxRamp(ramp.id, next);
+        });
+
+        const countBadge = document.createElement("span");
+        countBadge.className = "ramp-hook-count";
+        countBadge.textContent = String(hooks.length);
+        countBadge.title = `${hooks.length} hook${hooks.length === 1 ? "" : "s"} in cluster`;
+
+        const bypassBtn = document.createElement("button");
+        bypassBtn.type = "button";
+        bypassBtn.className = "ramp-bypass-btn";
+        if (!ramp.enabled) bypassBtn.classList.add("muted");
+        bypassBtn.textContent = "FX";
+        bypassBtn.title = ramp.enabled ? "Bypass FX Ramp" : "Enable FX Ramp";
+        bypassBtn.setAttribute("aria-pressed", String(!ramp.enabled));
+        bypassBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          toggleFxRampEnabled(ramp.id);
+        });
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "ramp-del-btn";
+        delBtn.textContent = "\u00D7";
+        delBtn.title = "Delete FX Ramp";
+        delBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          deleteFxRamp(ramp.id);
+        });
+
+        labelEl.append(nameSpan, countBadge, bypassBtn, delBtn);
+        labelAnchor.after(labelEl);
+        labelAnchor = labelEl;
+      }
+
+      if (tracksInner && trackAnchor) {
+        const laneEl = document.createElement("div");
+        laneEl.className = "nle-track nle-ramp-track";
+        if (!ramp.enabled) laneEl.classList.add("ramp-disabled");
+        if (isSelected) laneEl.classList.add("selected");
+        laneEl.dataset.rampId = String(ramp.id);
+        laneEl.style.setProperty("--ramp-color", ramp.color || "var(--track-gfx)");
+
+        const svgEl = document.createElementNS(SVG_NS, "svg");
+        svgEl.setAttribute("class", "fx-ramp-svg");
+        svgEl.setAttribute("viewBox", "0 0 1000 100");
+        svgEl.setAttribute("preserveAspectRatio", "none");
+        laneEl.appendChild(svgEl);
+        renderRampLaneSvg(ramp, svgEl);
+
+        if (rampKfs.length === 0) {
+          const emptyEl = document.createElement("div");
+          emptyEl.className = "nle-track-empty";
+          emptyEl.textContent = hooks.length > 0 ? `${ramp.name} (${hooks.length})` : `${ramp.name} (Empty)`;
+          laneEl.appendChild(emptyEl);
+        } else {
+          for (const kf of rampKfs) {
+            const diamond = document.createElement("div");
+            diamond.className = "ramp-kf-diamond";
+            if (Math.abs(kf.t - state.playheadSec) <= 0.05) {
+              diamond.classList.add("active");
+            }
+            if (
+              state.selectedKeyframe &&
+              state.selectedKeyframe.kind === "ramp" &&
+              state.selectedKeyframe.rampId === ramp.id &&
+              Math.abs(kf.t - state.selectedKeyframe.t) <= 0.02
+            ) {
+              diamond.classList.add("selected-kf");
+            }
+            const pct = dur > 0 ? clamp((kf.t / dur) * 100, 0, 100) : 0;
+            diamond.style.left = `${pct.toFixed(3)}%`;
+            diamond.dataset.rampId = String(ramp.id);
+            diamond.dataset.kfT = String(kf.t);
+            diamond.title = formatRampKfTooltip(ramp, kf);
+            laneEl.appendChild(diamond);
+          }
+        }
+
+        trackAnchor.after(laneEl);
+        trackAnchor = laneEl;
+      }
+    }
+  }
+
   updateGlobalKeyframeControlsState();
 }
 

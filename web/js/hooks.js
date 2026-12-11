@@ -15,6 +15,8 @@ import {
   normalizeEase,
   sortKeyframes,
   interpolateGlobalKeyframes,
+  FX_RAMP_COLORS,
+  interpolateFxRamp,
   totalDuration,
 } from "./state.js";
 
@@ -232,9 +234,147 @@ export function getSelectedFxSegment() {
   return state.segments.find((s) => s.id === state.selection.id) || null;
 }
 
+export function getSelectedFxRamp() {
+  if (!Array.isArray(state.fxRamps)) return null;
+  return state.selection.type === "ramp"
+    ? state.fxRamps.find((r) => r.id === state.selection.id) || null
+    : null;
+}
+
+export function addFxRamp({ name, hooks, initialValues } = {}) {
+  pushHistory();
+  if (!Array.isArray(state.fxRamps)) state.fxRamps = [];
+  const rampHooks = Array.isArray(hooks) ? [...hooks] : [];
+  const ramp = {
+    id: state.nextId++,
+    name: typeof name === "string" && name.trim()
+      ? name.trim()
+      : `Ramp ${String.fromCharCode(65 + (state.fxRamps.length % 26))}`,
+    color: FX_RAMP_COLORS[state.fxRamps.length % FX_RAMP_COLORS.length],
+    enabled: true,
+    hooks: rampHooks,
+    keyframes: [],
+  };
+  if (initialValues && typeof initialValues === "object") {
+    const dur = Math.max(0, totalDuration());
+    const t = round2(clamp(state.playheadSec, 0, dur));
+    const values = {};
+    for (const hk of rampHooks) {
+      values[hk] = Number(initialValues[hk] ?? 0);
+    }
+    ramp.keyframes.push({
+      t,
+      ease: normalizeEase(state.defaultGlobalEase),
+      values,
+    });
+  }
+  state.fxRamps.push(ramp);
+  state.fxRampsCollapsed = false;
+  state.selection = { type: "ramp", id: ramp.id };
+  if (ramp.keyframes.length > 0) {
+    state.selectedKeyframe = { kind: "ramp", rampId: ramp.id, t: ramp.keyframes[0].t };
+  }
+  updateHooksTargetUI();
+  syncHooksUI(getActiveTargetHooks());
+  updateGlobalKeyframeControlsState();
+  emit("render:fxTrack");
+  emit("render:preview");
+  scheduleAutosave();
+  return ramp;
+}
+
+export function createFxRampFromActive() {
+  const cur = getEffectiveHooksAtTime(state.playheadSec) || getActiveTargetHooks() || state.globalHooks;
+  const activeKeys = [];
+  const initialValues = {};
+  for (const cfg of HOOK_DEFS) {
+    const val = Number(cur?.[cfg.key]) || 0;
+    if (val > 0) {
+      activeKeys.push(cfg.key);
+      initialValues[cfg.key] = val;
+    }
+  }
+  if (activeKeys.length === 0) {
+    const ramp = addFxRamp({ hooks: [] });
+    showToast("Created empty ramp \u2014 click + on hooks to add to cluster");
+    return ramp;
+  }
+  return addFxRamp({ hooks: activeKeys, initialValues });
+}
+
+export function deleteFxRamp(rampId) {
+  if (!Array.isArray(state.fxRamps)) return;
+  const idx = state.fxRamps.findIndex((r) => r.id === rampId);
+  if (idx < 0) return;
+  pushHistory();
+  state.fxRamps.splice(idx, 1);
+  if (state.selection.type === "ramp" && state.selection.id === rampId) {
+    state.selection = { type: null, id: null };
+  }
+  if (state.selectedKeyframe && state.selectedKeyframe.kind === "ramp" && state.selectedKeyframe.rampId === rampId) {
+    state.selectedKeyframe = null;
+  }
+  updateHooksTargetUI();
+  syncHooksUI(getActiveTargetHooks());
+  updateGlobalKeyframeControlsState();
+  emit("render:all");
+  scheduleAutosave();
+}
+
+export function toggleFxRampEnabled(rampId) {
+  const ramp = Array.isArray(state.fxRamps) ? state.fxRamps.find((r) => r.id === rampId) : null;
+  if (!ramp) return;
+  pushHistory();
+  ramp.enabled = !ramp.enabled;
+  emit("render:fxTrack");
+  emit("render:preview");
+  scheduleAutosave();
+}
+
+export function renameFxRamp(rampId, newName) {
+  const ramp = Array.isArray(state.fxRamps) ? state.fxRamps.find((r) => r.id === rampId) : null;
+  if (!ramp) return;
+  const trimmed = String(newName ?? "").trim();
+  if (!trimmed) return;
+  pushHistory();
+  ramp.name = trimmed;
+  updateHooksTargetUI();
+  emit("render:fxTrack");
+  scheduleAutosave();
+}
+
+export function toggleHookInSelectedRamp(hookKey) {
+  const ramp = getSelectedFxRamp();
+  if (!ramp) return;
+  pushHistory();
+  if (!Array.isArray(ramp.hooks)) ramp.hooks = [];
+  if (!Array.isArray(ramp.keyframes)) ramp.keyframes = [];
+  if (ramp.hooks.includes(hookKey)) {
+    ramp.hooks = ramp.hooks.filter((k) => k !== hookKey);
+    for (const kf of ramp.keyframes) {
+      if (kf.values) delete kf.values[hookKey];
+    }
+  } else {
+    ramp.hooks.push(hookKey);
+    for (const kf of ramp.keyframes) {
+      if (!kf.values) kf.values = {};
+      kf.values[hookKey] = 0;
+    }
+  }
+  syncSlidersToPlayhead();
+  updateHooksEditability();
+  emit("render:fxTrack");
+  emit("render:preview");
+  scheduleAutosave();
+}
+
 export function getActiveTargetHooks() {
   const seg = getSelectedFxSegment();
   if (seg) return seg.hooks;
+  const ramp = getSelectedFxRamp();
+  if (ramp) {
+    return Object.assign(createDefaultHooks(1.0), interpolateFxRamp(ramp, state.playheadSec));
+  }
   return Array.isArray(state.globalKeyframes) && state.globalKeyframes.length >= 1
     ? interpolateGlobalKeyframes(state.playheadSec)
     : state.globalHooks;
@@ -352,8 +492,22 @@ export function syncHooksUI(hooksObj, opts = {}) {
   updateHooksEditability();
 }
 
-export function canEditHooksAtPlayhead() {
+export function canEditHooksAtPlayhead(hookKey = null) {
   if (getSelectedFxSegment()) return true;
+  const ramp = getSelectedFxRamp();
+  if (ramp) {
+    const hooks = Array.isArray(ramp.hooks) ? ramp.hooks : [];
+    if (hookKey !== null && hookKey !== undefined) {
+      if (!hooks.includes(hookKey)) return false;
+    } else if (hooks.length === 0) {
+      return false;
+    }
+    const kfs = Array.isArray(ramp.keyframes) ? ramp.keyframes : [];
+    if (kfs.length >= 1) {
+      return Boolean(state.autoGlobalKeyframe) || kfs.some((k) => Math.abs(k.t - state.playheadSec) <= 0.05);
+    }
+    return Boolean(state.autoGlobalKeyframe);
+  }
   if (Array.isArray(state.globalKeyframes) && state.globalKeyframes.length >= 1) {
     if (state.autoGlobalKeyframe) return true;
     return state.globalKeyframes.some((k) => Math.abs(k.t - state.playheadSec) <= 0.05);
@@ -362,16 +516,30 @@ export function canEditHooksAtPlayhead() {
 }
 
 export function updateHooksEditability() {
+  const ramp = getSelectedFxRamp();
   const editable = canEditHooksAtPlayhead();
+  const intensityEditable = ramp ? false : editable;
   const intensityInput = el("hook-intensity");
-  if (intensityInput) intensityInput.disabled = !editable;
-  intensityInput?.closest(".global-intensity")?.classList.toggle("disabled", !editable);
+  if (intensityInput) intensityInput.disabled = !intensityEditable;
+  intensityInput?.closest(".global-intensity")?.classList.toggle("disabled", !intensityEditable);
 
   for (const cfg of HOOK_DEFS) {
+    const hookEditable = canEditHooksAtPlayhead(cfg.key);
     const input = el(`hook-${cfg.key}`);
-    if (input) input.disabled = !editable;
+    if (input) input.disabled = !hookEditable;
     const item = el(`item-${cfg.key}`);
-    if (item) item.classList.toggle("disabled", !editable);
+    if (item) {
+      item.classList.toggle("disabled", !hookEditable);
+      const inCluster = Boolean(ramp && Array.isArray(ramp.hooks) && ramp.hooks.includes(cfg.key));
+      item.classList.toggle("cluster-mode", Boolean(ramp));
+      item.classList.toggle("in-cluster", inCluster);
+      const clusterBtn = item.querySelector(".hook-cluster-btn");
+      if (clusterBtn) {
+        clusterBtn.classList.toggle("active", inCluster);
+        clusterBtn.textContent = inCluster ? "\u2212" : "+";
+        clusterBtn.setAttribute("aria-pressed", String(inCluster));
+      }
+    }
   }
 
   for (const btnId of ["zero-hooks-btn", "randomize-btn", "chaos-btn"]) {
@@ -381,8 +549,11 @@ export function updateHooksEditability() {
 
   const easeSel = el("global-kf-ease");
   if (easeSel) {
-    const hasKfs = Array.isArray(state.globalKeyframes) && state.globalKeyframes.length >= 1;
-    const hasAt = hasKfs && state.globalKeyframes.some((k) => Math.abs(k.t - state.playheadSec) <= 0.05);
+    const activeKfs = ramp
+      ? (Array.isArray(ramp.keyframes) ? ramp.keyframes : [])
+      : (Array.isArray(state.globalKeyframes) ? state.globalKeyframes : []);
+    const hasKfs = activeKfs.length >= 1;
+    const hasAt = hasKfs && activeKfs.some((k) => Math.abs(k.t - state.playheadSec) <= 0.05);
     easeSel.disabled = !getSelectedFxSegment() && hasKfs ? !hasAt : false;
   }
 
@@ -428,6 +599,40 @@ export function applySingleHookEdit(key, value) {
     emit("render:fxInspector");
     return;
   }
+  const ramp = getSelectedFxRamp();
+  if (ramp) {
+    if (key === "intensity" || !Array.isArray(ramp.hooks) || !ramp.hooks.includes(key)) {
+      return;
+    }
+    if (!Array.isArray(ramp.keyframes)) ramp.keyframes = [];
+    const dur = Math.max(0, totalDuration());
+    const t = round2(clamp(state.playheadSec, 0, dur));
+    let kf = ramp.keyframes.find((k) => Math.abs(k.t - t) <= 0.05);
+    if (!kf) {
+      if (!state.autoGlobalKeyframe) {
+        showMissingKeyframeToast();
+        return;
+      }
+      const interp = interpolateFxRamp(ramp, t);
+      const values = {};
+      for (const hk of ramp.hooks) {
+        values[hk] = Number(interp[hk] ?? 0);
+      }
+      kf = {
+        t,
+        ease: normalizeEase(state.defaultGlobalEase),
+        values,
+      };
+      ramp.keyframes.push(kf);
+      sortKeyframes(ramp.keyframes);
+      state.selectedKeyframe = { kind: "ramp", rampId: ramp.id, t: kf.t };
+    }
+    if (!kf.values) kf.values = {};
+    kf.values[key] = value;
+    emit("render:fxTrack");
+    updateGlobalKeyframeControlsState();
+    return;
+  }
   if (Array.isArray(state.globalKeyframes) && state.globalKeyframes.length >= 1) {
     const dur = Math.max(0, totalDuration());
     const t = round2(clamp(state.playheadSec, 0, dur));
@@ -450,16 +655,20 @@ export function applySingleHookEdit(key, value) {
 
 export function updateGlobalKeyframeDiamondsActive() {
   const track = el("nle-gfx-track");
-  if (!track) return;
-  track.querySelectorAll(".fx-kf-diamond").forEach((node) => {
+  if (track) {
+    track.querySelectorAll(".fx-kf-diamond").forEach((node) => {
+      const kfT = Number(node.dataset.kfT);
+      node.classList.toggle("active", Number.isFinite(kfT) && Math.abs(kfT - state.playheadSec) <= 0.05);
+    });
+  }
+  document.querySelectorAll(".ramp-kf-diamond").forEach((node) => {
     const kfT = Number(node.dataset.kfT);
     node.classList.toggle("active", Number.isFinite(kfT) && Math.abs(kfT - state.playheadSec) <= 0.05);
   });
 }
 
-export function findNearestGlobalKeyframe(t) {
-  const kfs = Array.isArray(state.globalKeyframes) ? state.globalKeyframes : [];
-  if (kfs.length === 0) return null;
+function findNearestKeyframeIn(kfs, t) {
+  if (!Array.isArray(kfs) || kfs.length === 0) return null;
   const at = kfs.find((k) => Math.abs(k.t - t) <= 0.05);
   if (at) return at;
   let best = kfs[0];
@@ -474,8 +683,16 @@ export function findNearestGlobalKeyframe(t) {
   return best;
 }
 
-export function updateGlobalKeyframeControlsState() {
+export function findNearestGlobalKeyframe(t) {
   const kfs = Array.isArray(state.globalKeyframes) ? state.globalKeyframes : [];
+  return findNearestKeyframeIn(kfs, t);
+}
+
+export function updateGlobalKeyframeControlsState() {
+  const ramp = getSelectedFxRamp();
+  const kfs = ramp
+    ? (Array.isArray(ramp.keyframes) ? ramp.keyframes : [])
+    : (Array.isArray(state.globalKeyframes) ? state.globalKeyframes : []);
   const countEl = el("global-kf-count");
   if (countEl) countEl.textContent = `${kfs.length} kf`;
   const hasPrev = kfs.some((k) => k.t < state.playheadSec - 0.05);
@@ -489,7 +706,7 @@ export function updateGlobalKeyframeControlsState() {
   if (delBtn) delBtn.disabled = !hasAt;
   const easeSel = el("global-kf-ease");
   if (easeSel) {
-    const targetKf = findNearestGlobalKeyframe(state.playheadSec);
+    const targetKf = findNearestKeyframeIn(kfs, state.playheadSec);
     easeSel.value = targetKf ? normalizeEase(targetKf.ease) : normalizeEase(state.defaultGlobalEase);
   }
   updateHooksEditability();
@@ -503,7 +720,11 @@ export function toggleAutoGlobalKeyframe() {
 }
 
 export function syncSlidersToPlayhead() {
-  if (!getSelectedFxSegment() && Array.isArray(state.globalKeyframes) && state.globalKeyframes.length > 0) {
+  const seg = getSelectedFxSegment();
+  const ramp = !seg ? getSelectedFxRamp() : null;
+  if (ramp) {
+    syncHooksUI(getActiveTargetHooks());
+  } else if (!seg && Array.isArray(state.globalKeyframes) && state.globalKeyframes.length > 0) {
     syncHooksUI(interpolateGlobalKeyframes(state.playheadSec));
   }
   updateGlobalKeyframeDiamondsActive();
@@ -513,6 +734,38 @@ export function syncSlidersToPlayhead() {
 export function addOrUpdateGlobalKeyframe() {
   const dur = Math.max(0, totalDuration());
   const t = round2(clamp(state.playheadSec, 0, dur));
+  const ramp = getSelectedFxRamp();
+  if (ramp) {
+    if (!Array.isArray(ramp.hooks)) ramp.hooks = [];
+    if (!Array.isArray(ramp.keyframes)) ramp.keyframes = [];
+    pushHistory();
+    const interp = interpolateFxRamp(ramp, t);
+    let kf = ramp.keyframes.find((k) => Math.abs(k.t - t) <= 0.05);
+    if (kf) {
+      if (!kf.values) kf.values = {};
+      for (const hk of ramp.hooks) {
+        kf.values[hk] = Number(interp[hk] ?? kf.values[hk] ?? 0);
+      }
+    } else {
+      const values = {};
+      for (const hk of ramp.hooks) {
+        values[hk] = Number(interp[hk] ?? 0);
+      }
+      kf = {
+        t,
+        ease: normalizeEase(state.defaultGlobalEase),
+        values,
+      };
+      ramp.keyframes.push(kf);
+      sortKeyframes(ramp.keyframes);
+    }
+    state.selectedKeyframe = { kind: "ramp", rampId: ramp.id, t: kf.t };
+    emit("render:fxTrack");
+    syncSlidersToPlayhead();
+    emit("render:preview");
+    scheduleAutosave();
+    return;
+  }
   pushHistory();
   const baseHooks = state.globalKeyframes.length === 0 ? state.globalHooks : interpolateGlobalKeyframes(t);
   const kf = upsertGlobalKeyframeAt(t, baseHooks);
@@ -529,6 +782,28 @@ export function addOrUpdateGlobalKeyframe() {
 }
 
 export function deleteGlobalKeyframeAtPlayhead() {
+  const ramp = getSelectedFxRamp();
+  if (ramp) {
+    if (!Array.isArray(ramp.keyframes) || ramp.keyframes.length === 0) return;
+    const idx = ramp.keyframes.findIndex((k) => Math.abs(k.t - state.playheadSec) <= 0.05);
+    if (idx < 0) return;
+    pushHistory();
+    ramp.keyframes.splice(idx, 1);
+    if (
+      state.selectedKeyframe &&
+      state.selectedKeyframe.kind === "ramp" &&
+      state.selectedKeyframe.rampId === ramp.id &&
+      Math.abs(state.selectedKeyframe.t - state.playheadSec) <= 0.05
+    ) {
+      state.selectedKeyframe = null;
+    }
+    syncSlidersToPlayhead();
+    emit("render:fxTrack");
+    updateGlobalKeyframeControlsState();
+    emit("render:preview");
+    scheduleAutosave();
+    return;
+  }
   if (!Array.isArray(state.globalKeyframes) || state.globalKeyframes.length === 0) return;
   const idx = state.globalKeyframes.findIndex((k) => Math.abs(k.t - state.playheadSec) <= 0.05);
   if (idx < 0) return;
@@ -546,8 +821,11 @@ export function deleteGlobalKeyframeAtPlayhead() {
 }
 
 export function jumpToGlobalKeyframe(dir) {
-  if (!Array.isArray(state.globalKeyframes) || state.globalKeyframes.length === 0) return false;
-  const kfs = state.globalKeyframes;
+  const ramp = getSelectedFxRamp();
+  const kfs = ramp
+    ? (Array.isArray(ramp.keyframes) ? ramp.keyframes : [])
+    : (Array.isArray(state.globalKeyframes) ? state.globalKeyframes : []);
+  if (kfs.length === 0) return false;
   let target = null;
   if (dir < 0) {
     for (let i = kfs.length - 1; i >= 0; i--) {
@@ -575,6 +853,7 @@ export function jumpToGlobalKeyframe(dir) {
 
 export function loadHooksIntoUI(hooks, forceDisable = false) {
   const seg = getSelectedFxSegment();
+  const ramp = !seg ? getSelectedFxRamp() : null;
   const src = cloneHooks(hooks);
   let uiHooks = src;
   if (seg) {
@@ -582,6 +861,34 @@ export function loadHooksIntoUI(hooks, forceDisable = false) {
     for (const cfg of HOOK_DEFS) {
       seg.hooks[cfg.key] = src[cfg.key];
     }
+  } else if (ramp) {
+    if (!Array.isArray(ramp.hooks)) ramp.hooks = [];
+    if (!Array.isArray(ramp.keyframes)) ramp.keyframes = [];
+    const dur = Math.max(0, totalDuration());
+    const t = round2(clamp(state.playheadSec, 0, dur));
+    let kf = ramp.keyframes.find((k) => Math.abs(k.t - t) <= 0.05);
+    if (kf) {
+      if (!kf.values) kf.values = {};
+      for (const hk of ramp.hooks) {
+        kf.values[hk] = Number(src[hk] ?? 0);
+      }
+    } else if (state.autoGlobalKeyframe && ramp.hooks.length > 0) {
+      const values = {};
+      for (const hk of ramp.hooks) {
+        values[hk] = Number(src[hk] ?? 0);
+      }
+      kf = {
+        t,
+        ease: normalizeEase(state.defaultGlobalEase),
+        values,
+      };
+      ramp.keyframes.push(kf);
+      sortKeyframes(ramp.keyframes);
+      state.selectedKeyframe = { kind: "ramp", rampId: ramp.id, t: kf.t };
+    } else {
+      showMissingKeyframeToast();
+    }
+    uiHooks = Object.assign(createDefaultHooks(1.0), interpolateFxRamp(ramp, state.playheadSec));
   } else if (Array.isArray(state.globalKeyframes) && state.globalKeyframes.length >= 1) {
     const dur = Math.max(0, totalDuration());
     const t = round2(clamp(state.playheadSec, 0, dur));
@@ -683,7 +990,7 @@ export function renderHookCards() {
       emit("render:preview");
     });
     intensityInput.addEventListener("dblclick", () => {
-      if (!canEditHooksAtPlayhead()) return;
+      if (!canEditHooksAtPlayhead() || getSelectedFxRamp()) return;
       pushHistory();
       setHookSliderValue("intensity", 1.0);
       applySingleHookEdit("intensity", 1.0);
@@ -714,11 +1021,23 @@ export function renderHookCards() {
       label.appendChild(tag);
     }
 
+    const clusterBtn = document.createElement("button");
+    clusterBtn.type = "button";
+    clusterBtn.className = "hook-cluster-btn";
+    clusterBtn.dataset.hookCluster = cfg.key;
+    clusterBtn.title = "Include/exclude hook in selected ramp cluster";
+    clusterBtn.textContent = "+";
+    clusterBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleHookInSelectedRamp(cfg.key);
+    });
+
     const out = document.createElement("output");
     out.id = `val-${cfg.key}`;
     out.textContent = "0.00";
 
-    top.append(label, out);
+    top.append(label, clusterBtn, out);
 
     const input = document.createElement("input");
     input.type = "range";
@@ -753,7 +1072,7 @@ export function renderHookCards() {
     });
 
     input.addEventListener("dblclick", () => {
-      if (!canEditHooksAtPlayhead()) return;
+      if (!canEditHooksAtPlayhead(cfg.key)) return;
       pushHistory();
       setHookSliderValue(cfg.key, 0);
       applySingleHookEdit(cfg.key, 0);
@@ -889,25 +1208,43 @@ export const buildHookSliders = renderHookCards;
 
 export function updateHooksTargetUI() {
   const seg = getSelectedFxSegment();
+  const ramp = !seg ? getSelectedFxRamp() : null;
   const badge = el("hooks-target-badge");
   const doneBtn = el("hooks-done-btn");
   const globalBtn = el("nle-global-btn");
+  const grid = el("hook-sliders");
 
   if (seg) {
     const idx = state.segments.slice().sort((a, b) => a.start - b.start).findIndex((s) => s.id === seg.id) + 1;
     if (badge) {
       badge.textContent = `FX Seg #${idx}`;
       badge.classList.add("segment-mode");
+      badge.style.borderColor = "";
+      badge.style.color = "";
     }
     if (doneBtn) doneBtn.classList.remove("hidden");
     if (globalBtn) globalBtn.classList.remove("active");
+    if (grid) grid.classList.remove("ramp-cluster-mode");
+  } else if (ramp) {
+    if (badge) {
+      badge.textContent = ramp.name;
+      badge.classList.add("segment-mode");
+      badge.style.borderColor = ramp.color || "";
+      badge.style.color = ramp.color || "";
+    }
+    if (doneBtn) doneBtn.classList.remove("hidden");
+    if (globalBtn) globalBtn.classList.remove("active");
+    if (grid) grid.classList.add("ramp-cluster-mode");
   } else {
     if (badge) {
       badge.textContent = "Global";
       badge.classList.remove("segment-mode");
+      badge.style.borderColor = "";
+      badge.style.color = "";
     }
     if (doneBtn) doneBtn.classList.add("hidden");
     if (globalBtn) globalBtn.classList.add("active");
+    if (grid) grid.classList.remove("ramp-cluster-mode");
   }
   updateHooksEditability();
 }
@@ -998,6 +1335,14 @@ export function getEffectiveHooksAtTime(t) {
     Array.isArray(state.globalKeyframes) && state.globalKeyframes.length >= 1
       ? cloneHooks(interpolateGlobalKeyframes(t))
       : cloneHooks(state.globalHooks);
+
+  for (const ramp of state.fxRamps || []) {
+    if (!ramp || !ramp.enabled || !Array.isArray(ramp.keyframes) || ramp.keyframes.length === 0) continue;
+    const rv = interpolateFxRamp(ramp, t);
+    for (const k of ramp.hooks || []) {
+      out[k] = Math.max(Number(out[k]) || 0, Number(rv[k]) || 0);
+    }
+  }
 
   const matching = (state.segments || []).filter((s) => t >= s.start && t <= s.end);
   if (matching.some((s) => s.mode === "none")) {
