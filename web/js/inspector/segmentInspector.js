@@ -369,6 +369,12 @@ export function openFxDurationModal(target) {
 export function closeFxDurationModal() {
   pendingFxTarget = null;
   const modal = el("fx-duration-modal");
+  if (
+    document.activeElement instanceof HTMLElement &&
+    (modal?.contains(document.activeElement) || document.activeElement.id === "fx-dur-input")
+  ) {
+    document.activeElement.blur();
+  }
   if (modal) modal.classList.add("hidden");
 }
 

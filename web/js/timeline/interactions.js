@@ -1222,16 +1222,16 @@ export function setupTimelineInteractions() {
     }
   });
   document.addEventListener("click", (e) => {
-    const btn = e.target instanceof Element
-      ? e.target.closest("#editor-view button, .nle-toolbar button, .nle-track-labels button, .fx-kf-bar button, .hooks-toolbar button")
-      : null;
-    if (btn) btn.blur();
+    const btn = e.target instanceof Element ? e.target.closest("button") : null;
+    if (btn && !btn.closest(".modal-backdrop:not(.hidden)")) {
+      btn.blur();
+    }
   });
   document.addEventListener("change", (e) => {
     const target = e.target;
     if (
       (target instanceof HTMLSelectElement || (target instanceof HTMLInputElement && target.type === "range")) &&
-      target.closest("#editor-view")
+      !target.closest(".modal-backdrop:not(.hidden)")
     ) {
       target.blur();
     }

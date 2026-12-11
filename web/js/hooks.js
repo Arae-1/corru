@@ -801,7 +801,21 @@ export function deleteGlobalKeyframeAtPlayhead() {
 }
 
 export function jumpToGlobalKeyframe(dir) {
-  const target = getActiveKeyframeTarget();
+  let target = getActiveKeyframeTarget();
+  if (target && target.kind === "fx" && target.kfs.length === 0) {
+    const track = getActiveFxTrack();
+    if (track && Array.isArray(track.keyframes) && track.keyframes.length > 0) {
+      target = {
+        kind: "fx-track",
+        track,
+        kfs: track.keyframes,
+        toLocal: (t) => t,
+        toTimeline: (lt) => lt,
+        minT: 0,
+        maxT: totalDuration(),
+      };
+    }
+  }
   const kfs = target ? target.kfs : [];
   if (kfs.length === 0) return false;
   const localT = target.toLocal(state.playheadSec);

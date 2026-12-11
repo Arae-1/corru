@@ -570,17 +570,19 @@ export function setupKeyboardShortcuts() {
       if (!combo) return;
 
       const target = e.target;
-      const tag = target && target.tagName ? target.tagName.toUpperCase() : "";
+      const isHiddenTarget = Boolean(target && target.closest?.(".hidden"));
+      const tag = !isHiddenTarget && target && target.tagName ? target.tagName.toUpperCase() : "";
       const inputType = tag === "INPUT" ? String(target.type || "text").toLowerCase() : "";
       const isRangeInput = tag === "INPUT" && inputType === "range";
       const isArrowKey =
         e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown";
       if (isRangeInput && isArrowKey) return;
       const isTextInput =
-        tag === "TEXTAREA" ||
-        (tag === "INPUT" && TEXT_INPUT_TYPES.has(inputType)) ||
-        Boolean(target && target.isContentEditable);
-      const isBlockedControl = isTextInput || tag === "SELECT";
+        !isHiddenTarget &&
+        (tag === "TEXTAREA" ||
+          (tag === "INPUT" && TEXT_INPUT_TYPES.has(inputType)) ||
+          Boolean(target && target.isContentEditable));
+      const isBlockedControl = !isHiddenTarget && (isTextInput || tag === "SELECT");
 
       if (isBlockedControl) {
         const allowCtrlEnter = combo === "Ctrl+Enter";
