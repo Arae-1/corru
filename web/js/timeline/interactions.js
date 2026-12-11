@@ -781,36 +781,82 @@ export function duplicateSelected() {
   emit("render:all");
 }
 
-export function deleteSelected(ripple = false) {
-  if (state.selectedKeyframe) {
-    const sk = state.selectedKeyframe;
-    if (sk.kind === "global" && Array.isArray(state.globalKeyframes)) {
-      const idx = state.globalKeyframes.findIndex((k) => Math.abs(k.t - sk.t) <= 0.02);
-      if (idx >= 0) {
-        pushHistory();
-        state.globalKeyframes.splice(idx, 1);
-        state.selectedKeyframe = null;
-        if (state.globalKeyframes.length === 0) {
-          if (!getSelectedFxSegment()) syncHooksUI(state.globalHooks);
-        } else {
-          syncSlidersToPlayhead();
-        }
-        emit("render:all");
-        return;
-      }
-    } else if (sk.kind === "v2") {
-      const clip = state.v2.find((c) => c.id === sk.v2Id);
-      const kfs = clip && Array.isArray(clip.keyframes) ? clip.keyframes : [];
-      const idx = kfs.findIndex((k) => Math.abs(k.t - sk.t) <= 0.02);
-      if (idx >= 0) {
-        pushHistory();
-        kfs.splice(idx, 1);
-        state.selectedKeyframe = null;
-        emit("render:all");
-        return;
-      }
+let lastPointerX = null;
+let lastPointerY = null;
+
+function getHoveredKeyframe() {
+  if (lastPointerX === null || lastPointerY === null) return null;
+  const hit = document.elementFromPoint(lastPointerX, lastPointerY);
+  const kfEl = hit?.closest?.(".fx-kf-diamond, .v2-kf-diamond");
+  if (!kfEl) return null;
+  if (kfEl.classList.contains("fx-kf-diamond")) {
+    const t = Number(kfEl.dataset.kfT);
+    return Number.isFinite(t) ? { kind: "global", t, v2Id: null } : null;
+  }
+  const t = Number(kfEl.dataset.v2KfT);
+  const v2Id = Number(kfEl.dataset.v2Id);
+  return Number.isFinite(t) && Number.isFinite(v2Id) ? { kind: "v2", t, v2Id } : null;
+}
+
+function clearSelectedKeyframe() {
+  if (!state.selectedKeyframe) return;
+  state.selectedKeyframe = null;
+  document.querySelectorAll(".selected-kf").forEach((n) => n.classList.remove("selected-kf"));
+}
+
+function deleteKeyframeRef(ref) {
+  if (!ref) return false;
+  if (ref.kind === "global" && Array.isArray(state.globalKeyframes)) {
+    const idx = state.globalKeyframes.findIndex((k) => Math.abs(k.t - ref.t) <= 0.02);
+    if (idx < 0) return false;
+    pushHistory();
+    state.globalKeyframes.splice(idx, 1);
+    if (
+      state.selectedKeyframe &&
+      state.selectedKeyframe.kind === "global" &&
+      Math.abs(state.selectedKeyframe.t - ref.t) <= 0.02
+    ) {
+      state.selectedKeyframe = null;
     }
+    if (state.globalKeyframes.length === 0) {
+      if (!getSelectedFxSegment()) syncHooksUI(state.globalHooks);
+    } else {
+      syncSlidersToPlayhead();
+    }
+    emit("render:all");
+    return true;
+  }
+  if (ref.kind === "v2") {
+    const clip = state.v2.find((c) => c.id === ref.v2Id);
+    const kfs = clip && Array.isArray(clip.keyframes) ? clip.keyframes : [];
+    const idx = kfs.findIndex((k) => Math.abs(k.t - ref.t) <= 0.02);
+    if (idx < 0) return false;
+    pushHistory();
+    kfs.splice(idx, 1);
+    if (
+      state.selectedKeyframe &&
+      state.selectedKeyframe.kind === "v2" &&
+      state.selectedKeyframe.v2Id === ref.v2Id &&
+      Math.abs(state.selectedKeyframe.t - ref.t) <= 0.02
+    ) {
+      state.selectedKeyframe = null;
+    }
+    emit("render:all");
+    return true;
+  }
+  return false;
+}
+
+export function deleteSelected(ripple = false) {
+  const hovered = getHoveredKeyframe();
+  if (hovered && deleteKeyframeRef(hovered)) {
+    return;
+  }
+
+  if (state.selectedKeyframe) {
+    const deleted = deleteKeyframeRef(state.selectedKeyframe);
     state.selectedKeyframe = null;
+    if (deleted) return;
   }
 
   const { type, id } = state.selection;
@@ -922,6 +968,7 @@ export function setupTimelineInteractions() {
     );
     ruler.addEventListener("mousedown", (e) => {
       if (e.button !== 0) return;
+      clearSelectedKeyframe();
       const tracksInner = el("nle-tracks-inner");
       const rect = tracksInner ? tracksInner.getBoundingClientRect() : { left: 0, width: 1 };
       const dur = getTimelineDuration();
@@ -964,6 +1011,15 @@ export function setupTimelineInteractions() {
   // Event delegation on #nle-tracks-inner for all clips, handles, seams, and diamonds
   const tracksInner = el("nle-tracks-inner");
   if (tracksInner) {
+    tracksInner.addEventListener("mousemove", (e) => {
+      lastPointerX = e.clientX;
+      lastPointerY = e.clientY;
+    });
+    tracksInner.addEventListener("mouseleave", () => {
+      lastPointerX = null;
+      lastPointerY = null;
+    });
+
     tracksInner.addEventListener("mousedown", (e) => {
       if (e.button !== 0) return;
 
@@ -1066,6 +1122,7 @@ export function setupTimelineInteractions() {
 
       const trackEl = e.target.closest("#nle-v2-track, #nle-v1-track, #nle-a1-track, #nle-a2-track, #nle-a3-track, #nle-fx-track, #nle-gfx-track");
       if (trackEl) {
+        clearSelectedKeyframe();
         state.lastClickedTrack = trackEl.id.replace(/^nle-/, "").replace(/-track$/, "");
       }
     });

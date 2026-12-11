@@ -67,6 +67,15 @@ let sliderDragPushed = false;
 let hooksDirtyWhileHidden = false;
 let helpSearchQuery = "";
 let helpHookCategory = "all";
+let lastKfMissingToastMs = 0;
+
+function showMissingKeyframeToast() {
+  const now = Date.now();
+  if (now - lastKfMissingToastMs >= 2500) {
+    lastKfMissingToastMs = now;
+    showToast("Move playhead to a keyframe or press K to add one");
+  }
+}
 
 function normalizeHookDef(raw) {
   const category = String(raw?.category || raw?.group || "video");
@@ -376,24 +385,20 @@ export function applySingleHookEdit(key, value) {
     emit("render:fxInspector");
     return;
   }
-  state.globalHooks[key] = value;
   if (Array.isArray(state.globalKeyframes) && state.globalKeyframes.length >= 1) {
     const dur = Math.max(0, totalDuration());
     const t = round2(clamp(state.playheadSec, 0, dur));
-    let kf = state.globalKeyframes.find((k) => Math.abs(k.t - t) <= 0.05);
+    const kf = state.globalKeyframes.find((k) => Math.abs(k.t - t) <= 0.05);
     if (!kf) {
-      kf = {
-        t,
-        ease: normalizeEase(state.defaultGlobalEase),
-        hooks: cloneHooks(interpolateGlobalKeyframes(t)),
-      };
-      state.globalKeyframes.push(kf);
-      sortKeyframes(state.globalKeyframes);
+      showMissingKeyframeToast();
+      return;
     }
     kf.hooks[key] = value;
     emit("render:fxTrack");
     updateGlobalKeyframeControlsState();
+    return;
   }
+  state.globalHooks[key] = value;
 }
 
 export function updateGlobalKeyframeDiamondsActive() {
@@ -455,7 +460,8 @@ export function addOrUpdateGlobalKeyframe() {
   const t = round2(clamp(state.playheadSec, 0, dur));
   pushHistory();
   const baseHooks = state.globalKeyframes.length === 0 ? state.globalHooks : interpolateGlobalKeyframes(t);
-  upsertGlobalKeyframeAt(t, baseHooks);
+  const kf = upsertGlobalKeyframeAt(t, baseHooks);
+  state.selectedKeyframe = { kind: "global", t: kf.t, v2Id: null };
   if (state.selection.type === "fx") {
     state.selection = { type: null, id: null };
     updateHooksTargetUI();
@@ -515,21 +521,29 @@ export function jumpToGlobalKeyframe(dir) {
 export function loadHooksIntoUI(hooks, forceDisable = false) {
   const seg = getSelectedFxSegment();
   const src = cloneHooks(hooks);
+  let uiHooks = src;
   if (seg) {
     seg.hooks.intensity = src.intensity;
     for (const cfg of HOOK_DEFS) {
       seg.hooks[cfg.key] = src[cfg.key];
+    }
+  } else if (Array.isArray(state.globalKeyframes) && state.globalKeyframes.length >= 1) {
+    const dur = Math.max(0, totalDuration());
+    const t = round2(clamp(state.playheadSec, 0, dur));
+    const kf = state.globalKeyframes.find((k) => Math.abs(k.t - t) <= 0.05);
+    if (kf) {
+      kf.hooks = cloneHooks(src);
+    } else {
+      showMissingKeyframeToast();
+      uiHooks = interpolateGlobalKeyframes(state.playheadSec);
     }
   } else {
     state.globalHooks.intensity = src.intensity;
     for (const cfg of HOOK_DEFS) {
       state.globalHooks[cfg.key] = src[cfg.key];
     }
-    if (Array.isArray(state.globalKeyframes) && state.globalKeyframes.length >= 1) {
-      upsertGlobalKeyframeAt(state.playheadSec, src);
-    }
   }
-  syncHooksUI(src, { forceDisable });
+  syncHooksUI(uiHooks, { forceDisable });
   emit("render:fxTrack");
   emit("render:fxInspector");
   updateGlobalKeyframeControlsState();
