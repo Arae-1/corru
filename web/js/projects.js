@@ -179,12 +179,6 @@ export function renderMediaBin() {
       if (e.target.closest("button")) return;
       state.selectedMediaPath = item.path;
       updateMediaBinSelectionInPlace(list);
-      const vid = el("source-video");
-      const meta = el("source-meta");
-      if (vid && item.url) {
-        vid.src = item.url;
-        if (meta) meta.textContent = `${item.name} \u00B7 ${(item.duration || 0).toFixed(2)}s`;
-      }
     });
 
     const top = document.createElement("div");
