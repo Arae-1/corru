@@ -1398,6 +1398,7 @@ input[type="range"]:disabled {
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: none;
   scrollbar-width: none;
   background: var(--bg-panel);
   border-right: 1px solid var(--seam);
@@ -1441,6 +1442,7 @@ input[type="range"]:disabled {
 .nle-label-gfx {
   color: var(--track-gfx);
   gap: 2px;
+  white-space: nowrap;
 }
 
 .gfx-label-btns {
@@ -1579,6 +1581,7 @@ input[type="range"]:disabled {
   min-height: 0;
   overflow-x: auto;
   overflow-y: auto;
+  overscroll-behavior: none;
 }
 
 .nle-tracks-inner {

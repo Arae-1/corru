@@ -936,15 +936,21 @@ export function setupTimelineInteractions() {
     let syncingScroll = false;
     scrollEl.addEventListener("scroll", () => {
       if (syncingScroll) return;
+      if (Math.abs(labelsEl.scrollTop - scrollEl.scrollTop) < 1) return;
       syncingScroll = true;
       labelsEl.scrollTop = scrollEl.scrollTop;
-      syncingScroll = false;
+      requestAnimationFrame(() => {
+        syncingScroll = false;
+      });
     });
     labelsEl.addEventListener("scroll", () => {
       if (syncingScroll) return;
+      if (Math.abs(scrollEl.scrollTop - labelsEl.scrollTop) < 1) return;
       syncingScroll = true;
       scrollEl.scrollTop = labelsEl.scrollTop;
-      syncingScroll = false;
+      requestAnimationFrame(() => {
+        syncingScroll = false;
+      });
     });
   }
 
