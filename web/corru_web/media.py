@@ -16,6 +16,7 @@ from typing import Any, Callable
 from .config import (
     AUDIO_EXTS,
     FFMPEG_TIME_RE,
+    IMAGE_EXTS,
     MEDIA_EXTS,
     REPO_ROOT,
     SAMPLES_DIR,
@@ -387,6 +388,7 @@ def extract_media_details(path: Path) -> dict[str, Any]:
         "dur": dur,
         "has_video": has_video,
         "has_audio": has_audio,
+        "is_image": path.suffix.lower() in IMAGE_EXTS,
         "fps": fps,
         "pix_fmt": str(pix_fmt) if pix_fmt else None,
     }
@@ -443,8 +445,8 @@ def list_inputs() -> list[dict[str, Any]]:
                 "path": rel,
                 "url": f"/{rel}",
                 "size": path.stat().st_size,
-                "duration": get_media_duration(path),
-                "media_type": "audio" if ext in AUDIO_EXTS else "video",
+                "duration": 3.0 if ext in IMAGE_EXTS else get_media_duration(path),
+                "media_type": "image" if ext in IMAGE_EXTS else ("audio" if ext in AUDIO_EXTS else "video"),
             }
         )
     return items

@@ -37,6 +37,7 @@ export function openMediaPreviewModal(item) {
   }
   const vid = el("media-preview-video");
   const aud = el("media-preview-audio");
+  const img = el("media-preview-image");
   if (vid) {
     vid.pause();
     vid.removeAttribute("src");
@@ -47,9 +48,32 @@ export function openMediaPreviewModal(item) {
     aud.removeAttribute("src");
     aud.load();
   }
+  if (img) {
+    img.removeAttribute("src");
+    img.alt = "";
+  }
   const isAudio = item.media_type === "audio";
-  if (isAudio) {
+  const isImage = item.media_type === "image";
+  if (isImage) {
     if (vid) vid.classList.add("hidden");
+    if (aud) aud.classList.add("hidden");
+    let imgEl = img;
+    if (!imgEl) {
+      const body = modal.querySelector(".media-preview-body");
+      if (body) {
+        imgEl = document.createElement("img");
+        imgEl.id = "media-preview-image";
+        body.appendChild(imgEl);
+      }
+    }
+    if (imgEl) {
+      imgEl.classList.remove("hidden");
+      imgEl.alt = item.name || "";
+      if (item.url) imgEl.src = item.url;
+    }
+  } else if (isAudio) {
+    if (vid) vid.classList.add("hidden");
+    if (img) img.classList.add("hidden");
     if (aud) {
       aud.classList.remove("hidden");
       if (item.url) {
@@ -59,6 +83,7 @@ export function openMediaPreviewModal(item) {
     }
   } else {
     if (aud) aud.classList.add("hidden");
+    if (img) img.classList.add("hidden");
     if (vid) {
       vid.classList.remove("hidden");
       if (item.url) {
@@ -75,6 +100,7 @@ export function closeMediaPreviewModal() {
   if (!modal) return;
   const vid = el("media-preview-video");
   const aud = el("media-preview-audio");
+  const img = el("media-preview-image");
   if (vid) {
     vid.pause();
     vid.removeAttribute("src");
@@ -84,6 +110,11 @@ export function closeMediaPreviewModal() {
     aud.pause();
     aud.removeAttribute("src");
     aud.load();
+  }
+  if (img) {
+    img.removeAttribute("src");
+    img.alt = "";
+    img.classList.add("hidden");
   }
   modal.classList.add("hidden");
   previewMediaItem = null;
@@ -168,6 +199,7 @@ export function renderMediaBin() {
         path: item.path,
         name: item.name || item.path.split("/").pop(),
         duration: Math.max(MIN_CLIP_LEN, Number(item.duration) || 3.0),
+        mediaType: item.media_type || "video",
       };
     });
     row.addEventListener("dragend", () => {
@@ -189,6 +221,12 @@ export function renderMediaBin() {
       typeBadge.className = "media-bin-badge";
       typeBadge.textContent = "\u266A";
       typeBadge.title = "Audio";
+      top.append(typeBadge);
+    } else if (item.media_type === "image") {
+      const typeBadge = document.createElement("span");
+      typeBadge.className = "media-bin-badge is-image";
+      typeBadge.textContent = "IMG";
+      typeBadge.title = "Image";
       top.append(typeBadge);
     }
 
@@ -315,7 +353,9 @@ export async function uploadFiles(files, targetTrack = null, dropTime = 0) {
     let nextDropTime = dropTime;
 
     for (const data of uploaded) {
-      const probedDur = Number(data.probe && data.probe.format && data.probe.format.duration) || 0;
+      const probedDur = data.media_type === "image"
+        ? 3.0
+        : (Number(data.probe && data.probe.format && data.probe.format.duration) || 0);
       if (targetTrack === "v2") {
         emit("clip:addV2", { path: data.path, timelineStart: nextDropTime, duration: probedDur });
         nextDropTime += Math.max(MIN_CLIP_LEN, probedDur || 3.0);

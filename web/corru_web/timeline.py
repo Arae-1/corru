@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 import subprocess
 from typing import Any, Callable
 
-from .config import HOOK_FIELDS, SYSTEM_FFMPEG, apply_ease, resolve_sample_path
+from .config import HOOK_FIELDS, IMAGE_EXTS, SYSTEM_FFMPEG, apply_ease, resolve_sample_path
 from .media import extract_media_details, run_ffmpeg_streaming
 
 NLE_BLEND_MODES = frozenset(
@@ -129,6 +130,12 @@ def _build_keyframe_spans(
         if kfs[-1][0] < end_dur - 1e-4:
             spans.append((kfs[-1][0], end_dur, kfs[-1][1], kfs[-1][1], "linear"))
     return spans
+
+
+def _fmt_sec(v: float) -> str:
+    """Format a timestamp in seconds with up to 6 decimal places without trailing zeros."""
+    s = f"{v:.6f}".rstrip("0").rstrip(".")
+    return "0" if s in ("", "-0") else s
 
 
 def serialize_segments(
@@ -274,7 +281,7 @@ def serialize_segments(
 
     if not raw_kfs and not active_ramps and not active_fx_tracks:
         explicit_segs.sort(key=lambda item: item[0])
-        return ";".join(f"{s:g}-{e:g}:{body}" for s, e, body in explicit_segs)
+        return ";".join(f"{_fmt_sec(s)}-{_fmt_sec(e)}:{body}" for s, e, body in explicit_segs)
 
     end_dur = float(total_dur) if total_dur and total_dur > 0.0 else 0.0
     if end_dur <= 0.0:
@@ -290,7 +297,7 @@ def serialize_segments(
             body = serialize_ramp_hooks(ha, hb)
             if body != "none" and ez != "linear":
                 body = f"ease={ez},{body}"
-            combined.append((a, f"{a:g}-{b:g}:{body}"))
+            combined.append((a, f"{_fmt_sec(a)}-{_fmt_sec(b)}:{body}"))
 
     for ramp_hooks, ramp_kfs in active_ramps:
         for a, b, ha, hb, ez in _build_keyframe_spans(ramp_kfs, end_dur):
@@ -300,7 +307,7 @@ def serialize_segments(
                     continue
                 if ez != "linear":
                     body = f"ease={ez},{body}"
-                combined.append((a, f"{a:g}-{b:g}:{body}"))
+                combined.append((a, f"{_fmt_sec(a)}-{_fmt_sec(b)}:{body}"))
 
     for track_kfs in active_fx_tracks:
         for a, b, ha, hb, ez in _build_keyframe_spans(track_kfs, end_dur):
@@ -309,10 +316,10 @@ def serialize_segments(
                 if body and body != "none":
                     if ez != "linear":
                         body = f"ease={ez},{body}"
-                    combined.append((a, f"{a:g}-{b:g}:{body}"))
+                    combined.append((a, f"{_fmt_sec(a)}-{_fmt_sec(b)}:{body}"))
 
     for s, e, body in explicit_segs:
-        combined.append((s, f"{s:g}-{e:g}:{body}"))
+        combined.append((s, f"{_fmt_sec(s)}-{_fmt_sec(e)}:{body}"))
     combined.sort(key=lambda item: item[0])
     return ";".join(part for _, part in combined)
 
@@ -441,6 +448,57 @@ def atempo_chain(speed: float) -> str:
     return ",".join(parts)
 
 
+def _parse_crash_fields(label: str, item: dict[str, Any]) -> dict[str, Any]:
+    """Parse and clamp crash-loop fields for V1 and audio-track clips."""
+    try:
+        crash_dur_raw = float(item["crash_dur"]) if item.get("crash_dur") is not None else 0.0
+        crash_frag_raw = float(item["crash_frag_ms"]) if item.get("crash_frag_ms") is not None else 25.0
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid {label} crash_dur/crash_frag_ms: {exc}") from exc
+
+    crash_dur = max(0.0, min(30.0, crash_dur_raw))
+    crash_frag_ms = max(1.0, min(200.0, crash_frag_raw))
+    raw_mode = str(item.get("crash_mode") or "both").strip().lower()
+    crash_mode = raw_mode if raw_mode in ("both", "video", "audio") else "both"
+    return {
+        "crash_dur": crash_dur,
+        "crash_frag_ms": crash_frag_ms,
+        "crash_mode": crash_mode,
+    }
+
+
+def _build_crash_audio_chain(
+    inp_idx: int,
+    in_s: float,
+    frag_s: float,
+    crash_dur: float,
+    volume: float,
+    earrape: float = 0.0,
+    timeline_start: float = 0.0,
+) -> str:
+    """Build an FFmpeg crash-loop audio chain that loops a short fragment for crash_dur."""
+    frag_s = max(0.001, float(frag_s))
+    n_aloops = max(1, math.ceil(crash_dur / frag_s))
+    chain = (
+        f"[{inp_idx}:a]atrim=start={in_s:.6f}:duration={frag_s:.6f},asetpts=PTS-STARTPTS,"
+        f"aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+    )
+    earrape_val = max(0.0, min(100.0, float(earrape or 0.0)))
+    if earrape_val > 0.0:
+        chain += f",volume={earrape_val:.4f},asoftclip=type=hard:threshold=1:output=1"
+    if abs(volume - 1.0) > 1e-4:
+        chain += f",volume={volume:.6f}"
+    chain += (
+        f",apad,atrim=0:{frag_s:.6f},asetpts=PTS-STARTPTS,"
+        f"aloop=loop={n_aloops - 1}:size=2147483647:start=0,atrim=0:{crash_dur:.6f},asetpts=N/SR/TB"
+    )
+    if timeline_start > 0.001:
+        delay_ms = int(round(timeline_start * 1000.0))
+        if delay_ms > 0:
+            chain += f",adelay={delay_ms}|{delay_ms}"
+    return chain
+
+
 def build_audio_prep_chain(
     inp_idx: int,
     in_s: float,
@@ -461,7 +519,7 @@ def build_audio_prep_chain(
     atempo = atempo_chain(speed)
     if atempo:
         chain += f",{atempo}"
-    earrape_val = max(0.0, min(30.0, float(earrape or 0.0)))
+    earrape_val = max(0.0, min(100.0, float(earrape or 0.0)))
     if earrape_val > 0.0:
         chain += f",volume={earrape_val:.4f},asoftclip=type=hard:threshold=1:output=1"
     if abs(volume - 1.0) > 1e-4:
@@ -495,6 +553,7 @@ def is_nle_fast_path(
     t_start = c.get("timeline_start")
     return (
         (t_start is None or t_start <= 0.02)
+        and not c.get("is_image")
         and c.get("has_video", True)
         and c["in_sec"] <= 0.01
         and c["out_sec"] >= c["dur"] - 0.01
@@ -507,6 +566,7 @@ def is_nle_fast_path(
         and not c["mute"]
         and abs(c["volume"] - 1.0) <= 1e-4
         and float(c.get("earrape", 0.0) or 0.0) <= 0.0
+        and float(c.get("crash_dur", 0.0) or 0.0) <= 0.0
     )
 
 
@@ -524,14 +584,21 @@ def parse_base_clip(label: str, item: Any) -> dict[str, Any]:
         details = extract_media_details(clip_path)
     except (subprocess.SubprocessError, ValueError, OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"Failed to probe {label}: {exc}") from exc
+    is_image = bool(item.get("is_image")) or clip_path.suffix.lower() in IMAGE_EXTS
     dur = details["dur"]
-    if dur <= 0.0:
+    if not is_image and dur <= 0.0:
         raise ValueError(f"{label} has invalid duration")
 
     try:
-        in_sec = max(0.0, float(item["in_sec"]) if item.get("in_sec") is not None else 0.0)
-        out_val = item.get("out_sec")
-        out_sec = dur if out_val is None else min(dur, float(out_val))
+        if is_image:
+            in_sec = 0.0
+            out_val = item.get("out_sec")
+            out_sec = max(0.05, min(600.0, float(out_val if out_val is not None else 3.0)))
+            dur = out_sec
+        else:
+            in_sec = max(0.0, float(item["in_sec"]) if item.get("in_sec") is not None else 0.0)
+            out_val = item.get("out_sec")
+            out_sec = dur if out_val is None else min(dur, float(out_val))
         speed_raw = float(item["speed"]) if item.get("speed") is not None else 1.0
         volume_raw = float(item["volume"]) if item.get("volume") is not None else 1.0
         earrape_raw = float(item["earrape"]) if item.get("earrape") is not None else 0.0
@@ -543,6 +610,7 @@ def parse_base_clip(label: str, item: Any) -> dict[str, Any]:
 
     speed = max(0.05, min(16.0, speed_raw))
     seg_dur = out_sec - in_sec
+    has_audio = False if is_image else details["has_audio"]
     min_effective = 0.04
     if seg_dur / speed < min_effective:
         needed_seg = min_effective * speed
@@ -560,8 +628,9 @@ def parse_base_clip(label: str, item: Any) -> dict[str, Any]:
         "width": details["width"],
         "height": details["height"],
         "dur": dur,
+        "is_image": is_image,
         "has_video": details["has_video"],
-        "has_audio": details["has_audio"],
+        "has_audio": has_audio,
         "fps": details["fps"],
         "pix_fmt": details["pix_fmt"],
         "in_sec": in_sec,
@@ -570,7 +639,7 @@ def parse_base_clip(label: str, item: Any) -> dict[str, Any]:
         "speed": speed,
         "reverse": bool(item.get("reverse", False)),
         "volume": max(0.0, min(12.0, volume_raw)),
-        "earrape": max(0.0, min(30.0, earrape_raw)),
+        "earrape": max(0.0, min(100.0, earrape_raw)),
     }
 
 
@@ -585,12 +654,13 @@ def parse_v1_clip(idx: int, item: Any) -> dict[str, Any]:
     except (TypeError, ValueError) as exc:
         raise ValueError(f"Invalid V1 clip {idx} timeline_start/repeat/bloom: {exc}") from exc
 
-    repeat = max(1, min(12, repeat_raw))
+    crash = _parse_crash_fields(f"V1 clip {idx}", item)
+    repeat = max(1, min(250, repeat_raw))
     pingpong = bool(item.get("pingpong", False))
     raw_unit_dur = base["seg_dur"] / base["speed"]
     unit_dur = max(1.0 / 30.0, round(raw_unit_dur * 30.0) / 30.0)
     passes = (2 if pingpong else 1) * repeat
-    effective_dur = unit_dur * passes
+    effective_dur = crash["crash_dur"] if crash["crash_dur"] > 0.0 else unit_dur * passes
     base.update(
         {
             "timeline_start": t_start,
@@ -601,6 +671,7 @@ def parse_v1_clip(idx: int, item: Any) -> dict[str, Any]:
             "mute": bool(item.get("mute", False)),
             "mosh_after": bool(item.get("mosh_after", False)),
             "bloom": max(0.0, min(1.0, bloom_raw)),
+            **crash,
             "effective_dur": effective_dur,
         }
     )
@@ -697,14 +768,24 @@ def parse_audio_clip(track_label: str, idx: int, item: Any) -> dict[str, Any]:
     base = parse_base_clip(f"{track_label} clip {idx}", item)
     try:
         t_start = max(0.0, float(item["timeline_start"]) if item.get("timeline_start") is not None else 0.0)
+        repeat_raw = int(item["repeat"]) if item.get("repeat") is not None else 1
     except (TypeError, ValueError) as exc:
-        raise ValueError(f"Invalid {track_label} clip {idx} timeline_start: {exc}") from exc
+        raise ValueError(f"Invalid {track_label} clip {idx} timeline_start/repeat: {exc}") from exc
 
+    crash = _parse_crash_fields(f"{track_label} clip {idx}", item)
+    repeat = max(1, min(250, repeat_raw))
+    effective_dur = (
+        crash["crash_dur"]
+        if crash["crash_dur"] > 0.0
+        else (base["seg_dur"] * repeat) / base["speed"]
+    )
     base.update(
         {
             "timeline_start": t_start,
+            "repeat": repeat,
             "mute": bool(item.get("mute", False)),
-            "effective_dur": base["seg_dur"] / base["speed"],
+            **crash,
+            "effective_dur": effective_dur,
         }
     )
     return base
@@ -925,6 +1006,13 @@ def concat_sequence_clips(
     return (",".join(cut_specs) if cut_specs else None), None
 
 
+def _image_input_args(path: Path, loop_dur: float) -> list[str]:
+    """Return FFmpeg input arguments for looping an image or animated GIF."""
+    if path.suffix.lower() == ".gif":
+        return ["-ignore_loop", "0", "-t", f"{loop_dur:.6f}", "-i", str(path)]
+    return ["-loop", "1", "-framerate", "30", "-t", f"{loop_dur:.6f}", "-i", str(path)]
+
+
 def build_nle_ffmpeg_command(
     v1: list[dict[str, Any]],
     v2: list[dict[str, Any]],
@@ -997,97 +1085,175 @@ def build_nle_ffmpeg_command(
             v1_concat_inputs.append(f"{gap_v_lbl}{gap_a_lbl}")
             cursor += gap
 
-        cmd.extend(["-i", str(c["path"])])
         in_s = c["in_sec"]
         out_s = c["out_sec"]
         speed = c["speed"]
         repeat = c["repeat"]
         pingpong = c["pingpong"]
-        raw_unit_dur = (out_s - in_s) / speed
-        unit_dur = max(1.0 / 30.0, round(raw_unit_dur * 30.0) / 30.0)
-        passes = (2 if pingpong else 1) * repeat
-        effective_dur = unit_dur * passes
+        crash_dur = float(c.get("crash_dur", 0.0) or 0.0)
+        crash_frag_ms = float(c.get("crash_frag_ms", 25.0) or 25.0)
+        crash_mode = str(c.get("crash_mode") or "both")
+        is_image = bool(c.get("is_image"))
 
-        if c.get("has_video", True):
-            norm = _build_video_norm_filters(
-                c["width"],
-                c["height"],
-                canvas_w,
-                canvas_h,
-                c.get("fps"),
-                c.get("pix_fmt"),
-            )
-            norm_str = f",{','.join(norm)}" if norm else ""
-            v_chain = f"[{inp_idx}:v]trim=start={in_s:.6f}:end={out_s:.6f},setpts=PTS-STARTPTS{norm_str}"
+        if is_image:
+            raw_u = (out_s - in_s) / speed
+            loop_dur = crash_dur if crash_dur > 0.0 else max(1.0 / 30.0, round(raw_u * 30.0) / 30.0)
+            cmd.extend(_image_input_args(c["path"], loop_dur))
         else:
-            seg_dur = out_s - in_s
-            v_chain = (
-                f"color=c=black:s={canvas_w}x{canvas_h}:r=30:d={seg_dur:.6f},"
-                f"format=yuv420p,setsar=1"
-            )
-        if c["reverse"]:
-            v_chain += ",reverse,setpts=PTS-STARTPTS"
-        if abs(speed - 1.0) > 1e-4:
-            v_chain += f",setpts=PTS/{speed:.6f},fps=30"
-        if c["flip_h"]:
-            v_chain += ",hflip"
-        if c["flip_v"]:
-            v_chain += ",vflip"
-        v_chain += f",tpad=stop_mode=clone:stop_duration={unit_dur:.6f},trim=duration={unit_dur:.6f},setpts=PTS-STARTPTS"
-        v_chain += f"[v1v_base_{i}]"
-        filter_parts.append(v_chain)
+            cmd.extend(["-i", str(c["path"])])
 
-        v_unit_lbl = f"[v1v_base_{i}]"
-        if pingpong:
-            filter_parts.append(
-                f"{v_unit_lbl}split=2[v1v_fwd_{i}][v1v_revin_{i}];"
-                f"[v1v_revin_{i}]reverse,setpts=PTS-STARTPTS[v1v_rev_{i}];"
-                f"[v1v_fwd_{i}][v1v_rev_{i}]concat=n=2:v=1:a=0,setpts=N/(30*TB)[v1v_unit_{i}]"
-            )
-            v_unit_lbl = f"[v1v_unit_{i}]"
-
-        v_final_lbl = v_unit_lbl
-        if repeat > 1:
-            split_lbls = "".join(f"[v1v_r{i}_{r}]" for r in range(repeat))
-            filter_parts.append(
-                f"{v_unit_lbl}split={repeat}{split_lbls};"
-                f"{split_lbls}concat=n={repeat}:v=1:a=0,setpts=N/(30*TB)[v1v_{i}]"
-            )
+        if crash_dur > 0.0:
+            effective_dur = crash_dur
             v_final_lbl = f"[v1v_{i}]"
+            if c.get("has_video", True):
+                norm = _build_video_norm_filters(
+                    c["width"],
+                    c["height"],
+                    canvas_w,
+                    canvas_h,
+                    c.get("fps"),
+                    c.get("pix_fmt"),
+                )
+                norm_str = f",{','.join(norm)}" if norm else ""
+                n_frames = max(1, round(crash_dur * 30.0))
+                v_chain = (
+                    f"[{inp_idx}:v]trim=start={in_s:.6f}:duration=0.10,trim=end_frame=1,setpts=PTS-STARTPTS,"
+                    f"loop=loop={n_frames - 1}:size=1:start=0,trim=duration={crash_dur:.6f},setpts=N/(30*TB)"
+                    f"{norm_str}"
+                )
+            else:
+                v_chain = (
+                    f"color=c=black:s={canvas_w}x{canvas_h}:r=30:d={crash_dur:.6f},"
+                    f"format=yuv420p,setsar=1"
+                )
+            if c["flip_h"]:
+                v_chain += ",hflip"
+            if c["flip_v"]:
+                v_chain += ",vflip"
+            filter_parts.append(f"{v_chain}{v_final_lbl}")
 
-        if not muted.get("v1") and c["has_audio"] and not c["mute"] and c["volume"] > 0.0:
-            a_chain = build_audio_prep_chain(
-                inp_idx,
-                in_s,
-                out_s,
-                c["reverse"],
-                speed,
-                c["volume"],
-                earrape=c.get("earrape", 0.0),
-            )
-            a_chain += f",apad,atrim=0:{unit_dur:.6f},asetpts=PTS-STARTPTS"
-            filter_parts.append(f"{a_chain}[v1a_base_{i}]")
-            a_unit_lbl = f"[v1a_base_{i}]"
+            a_final_lbl = f"[v1a_{i}]"
+            if (
+                not muted.get("v1")
+                and c["has_audio"]
+                and not c["mute"]
+                and c["volume"] > 0.0
+                and crash_mode == "both"
+            ):
+                frag_s = crash_frag_ms / 1000.0
+                a_chain = _build_crash_audio_chain(
+                    inp_idx,
+                    in_s,
+                    frag_s,
+                    crash_dur,
+                    c["volume"],
+                    earrape=c.get("earrape", 0.0),
+                )
+                filter_parts.append(f"{a_chain}{a_final_lbl}")
+            else:
+                filter_parts.append(
+                    f"anullsrc=r=48000:cl=stereo:d={crash_dur:.6f}{a_final_lbl}"
+                )
+        else:
+            raw_unit_dur = (out_s - in_s) / speed
+            unit_dur = max(1.0 / 30.0, round(raw_unit_dur * 30.0) / 30.0)
+            passes = (2 if pingpong else 1) * repeat
+            effective_dur = unit_dur * passes
+
+            if c.get("has_video", True):
+                norm = _build_video_norm_filters(
+                    c["width"],
+                    c["height"],
+                    canvas_w,
+                    canvas_h,
+                    c.get("fps"),
+                    c.get("pix_fmt"),
+                )
+                norm_str = f",{','.join(norm)}" if norm else ""
+                if is_image:
+                    v_chain = f"[{inp_idx}:v]trim=0:{unit_dur:.6f},setpts=PTS-STARTPTS{norm_str}"
+                else:
+                    v_chain = f"[{inp_idx}:v]trim=start={in_s:.6f}:end={out_s:.6f},setpts=PTS-STARTPTS{norm_str}"
+            else:
+                seg_dur = out_s - in_s
+                v_chain = (
+                    f"color=c=black:s={canvas_w}x{canvas_h}:r=30:d={seg_dur:.6f},"
+                    f"format=yuv420p,setsar=1"
+                )
+            if not is_image:
+                if c["reverse"]:
+                    v_chain += ",reverse,setpts=PTS-STARTPTS"
+                if abs(speed - 1.0) > 1e-4:
+                    v_chain += f",setpts=PTS/{speed:.6f},fps=30"
+            if c["flip_h"]:
+                v_chain += ",hflip"
+            if c["flip_v"]:
+                v_chain += ",vflip"
+            v_chain += f",tpad=stop_mode=clone:stop_duration={unit_dur:.6f},trim=duration={unit_dur:.6f},setpts=PTS-STARTPTS"
+            v_chain += f"[v1v_base_{i}]"
+            filter_parts.append(v_chain)
+
+            v_unit_lbl = f"[v1v_base_{i}]"
             if pingpong:
                 filter_parts.append(
-                    f"{a_unit_lbl}asplit=2[v1a_fwd_{i}][v1a_revin_{i}];"
-                    f"[v1a_revin_{i}]areverse,asetpts=PTS-STARTPTS[v1a_rev_{i}];"
-                    f"[v1a_fwd_{i}][v1a_rev_{i}]concat=n=2:v=0:a=1[v1a_unit_{i}]"
+                    f"{v_unit_lbl}split=2[v1v_fwd_{i}][v1v_revin_{i}];"
+                    f"[v1v_revin_{i}]reverse,setpts=PTS-STARTPTS[v1v_rev_{i}];"
+                    f"[v1v_fwd_{i}][v1v_rev_{i}]concat=n=2:v=1:a=0,setpts=N/(30*TB)[v1v_unit_{i}]"
                 )
-                a_unit_lbl = f"[v1a_unit_{i}]"
-            a_final_lbl = a_unit_lbl
+                v_unit_lbl = f"[v1v_unit_{i}]"
+
+            v_final_lbl = v_unit_lbl
             if repeat > 1:
-                asplit_lbls = "".join(f"[v1a_r{i}_{r}]" for r in range(repeat))
-                filter_parts.append(
-                    f"{a_unit_lbl}asplit={repeat}{asplit_lbls};"
-                    f"{asplit_lbls}concat=n={repeat}:v=0:a=1[v1a_{i}]"
+                if repeat <= 12:
+                    split_lbls = "".join(f"[v1v_r{i}_{r}]" for r in range(repeat))
+                    filter_parts.append(
+                        f"{v_unit_lbl}split={repeat}{split_lbls};"
+                        f"{split_lbls}concat=n={repeat}:v=1:a=0,setpts=N/(30*TB)[v1v_{i}]"
+                    )
+                else:
+                    filter_parts.append(
+                        f"{v_unit_lbl}loop=loop={repeat - 1}:size=32767:start=0,setpts=N/(30*TB)[v1v_{i}]"
+                    )
+                v_final_lbl = f"[v1v_{i}]"
+
+            if not muted.get("v1") and c["has_audio"] and not c["mute"] and c["volume"] > 0.0:
+                a_chain = build_audio_prep_chain(
+                    inp_idx,
+                    in_s,
+                    out_s,
+                    c["reverse"],
+                    speed,
+                    c["volume"],
+                    earrape=c.get("earrape", 0.0),
                 )
+                a_chain += f",apad,atrim=0:{unit_dur:.6f},asetpts=PTS-STARTPTS"
+                filter_parts.append(f"{a_chain}[v1a_base_{i}]")
+                a_unit_lbl = f"[v1a_base_{i}]"
+                if pingpong:
+                    filter_parts.append(
+                        f"{a_unit_lbl}asplit=2[v1a_fwd_{i}][v1a_revin_{i}];"
+                        f"[v1a_revin_{i}]areverse,asetpts=PTS-STARTPTS[v1a_rev_{i}];"
+                        f"[v1a_fwd_{i}][v1a_rev_{i}]concat=n=2:v=0:a=1[v1a_unit_{i}]"
+                    )
+                    a_unit_lbl = f"[v1a_unit_{i}]"
+                a_final_lbl = a_unit_lbl
+                if repeat > 1:
+                    if repeat <= 12:
+                        asplit_lbls = "".join(f"[v1a_r{i}_{r}]" for r in range(repeat))
+                        filter_parts.append(
+                            f"{a_unit_lbl}asplit={repeat}{asplit_lbls};"
+                            f"{asplit_lbls}concat=n={repeat}:v=0:a=1[v1a_{i}]"
+                        )
+                    else:
+                        filter_parts.append(
+                            f"{a_unit_lbl}aloop=loop={repeat - 1}:size=2147483647:start=0,asetpts=N/SR/TB[v1a_{i}]"
+                        )
+                    a_final_lbl = f"[v1a_{i}]"
+            else:
                 a_final_lbl = f"[v1a_{i}]"
-        else:
-            a_final_lbl = f"[v1a_{i}]"
-            filter_parts.append(
-                f"anullsrc=r=48000:cl=stereo:d={effective_dur:.6f}{a_final_lbl}"
-            )
+                filter_parts.append(
+                    f"anullsrc=r=48000:cl=stereo:d={effective_dur:.6f}{a_final_lbl}"
+                )
 
         v1_v_labels.append(v_final_lbl)
         v1_a_labels.append(a_final_lbl)
@@ -1121,8 +1287,14 @@ def build_nle_ffmpeg_command(
 
     if len(v1_concat_inputs) > 0 and total_dur > v1_dur + 0.001:
         pad_dur = total_dur - v1_dur
+        # Concatenate an explicit black color source instead of tpad=stop_mode=add;
+        # FFmpeg 7.1.x tpad with stop_duration can emit 0 pad frames and cut off V2.
+        filter_parts.append(f"{v_cur}fps=30,format=yuv420p,setsar=1[v1_tail_pre]")
         filter_parts.append(
-            f"{v_cur}tpad=stop_mode=add:stop_duration={pad_dur:.6f}:color=black[v_base]"
+            f"color=c=black:s={canvas_w}x{canvas_h}:r=30:d={pad_dur:.6f},format=yuv420p,setsar=1[v1_tail_pad]"
+        )
+        filter_parts.append(
+            "[v1_tail_pre][v1_tail_pad]concat=n=2:v=1:a=0,setpts=N/(30*TB)[v_base]"
         )
         filter_parts.append(f"{a_v1}apad=whole_dur={total_dur:.6f}[a_v1]")
         v_cur = "[v_base]"
@@ -1131,13 +1303,32 @@ def build_nle_ffmpeg_command(
     audio_mix_inputs: list[str] = [a_v1]
 
     # --- V2 overlay/blend track ---
+    v1_total_dur = v1_dur
+    raw_v1_total_dur = sum(
+        float(c.get("crash_dur", 0.0) or 0.0)
+        if float(c.get("crash_dur", 0.0) or 0.0) > 0.0
+        else (c["seg_dur"] / c["speed"]) * ((2 if c["pingpong"] else 1) * c["repeat"])
+        for c in v1
+    )
     for j, c in enumerate(v2):
-        cmd.extend(["-i", str(c["path"])])
+        is_image = bool(c.get("is_image"))
+        if is_image:
+            cmd.extend(_image_input_args(c["path"], c["effective_dur"]))
+        else:
+            cmd.extend(["-i", str(c["path"])])
         in_s = c["in_sec"]
         out_s = c["out_sec"]
         speed = c["speed"]
+        effective_dur = c["effective_dur"]
         t_start = c["timeline_start"]
-        t_end = t_start + c["effective_dur"]
+        t_end = t_start + effective_dur
+        if v1 and t_end >= min(v1_total_dur, raw_v1_total_dur) - 0.04:
+            target_end = max(v1_total_dur, t_end) + 0.05
+            v2_pad_dur = max(effective_dur, target_end - t_start)
+            t_end_expr = target_end
+        else:
+            v2_pad_dur = effective_dur
+            t_end_expr = t_end
         has_vid = c.get("has_video", True)
         v2_src_w = c["width"] if has_vid else canvas_w
         v2_src_h = c["height"] if has_vid else canvas_h
@@ -1156,21 +1347,26 @@ def build_nle_ffmpeg_command(
             if c.get("fps") is None or abs(c["fps"] - 30.0) > 0.05:
                 v2_norm.append("fps=30")
             v2_norm_str = f",{','.join(v2_norm)}" if v2_norm else ""
-            v2_chain = f"[{inp_idx}:v]trim=start={in_s:.6f}:end={out_s:.6f},setpts=PTS-STARTPTS{v2_norm_str}"
+            if is_image:
+                v2_chain = f"[{inp_idx}:v]trim=0:{c['effective_dur']:.6f},setpts=PTS-STARTPTS{v2_norm_str}"
+            else:
+                v2_chain = f"[{inp_idx}:v]trim=start={in_s:.6f}:end={out_s:.6f},setpts=PTS-STARTPTS{v2_norm_str}"
         else:
             seg_dur = out_s - in_s
             v2_chain = (
                 f"color=c=black:s={scaled_w}x{scaled_h}:r=30:d={seg_dur:.6f},"
                 f"format=yuv420p,setsar=1"
             )
-        if c["reverse"]:
-            v2_chain += ",reverse,setpts=PTS-STARTPTS"
-        if abs(speed - 1.0) > 1e-4:
-            v2_chain += f",setpts=PTS/{speed:.6f},fps=30"
+        if not is_image:
+            if c["reverse"]:
+                v2_chain += ",reverse,setpts=PTS-STARTPTS"
+            if abs(speed - 1.0) > 1e-4:
+                v2_chain += f",setpts=PTS/{speed:.6f},fps=30"
         if c["flip_h"]:
             v2_chain += ",hflip"
         if c["flip_v"]:
             v2_chain += ",vflip"
+        v2_chain += f",tpad=stop_mode=clone:stop_duration={v2_pad_dur:.6f},trim=duration={v2_pad_dur:.6f}"
 
         v2_lbl = f"[v2_{j}]"
         v_next = f"[v_after_v2_{j}]"
@@ -1203,7 +1399,7 @@ def build_nle_ffmpeg_command(
                     v2_chain += f",colorchannelmixer=aa={init_op:.4f}"
             else:
                 v2_chain += f",colorchannelmixer=aa={const_op:.4f}"
-            v2_chain += f",setpts=PTS-STARTPTS+{t_start:.6f}/TB{v2_lbl}"
+            v2_chain += f",setpts=N/(30*TB)+{t_start:.6f}/TB{v2_lbl}"
             filter_parts.append(v2_chain)
             fmt_opt = ":format=rgb" if blend != "normal" else ""
             if has_kfs:
@@ -1214,7 +1410,7 @@ def build_nle_ffmpeg_command(
                 ov_y = f"(H-h)*{y_pos:.4f}"
             filter_parts.append(
                 f"{v_cur}{v2_lbl}overlay=x={ov_x}:y={ov_y}{fmt_opt}:"
-                f"eof_action=pass:enable='between(t,{t_start:.6f},{t_end:.6f})'{v_next}"
+                f"eof_action=pass:enable='between(t,{t_start:.6f},{t_end_expr:.6f})'{v_next}"
             )
         else:
             # Blend in rgb24 on the exact V2 bounding box so YUV padding never shifts chroma green.
@@ -1228,7 +1424,7 @@ def build_nle_ffmpeg_command(
                 v2_chain += f",crop={box_w}:{box_h}:{crop_x}:{crop_y}"
             ox = max(0, min(canvas_w - box_w, int(round((canvas_w - box_w) * static_x))))
             oy = max(0, min(canvas_h - box_h, int(round((canvas_h - box_h) * static_y))))
-            v2_chain += f",format=rgb24,setpts=PTS-STARTPTS+{t_start:.6f}/TB{v2_lbl}"
+            v2_chain += f",format=rgb24,setpts=N/(30*TB)+{t_start:.6f}/TB{v2_lbl}"
             filter_parts.append(v2_chain)
             b_main = f"[b_main_{j}]"
             b_main_rgb = f"[b_main_rgb_{j}]"
@@ -1242,11 +1438,11 @@ def build_nle_ffmpeg_command(
             )
             filter_parts.append(
                 f"{sub_rgb}{v2_lbl}blend=all_mode={blend}:all_opacity={const_op:.4f}:"
-                f"eof_action=pass:enable='between(t,{t_start:.6f},{t_end:.6f})'{blended_rgb}"
+                f"eof_action=pass:enable='between(t,{t_start:.6f},{t_end_expr:.6f})'{blended_rgb}"
             )
             filter_parts.append(
                 f"{b_main_rgb}{blended_rgb}overlay=x={ox}:y={oy}:format=rgb:"
-                f"eof_action=pass:enable='between(t,{t_start:.6f},{t_end:.6f})',format=yuv420p{v_next}"
+                f"eof_action=pass:enable='between(t,{t_start:.6f},{t_end_expr:.6f})',format=yuv420p{v_next}"
             )
         v_cur = v_next
 
@@ -1276,17 +1472,63 @@ def build_nle_ffmpeg_command(
                 continue
             cmd.extend(["-i", str(c["path"])])
             a_lbl = f"[{track_name}a_{k}]"
-            a_chain = build_audio_prep_chain(
-                inp_idx,
-                c["in_sec"],
-                c["out_sec"],
-                c["reverse"],
-                c["speed"],
-                c["volume"],
-                timeline_start=c["timeline_start"],
-                earrape=c.get("earrape", 0.0),
-            )
-            filter_parts.append(f"{a_chain}{a_lbl}")
+            crash_dur = float(c.get("crash_dur", 0.0) or 0.0)
+            crash_frag_ms = float(c.get("crash_frag_ms", 25.0) or 25.0)
+            repeat = max(1, int(c.get("repeat") or 1))
+            if crash_dur > 0.0:
+                frag_s = crash_frag_ms / 1000.0
+                a_chain = _build_crash_audio_chain(
+                    inp_idx,
+                    c["in_sec"],
+                    frag_s,
+                    crash_dur,
+                    c["volume"],
+                    earrape=c.get("earrape", 0.0),
+                    timeline_start=c["timeline_start"],
+                )
+                filter_parts.append(f"{a_chain}{a_lbl}")
+            elif repeat > 1:
+                unit_dur = c["seg_dur"] / c["speed"]
+                a_chain = build_audio_prep_chain(
+                    inp_idx,
+                    c["in_sec"],
+                    c["out_sec"],
+                    c["reverse"],
+                    c["speed"],
+                    c["volume"],
+                    timeline_start=0.0,
+                    earrape=c.get("earrape", 0.0),
+                )
+                a_chain += f",apad,atrim=0:{unit_dur:.6f},asetpts=PTS-STARTPTS"
+                unit_lbl = f"[{track_name}a_unit_{k}]"
+                filter_parts.append(f"{a_chain}{unit_lbl}")
+                has_delay = c["timeline_start"] > 0.001
+                loop_lbl = f"[{track_name}a_loop_{k}]" if has_delay else a_lbl
+                if repeat <= 12:
+                    asplit_lbls = "".join(f"[{track_name}a_r{k}_{r}]" for r in range(repeat))
+                    filter_parts.append(
+                        f"{unit_lbl}asplit={repeat}{asplit_lbls};"
+                        f"{asplit_lbls}concat=n={repeat}:v=0:a=1{loop_lbl}"
+                    )
+                else:
+                    filter_parts.append(
+                        f"{unit_lbl}aloop=loop={repeat - 1}:size=2147483647:start=0,asetpts=N/SR/TB{loop_lbl}"
+                    )
+                if has_delay:
+                    delay_ms = int(round(c["timeline_start"] * 1000.0))
+                    filter_parts.append(f"{loop_lbl}adelay={delay_ms}|{delay_ms}{a_lbl}")
+            else:
+                a_chain = build_audio_prep_chain(
+                    inp_idx,
+                    c["in_sec"],
+                    c["out_sec"],
+                    c["reverse"],
+                    c["speed"],
+                    c["volume"],
+                    timeline_start=c["timeline_start"],
+                    earrape=c.get("earrape", 0.0),
+                )
+                filter_parts.append(f"{a_chain}{a_lbl}")
             audio_mix_inputs.append(a_lbl)
             inp_idx += 1
 

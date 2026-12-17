@@ -1770,8 +1770,9 @@ void corru_apply_audio_buffers(const CorruConfig *cfg,
 
     int n_ch = (channels < (int)AUDIO_MAX_CH) ? channels : (int)AUDIO_MAX_CH;
     int need_ch0_save = (p.drift_strength > 0.0) &&
-                        (p.pitch_strength > 0.0 || p.stutter_strength > 0.0 ||
-                         p.reverse_strength > 0.0 || p.robot_strength > 0.0);
+                        (p.pitch_strength > 0.0 ||
+                         p.stutter_strength > 0.0 || p.reverse_strength > 0.0 ||
+                         p.robot_strength > 0.0);
 
     float work[AUDIO_MAX_CH][CORRU_AUDIO_CHUNK];
     float ch0_orig[CORRU_AUDIO_CHUNK];

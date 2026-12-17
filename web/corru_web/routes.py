@@ -29,6 +29,7 @@ from .config import (
     ELF_MODES,
     HOOK_FIELDS,
     HOOK_SCHEMA,
+    IMAGE_EXTS,
     PRESETS_PATH,
     PROJECTS_DIR,
     REPO_ROOT,
@@ -664,7 +665,7 @@ class CorruHandler(BaseHTTPRequestHandler):
                 "path": rel,
                 "url": f"/{rel}",
                 "size": dest.stat().st_size,
-                "media_type": "audio" if ext in AUDIO_EXTS else "video",
+                "media_type": "image" if ext in IMAGE_EXTS else ("audio" if ext in AUDIO_EXTS else "video"),
                 "probe": probe,
             },
         )
@@ -822,11 +823,47 @@ class CorruHandler(BaseHTTPRequestHandler):
             segments_str = ""
         else:
             try:
+                raw_segments = body.get("segments")
+                raw_fx_tracks = body.get("fx_tracks")
+                seg_total_dur = expected_duration
+                if nle_tracks is not None and nle_tracks.get("v1"):
+                    v1_clips = nle_tracks["v1"]
+                    raw_v1_dur = sum(
+                        float(c.get("crash_dur", 0.0) or 0.0)
+                        if float(c.get("crash_dur", 0.0) or 0.0) > 0.0
+                        else (c["seg_dur"] / c["speed"]) * ((2 if c["pingpong"] else 1) * c["repeat"])
+                        for c in v1_clips
+                    )
+                    snap_end = min(expected_duration, raw_v1_dur)
+                    target_fx_end = expected_duration + 0.05
+
+                    def _extend_end_segments(segs: list[Any]) -> list[Any]:
+                        extended: list[Any] = []
+                        for seg in segs:
+                            if isinstance(seg, dict) and seg.get("end") is not None:
+                                end_val = float(seg["end"])
+                                if end_val >= snap_end - 0.04:
+                                    extended.append({**seg, "end": max(end_val, target_fx_end)})
+                                    continue
+                            extended.append(seg)
+                        return extended
+
+                    if isinstance(raw_segments, list):
+                        raw_segments = _extend_end_segments(raw_segments)
+                    if isinstance(raw_fx_tracks, list):
+                        raw_fx_tracks = [
+                            {**tr, "segments": _extend_end_segments(tr["segments"])}
+                            if isinstance(tr, dict) and isinstance(tr.get("segments"), list)
+                            else tr
+                            for tr in raw_fx_tracks
+                        ]
+                    if expected_duration > 0:
+                        seg_total_dur = target_fx_end
                 segments_str = serialize_segments(
-                    body.get("segments"),
+                    raw_segments,
                     hooks,
-                    total_dur=expected_duration,
-                    fx_tracks=body.get("fx_tracks"),
+                    total_dur=seg_total_dur,
+                    fx_tracks=raw_fx_tracks,
                 )
             except (TypeError, ValueError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid segments: {exc}"})

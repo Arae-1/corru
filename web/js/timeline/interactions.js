@@ -55,6 +55,9 @@ import {
   jumpToYtpMarker,
   applyYtpRange,
   applyYtpSnippetAtPlayhead,
+  applyYtpCrashVideo,
+  applyYtpCrashAudio,
+  applyYtpCrashLoop,
   autoYtpChop,
   expandV1Repeats,
 } from "./ytpActions.js";
@@ -86,6 +89,9 @@ export {
   jumpToYtpMarker,
   applyYtpRange,
   applyYtpSnippetAtPlayhead,
+  applyYtpCrashVideo,
+  applyYtpCrashAudio,
+  applyYtpCrashLoop,
   autoYtpChop,
   expandV1Repeats,
   closeContextMenu,
@@ -104,15 +110,22 @@ export {
 
 export function makeBaseClipData(path, durationOverride = 0) {
   const meta = getInputMetaByPath(path);
-  const maxDur = Math.max(MIN_CLIP_LEN, Number(durationOverride || (meta && meta.duration) || 3.0));
+  const isImage = meta?.mediaType === "image" || meta?.media_type === "image" || /\.(png|jpe?g|webp|bmp|gif)$/i.test(path);
+  const maxDur = isImage
+    ? 600
+    : Math.max(MIN_CLIP_LEN, Number(durationOverride || (meta && meta.duration) || 3.0));
+  const outSec = isImage
+    ? round2(Math.max(MIN_CLIP_LEN, Math.min(600, Number(durationOverride) || 3.0)))
+    : round2(maxDur);
   const name = meta ? meta.name : path.split("/").pop();
   return {
     id: state.nextId++,
     path,
     name,
+    is_image: isImage,
     maxDur,
     in_sec: 0,
-    out_sec: round2(maxDur),
+    out_sec: outSec,
     speed: 1.0,
     volume: 1.0,
     earrape: 0,
@@ -146,8 +159,8 @@ export function addV2Clip(path, timelineStart = 0, durationOverride = 0) {
   const clip = {
     ...base,
     timeline_start: round2(Math.max(0, timelineStart)),
-    blend: "difference",
-    opacity: 0.8,
+    blend: base.is_image ? "normal" : "difference",
+    opacity: base.is_image ? 1.0 : 0.8,
     scale: 1.0,
     x: 0.5,
     y: 0.5,
@@ -162,7 +175,13 @@ export function addV2Clip(path, timelineStart = 0, durationOverride = 0) {
 }
 
 export function addAudioClip(track, path, timelineStart = 0, durationOverride = 0) {
-  if (!isAudioTrack(track)) return;
+  if (!isAudioTrack(track)) return null;
+  const meta = getInputMetaByPath(path);
+  const isImage = meta?.mediaType === "image" || meta?.media_type === "image" || /\.(png|jpe?g|webp|bmp|gif)$/i.test(path);
+  if (isImage) {
+    showToast("Images can only be added to V1 or V2", "err");
+    return null;
+  }
   pushHistory();
   const base = makeBaseClipData(path, durationOverride);
   const clip = {

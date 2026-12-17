@@ -237,8 +237,8 @@ void corru_init_config(void) {
                 g_cfg.audio_pitch, g_cfg.packet_nibble,
                 g_cfg.chroma_swap, g_cfg.feedback_trail, g_cfg.edge_ring,
                 g_cfg.pixel_melt, g_cfg.interlace_hell, g_cfg.audio_robot,
-                g_cfg.audio_reverse, g_cfg.audio_clip, g_cfg.demux_rot,
-                g_cfg.decode_skip);
+                g_cfg.audio_reverse, g_cfg.audio_clip,
+                g_cfg.demux_rot, g_cfg.decode_skip);
     }
 }
 
@@ -265,13 +265,52 @@ static inline const CorruConfig *eval_segment(const CorruSegment *seg,
     return tls_cfg;
 }
 
+static void apply_segment_to_out(const CorruSegment *seg, double t_eval,
+                                 CorruConfig *out, int *any_explicit_intensity,
+                                 int *any_implicit_active,
+                                 double *max_explicit_intensity,
+                                 size_t n_fields) {
+    CorruConfig seg_tmp;
+    const CorruConfig *sc = eval_segment(seg, t_eval, &seg_tmp);
+    if (sc->seed != g_cfg.seed) {
+        out->seed = sc->seed;
+    }
+    if (sc->mosh_cut >= 0.0) {
+        out->mosh_cut = (out->mosh_cut < 0.0) ? sc->mosh_cut : fmax(out->mosh_cut, sc->mosh_cut);
+    }
+    int seg_has_active = 0;
+    for (size_t f = 0; f < n_fields; f++) {
+        size_t off = g_corru_fields[f].offset;
+        if (off == offsetof(CorruConfig, intensity) || off == offsetof(CorruConfig, mosh_cut)) {
+            continue;
+        }
+        double sv = *(const double *)((const char *)sc + off);
+        if (sv > 0.0) {
+            seg_has_active = 1;
+            double *ov = (double *)((char *)out + off);
+            if (sv > *ov) {
+                *ov = sv;
+            }
+        }
+    }
+    if (seg_has_active) {
+        if (seg->has_intensity) {
+            if (!*any_explicit_intensity || sc->intensity > *max_explicit_intensity) {
+                *max_explicit_intensity = sc->intensity;
+            }
+            *any_explicit_intensity = 1;
+        } else {
+            *any_implicit_active = 1;
+        }
+    }
+}
+
 const CorruConfig *corru_active_cfg(double t_sec) {
     if (__builtin_expect(g_num_segments == 0, 1)) {
         return &g_cfg;
     }
 
     static _Thread_local CorruConfig tls_cfg;
-    CorruConfig seg_tmp;
     CorruConfig out = g_cfg;
     int matched = 0;
     int any_explicit_intensity = 0;
@@ -292,42 +331,30 @@ const CorruConfig *corru_active_cfg(double t_sec) {
             tls_cfg.mosh_cut = -1.0;
             return &tls_cfg;
         }
-        const CorruConfig *sc = eval_segment(seg, t_sec, &seg_tmp);
-        if (sc->seed != g_cfg.seed) {
-            out.seed = sc->seed;
-        }
-        if (sc->mosh_cut >= 0.0) {
-            out.mosh_cut = (out.mosh_cut < 0.0) ? sc->mosh_cut : fmax(out.mosh_cut, sc->mosh_cut);
-        }
-        int seg_has_active = 0;
-        for (size_t f = 0; f < n_fields; f++) {
-            size_t off = g_corru_fields[f].offset;
-            if (off == offsetof(CorruConfig, intensity) || off == offsetof(CorruConfig, mosh_cut)) {
-                continue;
-            }
-            double sv = *(const double *)((const char *)sc + off);
-            if (sv > 0.0) {
-                seg_has_active = 1;
-                double *ov = (double *)((char *)&out + off);
-                if (sv > *ov) {
-                    *ov = sv;
-                }
-            }
-        }
-        if (seg_has_active) {
-            if (seg->has_intensity) {
-                if (!any_explicit_intensity || sc->intensity > max_explicit_intensity) {
-                    max_explicit_intensity = sc->intensity;
-                }
-                any_explicit_intensity = 1;
-            } else {
-                any_implicit_active = 1;
-            }
-        }
+        apply_segment_to_out(seg, t_sec, &out, &any_explicit_intensity,
+                             &any_implicit_active, &max_explicit_intensity,
+                             n_fields);
     }
 
     if (!matched) {
-        return &g_cfg;
+        const CorruSegment *best_seg = NULL;
+        for (int i = 0; i < g_num_segments; i++) {
+            const CorruSegment *seg = &g_segments[i];
+            if (seg->is_none) {
+                continue;
+            }
+            if (t_sec >= seg->end_sec && t_sec <= seg->end_sec + 0.025) {
+                if (!best_seg || seg->end_sec >= best_seg->end_sec) {
+                    best_seg = seg;
+                }
+            }
+        }
+        if (!best_seg) {
+            return &g_cfg;
+        }
+        apply_segment_to_out(best_seg, best_seg->end_sec, &out,
+                             &any_explicit_intensity, &any_implicit_active,
+                             &max_explicit_intensity, n_fields);
     }
     if (any_explicit_intensity) {
         int g_has_active = 0;

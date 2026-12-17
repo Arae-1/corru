@@ -2,7 +2,7 @@
  * V1, Audio (A1-A3), Seam, and YTP Dock Inspectors.
  */
 
-import { el, clamp, round2, showToast } from "../dom.js";
+import { el, clamp, round2, showToast, showPrompt } from "../dom.js";
 import { emit } from "../bus.js";
 import {
   state,
@@ -16,16 +16,17 @@ import {
   v1ClipStart,
   v1ClipEnd,
   sortV1,
+  EARRAPE_GAIN_MIN,
+  EARRAPE_GAIN_MAX,
   normalizeEarrapeGain,
   getEarrapeGain,
   isEarrapeActive,
   toggleClipEarrape,
-  EARRAPE_GAIN_DEFAULT,
   pushHistory,
   scheduleAutosave,
 } from "../state.js";
 import { updateRangePct } from "../hooks.js";
-import { getV1ClipAtTime, syncAllTracksToPlayhead } from "../playback.js";
+import { getV1ClipAtTime } from "../playback.js";
 import { renderRuler, renderTimeline, resolveYtpMarkerPair } from "../timeline/render.js";
 import {
   duplicateSelected,
@@ -34,6 +35,7 @@ import {
   autoYtpChop,
   applyYtpSnippetAtPlayhead,
   applyYtpRange,
+  applyYtpCrashLoop,
   addYtpMarkerAt,
   deleteYtpMarker,
   clearYtpMarkers,
@@ -181,23 +183,14 @@ function getYtpWindowSec() {
 
 export function syncEarrapeUI() {
   const gain = getEarrapeGain();
-  const label = `Earrape ${gain.toFixed(1)}\u00D7`;
-  const title = `Toggle ${label} (${Math.round(gain * 100)}% overdrive)`;
-
-  const slider = el("ytp-earrape-gain");
-  if (slider) {
-    if (document.activeElement !== slider) slider.value = gain.toFixed(1);
-    updateRangePct(slider);
-  }
-  const readout = el("ytp-earrape-gain-val");
-  if (readout) readout.textContent = `${gain.toFixed(1)}\u00D7`;
+  const title = `Toggle Earrape ${gain.toFixed(1)}\u00D7 (${Math.round(gain * 100)}% overdrive)`;
 
   const { clip: targetClip } = resolveYtpTargetClip();
   const active = isEarrapeActive(targetClip);
   for (const id of ["ytp-earrape-btn", "v1-qa-earrape", "v2-qa-earrape", "a1-qa-earrape"]) {
     const btn = el(id);
     if (!btn) continue;
-    btn.textContent = label;
+    btn.textContent = "Earrape";
     btn.title = title;
     btn.classList.toggle("active", active);
   }
@@ -287,6 +280,7 @@ export function renderYtpDock() {
     "ytp-fliph-btn",
     "ytp-mute-btn",
     "ytp-split-btn",
+    "ytp-crash-btn",
     "ytp-chop-run-btn",
     "ytp-clip-reset",
   ];
@@ -319,6 +313,7 @@ export function renderYtpDock() {
     "ytp-fast8-btn": Boolean(clip && Math.abs((clip.speed ?? 1) - 8.0) <= 0.05),
     "ytp-fliph-btn": Boolean(clip && !isAudioTrack(trackType) && clip.flip_h),
     "ytp-mute-btn": Boolean(clip && clip.mute),
+    "ytp-crash-btn": Boolean(clip && (clip.repeat || 1) > 12),
   };
   for (const [id, isActive] of Object.entries(activeStates)) {
     el(id)?.classList.toggle("active", isActive);
@@ -377,7 +372,6 @@ function bindYtpDockEvents() {
     ["ytp-stutter4-btn", "stutter4"],
     ["ytp-pingpong-btn", "pingpong"],
     ["ytp-reverse-btn", "reverse"],
-    ["ytp-earrape-btn", "earrape"],
     ["ytp-quarter-btn", "quarter"],
     ["ytp-half-btn", "half"],
     ["ytp-fast-btn", "fast"],
@@ -472,52 +466,91 @@ function bindYtpDockEvents() {
     showToast("Stutter % reset to 35%");
   });
 
-  const earrapeSlider = el("ytp-earrape-gain");
-  let earrapeDragPushed = false;
-  earrapeSlider?.addEventListener("pointerdown", () => {
-    earrapeDragPushed = false;
-  });
-  earrapeSlider?.addEventListener("input", () => {
-    const newGain = normalizeEarrapeGain(earrapeSlider.value);
-    state.ytp.earrapeGain = newGain;
-    const { clip } = resolveYtpTargetClip();
-    if (clip && isEarrapeActive(clip)) {
-      if (!earrapeDragPushed) {
-        pushHistory();
-        earrapeDragPushed = true;
-      }
-      clip.earrape = newGain;
-      syncAllTracksToPlayhead(state.isPlaying, false);
+  el("ytp-earrape-btn")?.addEventListener("click", async () => {
+    const { clip: targetClip } = resolveYtpTargetClip();
+    if (isEarrapeActive(targetClip)) {
+      applyYtpSnippetAtPlayhead("earrape", getYtpWindowSec());
+      renderYtpDock();
+      return;
     }
-    syncEarrapeUI();
+    const raw = await showPrompt({
+      title: "Earrape",
+      label: `Overdrive gain (${EARRAPE_GAIN_MIN.toFixed(1)} - ${EARRAPE_GAIN_MAX.toFixed(1)})`,
+      defaultValue: getEarrapeGain().toFixed(1),
+      placeholder: "6.0",
+      confirmText: "Apply",
+    });
+    if (raw === null) return;
+    const val = Number(raw);
+    if (!Number.isFinite(val)) return;
+    state.ytp.earrapeGain = normalizeEarrapeGain(clamp(val, EARRAPE_GAIN_MIN, EARRAPE_GAIN_MAX));
+    applyYtpSnippetAtPlayhead("earrape", getYtpWindowSec());
+    renderYtpDock();
   });
-  earrapeSlider?.addEventListener("change", () => {
-    const newGain = normalizeEarrapeGain(earrapeSlider.value);
-    state.ytp.earrapeGain = newGain;
-    const { clip } = resolveYtpTargetClip();
-    if (clip && isEarrapeActive(clip)) {
-      if (!earrapeDragPushed) {
-        pushHistory();
-        earrapeDragPushed = true;
-      }
-      clip.earrape = newGain;
-      emit("render:all");
+
+  const crashModal = el("ytp-crash-modal");
+  const crashDurInput = el("ytp-crash-dur-input");
+  const crashFragInput = el("ytp-crash-frag-input");
+  const crashOptVideo = el("ytp-crash-opt-video");
+  const crashOptAudio = el("ytp-crash-opt-audio");
+
+  const closeCrashModal = () => {
+    if (
+      document.activeElement instanceof HTMLElement &&
+      crashModal?.contains(document.activeElement)
+    ) {
+      document.activeElement.blur();
     }
-    syncEarrapeUI();
-    scheduleAutosave();
+    crashModal?.classList.add("hidden");
+  };
+
+  const applyCrashFromModal = () => {
+    const parsed = Number(crashDurInput?.value);
+    const dur = clamp(Number.isFinite(parsed) && parsed > 0 ? parsed : 1.5, 0.1, 10.0);
+    const parsedFrag = Number(crashFragInput?.value);
+    const fragMs = clamp(Number.isFinite(parsedFrag) && parsedFrag > 0 ? parsedFrag : 25, 1, 200);
+    const video = Boolean(crashOptVideo?.checked);
+    const audio = Boolean(crashOptAudio?.checked);
+    closeCrashModal();
+    applyYtpCrashLoop(dur, { video, audio, fragMs });
+    renderYtpDock();
+  };
+
+  el("ytp-crash-btn")?.addEventListener("click", () => {
+    if (!crashModal || !crashDurInput) return;
+    const { kA, kB } = resolveYtpMarkerPair(state.playheadSec);
+    if (el("ytp-use-kf-range")?.checked && kA && kB && kB.t > kA.t + 0.03) {
+      crashDurInput.value = clamp(kB.t - kA.t, 0.1, 10.0).toFixed(2);
+    } else {
+      crashDurInput.value = "1.50";
+    }
+    crashModal.classList.remove("hidden");
+    crashDurInput.focus();
+    crashDurInput.select();
   });
-  earrapeSlider?.addEventListener("dblclick", () => {
-    state.ytp.earrapeGain = EARRAPE_GAIN_DEFAULT;
-    earrapeSlider.value = EARRAPE_GAIN_DEFAULT.toFixed(1);
-    const { clip } = resolveYtpTargetClip();
-    if (clip && isEarrapeActive(clip)) {
-      pushHistory();
-      clip.earrape = EARRAPE_GAIN_DEFAULT;
-      emit("render:all");
+
+  el("ytp-crash-apply-btn")?.addEventListener("click", applyCrashFromModal);
+  el("ytp-crash-cancel-btn")?.addEventListener("click", closeCrashModal);
+  crashDurInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      applyCrashFromModal();
     }
-    syncEarrapeUI();
-    scheduleAutosave();
-    showToast(`Earrape gain reset to ${EARRAPE_GAIN_DEFAULT.toFixed(1)}\u00D7`);
+  });
+  crashFragInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      applyCrashFromModal();
+    }
+  });
+  crashModal?.addEventListener("click", (e) => {
+    if (e.target === crashModal) closeCrashModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && crashModal && !crashModal.classList.contains("hidden")) {
+      e.preventDefault();
+      closeCrashModal();
+    }
   });
 
   el("ytp-chop-run-btn")?.addEventListener("click", () => {
@@ -541,7 +574,7 @@ function bindYtpDockEvents() {
     const { clip, trackType } = resolveYtpTargetClip();
     if (!clip || trackType !== "v1") return;
     updateV1ClipWithRipple(clip, (c) => {
-      c.repeat = clamp(Math.round(numOr(el("ytp-clip-repeat").value, 1)), 1, 12);
+      c.repeat = clamp(Math.round(numOr(el("ytp-clip-repeat").value, 1)), 1, 250);
     });
   });
   el("ytp-clip-volume")?.addEventListener("change", () => {

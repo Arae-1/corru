@@ -10,6 +10,7 @@ import {
   state,
   ALL_TRACKS,
   AUDIO_TRACKS,
+  isAudioTrack,
   EASE_LABELS,
   normalizeEase,
   v1EffDur,
@@ -44,9 +45,9 @@ function formatCompactMultiplier(val) {
   return `${Number(val).toFixed(2).replace(/\.?0+$/, "")}\u00D7`;
 }
 
-function makeClipBadge(iconName, text = "", title = "") {
+function makeClipBadge(iconName, text = "", title = "", extraClass = "") {
   const badge = document.createElement("span");
-  badge.className = "nle-clip-badge";
+  badge.className = extraClass ? `nle-clip-badge ${extraClass}` : "nle-clip-badge";
   if (title) badge.title = title;
   if (iconName) badge.appendChild(svgIcon(iconName, 12));
   if (text) {
@@ -60,6 +61,8 @@ function makeClipBadge(iconName, text = "", title = "") {
 function buildClipBadges(trackType, c) {
   const wrap = document.createElement("div");
   wrap.className = "clip-badges";
+  const crashDur = Number(c.crash_dur) || 0;
+  const isCrash = crashDur > 0;
 
   if (trackType === "v2") {
     wrap.appendChild(makeClipBadge(null, `${c.blend} \u00B7 ${Math.round((c.opacity ?? 1) * 100)}%`));
@@ -79,12 +82,25 @@ function buildClipBadges(trackType, c) {
     wrap.appendChild(makeClipBadge("flip", "", "Flipped"));
   }
 
-  if (trackType === "v1" && (c.repeat || 1) > 1) {
-    wrap.appendChild(makeClipBadge("repeat", `${c.repeat}\u00D7`, `Repeat ${c.repeat}\u00D7`));
-  }
+  if (isCrash) {
+    const fragMs = Math.round(Number(c.crash_frag_ms) || 25);
+    const mode = c.crash_mode || "both";
+    wrap.appendChild(
+      makeClipBadge(
+        "crash",
+        `CRASH ${crashDur.toFixed(2)}s`,
+        `Crash Loop ${crashDur.toFixed(2)}s (${fragMs}ms, ${mode})`,
+        "crash",
+      ),
+    );
+  } else {
+    if ((trackType === "v1" || isAudioTrack(trackType)) && (c.repeat || 1) > 1) {
+      wrap.appendChild(makeClipBadge("repeat", `${c.repeat}\u00D7`, `Repeat ${c.repeat}\u00D7`));
+    }
 
-  if (trackType === "v1" && c.pingpong) {
-    wrap.appendChild(makeClipBadge(null, "PP", "Ping-pong"));
+    if (trackType === "v1" && c.pingpong) {
+      wrap.appendChild(makeClipBadge(null, "PP", "Ping-pong"));
+    }
   }
 
   const spd = Number(c.speed) || 1;
@@ -327,8 +343,10 @@ export function renderV1Track() {
     const start = v1ClipStart(c);
     const eff = v1EffDur(c);
     const clipEnd = start + eff;
+    const isCrash = (Number(c.crash_dur) || 0) > 0;
     const clipEl = document.createElement("div");
     clipEl.className = "nle-clip nle-clip-v1";
+    if (isCrash) clipEl.classList.add("clip-crash");
     clipEl.dataset.clipTrack = "v1";
     clipEl.dataset.clipId = String(c.id);
     if (state.selection.type === "v1" && state.selection.id === c.id) clipEl.classList.add("selected");
@@ -351,7 +369,7 @@ export function renderV1Track() {
 
     clipEl.append(hL, lbl);
     if (badges.childElementCount > 0) clipEl.appendChild(badges);
-    if ((Number(c.repeat) || 1) > 1 || c.pingpong) {
+    if (!isCrash && ((Number(c.repeat) || 1) > 1 || c.pingpong)) {
       const passes = (c.pingpong ? 2 : 1) * Math.max(1, Math.round(Number(c.repeat) || 1));
       for (let i = 1; i < passes; i++) {
         const tick = document.createElement("span");
@@ -395,8 +413,10 @@ export function renderAudioTrack(trackType) {
   for (const c of list) {
     const start = Math.max(0, c.timeline_start || 0);
     const eff = a1EffDur(c);
+    const isCrash = (Number(c.crash_dur) || 0) > 0;
     const clipEl = document.createElement("div");
     clipEl.className = `nle-clip nle-clip-${trackType}`;
+    if (isCrash) clipEl.classList.add("clip-crash");
     clipEl.dataset.clipTrack = trackType;
     clipEl.dataset.clipId = String(c.id);
     if (state.selection.type === trackType && state.selection.id === c.id) clipEl.classList.add("selected");
@@ -419,7 +439,7 @@ export function renderAudioTrack(trackType) {
 
     clipEl.append(hL, lbl);
     if (badges.childElementCount > 0) clipEl.appendChild(badges);
-    if ((Number(c.repeat) || 1) > 1 || c.pingpong) {
+    if (!isCrash && ((Number(c.repeat) || 1) > 1 || c.pingpong)) {
       const passes = (c.pingpong ? 2 : 1) * Math.max(1, Math.round(Number(c.repeat) || 1));
       for (let i = 1; i < passes; i++) {
         const tick = document.createElement("span");

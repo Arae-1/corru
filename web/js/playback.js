@@ -55,9 +55,29 @@ const audioBufferCache = new Map();
 const audioBufferPending = new Map();
 const activeYtpAudioVoices = new Map();
 const earrapeCurveCache = new Map();
+const imageCache = new Map();
+
+function toMediaUrl(path) {
+  const meta = getInputMetaByPath(path);
+  return meta?.url || `/${path}`;
+}
+
+function getImageForUrl(url) {
+  if (!url) return null;
+  let img = imageCache.get(url);
+  if (!img) {
+    img = new Image();
+    img.onload = () => {
+      renderPreviewFrame();
+    };
+    img.src = url;
+    imageCache.set(url, img);
+  }
+  return img;
+}
 
 function makeEarrapeCurve(drive) {
-  const d = clamp(Number(drive) || 0, 0, 30.0);
+  const d = clamp(Number(drive) || 0, 0, 100.0);
   if (d <= 0) return null;
   const key = d.toFixed(2);
   if (earrapeCurveCache.has(key)) return earrapeCurveCache.get(key);
@@ -201,13 +221,18 @@ function syncYtpAudioChannel({
   isMuted,
   isPlaying,
   forceSeek,
+  crashDur = 0,
+  crashFragMs = 25,
+  crashMode = "both",
+  inSec = 0,
 }) {
   const vol = clamp(Number(volume ?? 1), 0, 12.0);
-  const drive = clamp(Number(earrape) || 0, 0, 30.0);
+  const drive = clamp(Number(earrape) || 0, 0, 100.0);
+  const isCrash = (Number(crashDur) || 0) > 0;
 
   if (url) preloadAudioBuffer(url);
 
-  if (!isPlaying || isMuted) {
+  if (!isPlaying || isMuted || (isCrash && crashMode === "video")) {
     stopYtpAudioVoice(channel);
     return false;
   }
@@ -224,15 +249,88 @@ function syncYtpAudioChannel({
     ctx.resume().catch(() => {});
   }
 
-  const buf = forward ? entry.forwardBuf : entry.reversedBuf;
+  const buf = isCrash ? entry.forwardBuf : (forward ? entry.forwardBuf : entry.reversedBuf);
   if (!buf || buf.duration <= 0) {
     stopYtpAudioVoice(channel);
     return false;
   }
 
   const existing = activeYtpAudioVoices.get(channel);
+  if (isCrash) {
+    const fragMs = clamp(Number(crashFragMs) || 25, 10, 200);
+    const crashIn = Number(inSec) || 0;
+    const canKeepCrash =
+      !forceSeek &&
+      existing &&
+      existing.isCrash &&
+      existing.url === url &&
+      existing.clipId === clipId &&
+      Math.abs(existing.crashFragMs - fragMs) < 1e-4 &&
+      Math.abs(existing.inSec - crashIn) < 1e-4;
+    if (canKeepCrash) {
+      const now = ctx.currentTime;
+      if (now >= existing.fadeInEndTime && Math.abs(vol - existing.targetGain) > 1e-4) {
+        existing.gainNode.gain.setTargetAtTime(vol, now, 0.005);
+        existing.targetGain = vol;
+      }
+      if (existing.shaperNode && Math.abs(drive - (existing.earrapeDrive || 0)) > 1e-4) {
+        existing.shaperNode.curve = makeEarrapeCurve(drive);
+        existing.earrapeDrive = drive;
+      }
+      return true;
+    }
+
+    stopYtpAudioVoice(channel);
+
+    const maxStart = Math.max(0, buf.duration - 0.015);
+    const loopStart = clamp(crashIn, 0, maxStart);
+    const loopEnd = clamp(crashIn + fragMs / 1000, loopStart + 0.001, buf.duration);
+
+    const srcNode = ctx.createBufferSource();
+    srcNode.buffer = buf;
+    srcNode.loop = true;
+    srcNode.loopStart = loopStart;
+    srcNode.loopEnd = loopEnd;
+    srcNode.playbackRate.value = 1.0;
+
+    const now = ctx.currentTime;
+    const shaperNode = ctx.createWaveShaper();
+    shaperNode.oversample = "none";
+    shaperNode.curve = makeEarrapeCurve(drive);
+
+    const gainNode = ctx.createGain();
+    gainNode.gain.setValueAtTime(0, now);
+    gainNode.gain.linearRampToValueAtTime(vol, now + YTP_AUDIO_FADE_SEC);
+
+    srcNode.connect(shaperNode);
+    shaperNode.connect(gainNode);
+    gainNode.connect(ctx.destination);
+    srcNode.start(0, loopStart);
+
+    activeYtpAudioVoices.set(channel, {
+      url,
+      clipId,
+      passIdx,
+      forward: true,
+      spd: 1.0,
+      isCrash: true,
+      crashFragMs: fragMs,
+      inSec: crashIn,
+      srcNode,
+      shaperNode,
+      gainNode,
+      earrapeDrive: drive,
+      fadeInEndTime: now + YTP_AUDIO_FADE_SEC,
+      targetGain: vol,
+      startedAtAudioTime: now,
+      startBufOffset: loopStart,
+    });
+    return true;
+  }
+
   const sameParams =
     existing &&
+    !existing.isCrash &&
     existing.url === url &&
     existing.forward === forward &&
     Math.abs(existing.spd - spd) < 1e-4;
@@ -430,9 +528,9 @@ export function snapScale(v) {
   return round2(c);
 }
 
-export function getV2DrawRect(v2, v2Vid, canvasW, canvasH) {
-  const vw = (v2Vid && v2Vid.videoWidth) || 640;
-  const vh = (v2Vid && v2Vid.videoHeight) || 360;
+export function getV2DrawRect(v2, src, canvasW, canvasH) {
+  const vw = (src && (src.videoWidth || src.naturalWidth)) || 640;
+  const vh = (src && (src.videoHeight || src.naturalHeight)) || 360;
   const dw = canvasW * clamp(Number(v2.scale ?? 1), 0.1, 2.0);
   const dh = dw * (vh / vw);
   const dx = (canvasW - dw) * clamp(Number(v2.x ?? 0.5), 0, 1);
@@ -506,6 +604,20 @@ function syncMediaPlayback(mediaEl, targetSec, forward, spd, volume, isMuted, is
     : false;
 
   applyMediaVolume(mediaEl, volume);
+  const isCrash = (Number(ytpCtx?.crashDur) || 0) > 0;
+  if (isCrash) {
+    mediaEl.muted = true;
+    if (!mediaEl.paused) mediaEl.pause();
+    mediaEl.playbackRate = 1.0;
+    if (ytpCtx?.crashMode !== "audio") {
+      const rawIn = Number(ytpCtx?.inSec ?? clampedTarget) || 0;
+      const freezeTarget = clamp(rawIn, 0, mediaEl.duration || rawIn);
+      if (forceSeek || (!mediaEl.seeking && Math.abs(mediaEl.currentTime - freezeTarget) > 0.04)) {
+        mediaEl.currentTime = freezeTarget;
+      }
+    }
+    return;
+  }
   if (!forward) {
     mediaEl.muted = true;
     if (!mediaEl.paused) mediaEl.pause();
@@ -541,7 +653,7 @@ function syncMediaPlayback(mediaEl, targetSec, forward, spd, volume, isMuted, is
 export function syncV2PreviewVideo(v2, isPlaying, forceSeek = false) {
   const v2Vid = el("v2-preview-video");
   if (!v2Vid) return;
-  if (!v2) {
+  if (!v2 || v2.is_image) {
     stopYtpAudioVoice("v2");
     v2Vid.dataset.lastClipId = "";
     v2Vid.dataset.lastPassIdx = "";
@@ -579,6 +691,10 @@ export function syncV2PreviewVideo(v2, isPlaying, forceSeek = false) {
       passIdx: 0,
       earrape: Number(v2.earrape) || 0,
       isYtpLooping,
+      crashDur: Number(v2.crash_dur) || 0,
+      crashFragMs: Number(v2.crash_frag_ms) || 25,
+      crashMode: v2.crash_mode || "both",
+      inSec: Number(v2.in_sec) || 0,
     });
   }
 }
@@ -586,7 +702,7 @@ export function syncV2PreviewVideo(v2, isPlaying, forceSeek = false) {
 export function syncV1PreviewVideo(hit, isPlaying, forceSeek = false) {
   const srcVid = el("source-video");
   if (!srcVid) return;
-  if (!hit) {
+  if (!hit || hit.clip?.is_image) {
     stopYtpAudioVoice("v1");
     srcVid.dataset.lastClipId = "";
     srcVid.dataset.lastPassIdx = "";
@@ -627,6 +743,10 @@ export function syncV1PreviewVideo(hit, isPlaying, forceSeek = false) {
       passIdx,
       earrape: Number(c.earrape) || 0,
       isYtpLooping,
+      crashDur: Number(c.crash_dur) || 0,
+      crashFragMs: Number(c.crash_frag_ms) || 25,
+      crashMode: c.crash_mode || "both",
+      inSec: Number(c.in_sec) || 0,
     });
   }
 }
@@ -673,6 +793,10 @@ export function syncAudioPreview(track, t, isPlaying = state.isPlaying, forceSee
       passIdx,
       earrape: Number(clip.earrape) || 0,
       isYtpLooping,
+      crashDur: Number(clip.crash_dur) || 0,
+      crashFragMs: Number(clip.crash_frag_ms) || 25,
+      crashMode: clip.crash_mode || "both",
+      inSec: Number(clip.in_sec) || 0,
     });
   }
 }
@@ -699,6 +823,12 @@ export function getSequenceCanvasDimensions() {
     if (meta && Number(meta.width) > 0 && Number(meta.height) > 0) {
       srcW = Number(meta.width);
       srcH = Number(meta.height);
+    } else if (firstV1.is_image) {
+      const img = getImageForUrl(toMediaUrl(firstV1.path));
+      if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+        srcW = img.naturalWidth;
+        srcH = img.naturalHeight;
+      }
     } else if (srcVid && srcVid.videoWidth > 0 && srcVid.videoHeight > 0) {
       srcW = srcVid.videoWidth;
       srcH = srcVid.videoHeight;
@@ -712,6 +842,12 @@ export function getSequenceCanvasDimensions() {
       if (meta && Number(meta.width) > 0 && Number(meta.height) > 0) {
         srcW = Number(meta.width);
         srcH = Number(meta.height);
+      } else if (firstV2.is_image) {
+        const img = getImageForUrl(toMediaUrl(firstV2.path));
+        if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+          srcW = img.naturalWidth;
+          srcH = img.naturalHeight;
+        }
       } else if (v2Vid && v2Vid.videoWidth > 0 && v2Vid.videoHeight > 0) {
         srcW = v2Vid.videoWidth;
         srcH = v2Vid.videoHeight;
@@ -779,14 +915,31 @@ export function renderPreviewFrame() {
   const seedIn = el("seed-input");
   const seed = seedIn ? Number(seedIn.value) || 42 : 42;
 
+  const v1IsImage = Boolean(v1Hit?.clip?.is_image);
+  const v1Img = v1IsImage ? getImageForUrl(toMediaUrl(v1Hit.clip.path)) : null;
+  const v1Source = v1IsImage ? v1Img : srcVid;
+  const v1Ready = v1IsImage
+    ? Boolean(v1Img && v1Img.complete && v1Img.naturalWidth > 0)
+    : Boolean(srcVid && srcVid.readyState >= 2 && !srcVid.seeking);
+  const v1W = v1IsImage ? (v1Img?.naturalWidth || W) : (srcVid?.videoWidth || W);
+  const v1H = v1IsImage ? (v1Img?.naturalHeight || H) : (srcVid?.videoHeight || H);
+
+  const v2IsImage = Boolean(v2?.is_image);
+  const v2Img = v2IsImage ? getImageForUrl(toMediaUrl(v2.path)) : null;
+  const v2Source = v2IsImage ? v2Img : v2Vid;
+  const v2Ready = v2IsImage
+    ? Boolean(v2Img && v2Img.complete && v2Img.naturalWidth > 0)
+    : Boolean(v2Vid && v2Vid.readyState >= 2 && !v2Vid.seeking);
+  const v2W = v2IsImage ? (v2Img?.naturalWidth || W) : (v2Vid?.videoWidth || W);
+  const v2H = v2IsImage ? (v2Img?.naturalHeight || H) : (v2Vid?.videoHeight || H);
+
   if (fxRenderer.isWebGL) {
     let v1Layer = null;
     if (!v1Hit) {
       lastV1Dims = { w: 0, h: 0 };
     } else {
-      const v1Ready = Boolean(srcVid && srcVid.readyState >= 2 && !srcVid.seeking);
       if (v1Ready) {
-        lastV1Dims = { w: srcVid.videoWidth || W, h: srcVid.videoHeight || H };
+        lastV1Dims = { w: v1W, h: v1H };
       }
       if (v1Ready || (lastV1Dims.w > 0 && lastV1Dims.h > 0)) {
         const vw = lastV1Dims.w || W;
@@ -795,7 +948,7 @@ export function renderPreviewFrame() {
         const dw = vw * scale;
         const dh = vh * scale;
         v1Layer = {
-          source: v1Ready ? srcVid : null,
+          source: v1Ready ? v1Source : null,
           holdLast: true,
           rect: { dx: (W - dw) / 2, dy: (H - dh) / 2, dw, dh },
           flipH: Boolean(v1Hit.clip.flip_h),
@@ -812,15 +965,14 @@ export function renderPreviewFrame() {
       const localT = clamp(state.playheadSec - (Number(v2.timeline_start) || 0), 0, v2EffDur(v2));
       const v2Tr = interpolateV2Transform(v2, localT);
       const v2Render = { ...v2, x: v2Tr.x, y: v2Tr.y, opacity: v2Tr.opacity };
-      const v2Ready = Boolean(v2Vid && v2Vid.readyState >= 2 && !v2Vid.seeking);
       if (v2Ready) {
-        lastV2Dims = { w: v2Vid.videoWidth || W, h: v2Vid.videoHeight || H };
+        lastV2Dims = { w: v2W, h: v2H };
       }
       if (v2Ready || (lastV2Dims.w > 0 && lastV2Dims.h > 0)) {
         const dims = { videoWidth: lastV2Dims.w, videoHeight: lastV2Dims.h };
         v2Rect = getV2DrawRect(v2Render, dims, W, H);
         v2Layer = {
-          source: v2Ready ? v2Vid : null,
+          source: v2Ready ? v2Source : null,
           holdLast: true,
           rect: v2Rect,
           flipH: Boolean(v2.flip_h),
@@ -863,9 +1015,9 @@ export function renderPreviewFrame() {
       lastV1Ctx.clearRect(0, 0, W, H);
       hasLastV1Frame = false;
     }
-  } else if (srcVid && srcVid.readyState >= 2 && !srcVid.seeking) {
-    const vw = srcVid.videoWidth || W;
-    const vh = srcVid.videoHeight || H;
+  } else if (v1Ready && v1Source) {
+    const vw = v1W;
+    const vh = v1H;
     const scale = Math.min(W / vw, H / vh);
     const dw = vw * scale;
     const dh = vh * scale;
@@ -874,14 +1026,14 @@ export function renderPreviewFrame() {
 
     if (lastV1Ctx) {
       lastV1Ctx.clearRect(0, 0, W, H);
-      lastV1Ctx.drawImage(srcVid, dx, dy, dw, dh);
+      lastV1Ctx.drawImage(v1Source, dx, dy, dw, dh);
       hasLastV1Frame = true;
     }
 
     ctx.save();
     ctx.translate(dx + dw / 2, dy + dh / 2);
     ctx.scale(v1Hit.clip.flip_h ? -1 : 1, v1Hit.clip.flip_v ? -1 : 1);
-    ctx.drawImage(srcVid, -dw / 2, -dh / 2, dw, dh);
+    ctx.drawImage(v1Source, -dw / 2, -dh / 2, dw, dh);
     ctx.restore();
   } else if (hasLastV1Frame && lastV1Canvas) {
     ctx.save();
@@ -902,20 +1054,20 @@ export function renderPreviewFrame() {
     const v2Tr = interpolateV2Transform(v2, localT);
     const v2Render = { ...v2, x: v2Tr.x, y: v2Tr.y, opacity: v2Tr.opacity };
 
-    if (v2Vid && v2Vid.readyState >= 2 && !v2Vid.seeking) {
-      const vw = v2Vid.videoWidth || W;
-      const vh = v2Vid.videoHeight || H;
+    if (v2Ready && v2Source) {
+      const vw = v2W;
+      const vh = v2H;
       if (lastV2Canvas && lastV2Ctx) {
         if (lastV2Canvas.width !== vw || lastV2Canvas.height !== vh) {
           lastV2Canvas.width = vw;
           lastV2Canvas.height = vh;
         }
         lastV2Ctx.clearRect(0, 0, vw, vh);
-        lastV2Ctx.drawImage(v2Vid, 0, 0, vw, vh);
+        lastV2Ctx.drawImage(v2Source, 0, 0, vw, vh);
         hasLastV2Frame = true;
       }
 
-      v2Rect = getV2DrawRect(v2Render, v2Vid, W, H);
+      v2Rect = getV2DrawRect(v2Render, v2Source, W, H);
       const { dx, dy, dw, dh } = v2Rect;
 
       ctx.save();
@@ -923,7 +1075,7 @@ export function renderPreviewFrame() {
       ctx.globalCompositeOperation = BLEND_TO_COMPOSITE[v2.blend] || "source-over";
       ctx.translate(dx + dw / 2, dy + dh / 2);
       ctx.scale(v2.flip_h ? -1 : 1, v2.flip_v ? -1 : 1);
-      ctx.drawImage(v2Vid, -dw / 2, -dh / 2, dw, dh);
+      ctx.drawImage(v2Source, -dw / 2, -dh / 2, dw, dh);
       ctx.restore();
     } else if (hasLastV2Frame && lastV2Canvas) {
       const fallbackDims = { videoWidth: lastV2Canvas.width, videoHeight: lastV2Canvas.height };
@@ -1239,7 +1391,8 @@ export function setupSequenceCanvasDrag() {
     const pt = clientToCanvas(e.clientX, e.clientY, rect);
     const localT = clamp(state.playheadSec - (Number(v2.timeline_start) || 0), 0, v2EffDur(v2));
     const curTr = interpolateV2Transform(v2, localT);
-    const { dw, dh } = getV2DrawRect({ ...v2, x: curTr.x, y: curTr.y }, v2Vid, canvas.width, canvas.height);
+    const v2Source = v2.is_image ? getImageForUrl(toMediaUrl(v2.path)) : v2Vid;
+    const { dw, dh } = getV2DrawRect({ ...v2, x: curTr.x, y: curTr.y }, v2Source, canvas.width, canvas.height);
     drag = {
       clipId: v2.id,
       rect,

@@ -109,6 +109,24 @@ export async function pollJob(jobId, target = "both") {
   });
 }
 
+function mapAudioClipPayload(c) {
+  return {
+    path: c.path,
+    timeline_start: c.timeline_start,
+    in_sec: c.in_sec,
+    out_sec: c.out_sec,
+    speed: c.speed,
+    repeat: Math.max(1, Math.round(Number(c.repeat) || 1)),
+    volume: c.volume,
+    reverse: Boolean(c.reverse),
+    mute: Boolean(c.mute),
+    earrape: Number(c.earrape) || 0,
+    crash_dur: Number(c.crash_dur) || 0,
+    crash_frag_ms: Number(c.crash_frag_ms) || 25,
+    crash_mode: c.crash_mode || "audio",
+  };
+}
+
 export function buildTranscodePayload() {
   const selectedLibs = getCheckedLibs();
   const elfLibs = selectedLibs.length === state.libs.length ? [] : selectedLibs;
@@ -123,6 +141,7 @@ export function buildTranscodePayload() {
   return {
     v1: state.v1.map((c) => ({
       path: c.path,
+      is_image: Boolean(c.is_image),
       timeline_start: v1ClipStart(c),
       in_sec: c.in_sec,
       out_sec: c.out_sec,
@@ -136,9 +155,14 @@ export function buildTranscodePayload() {
       mute: Boolean(c.mute),
       mosh_after: Boolean(c.mosh_after),
       bloom: Number(c.bloom),
+      earrape: Number(c.earrape) || 0,
+      crash_dur: Number(c.crash_dur) || 0,
+      crash_frag_ms: Number(c.crash_frag_ms) || 25,
+      crash_mode: c.crash_mode || "both",
     })),
     v2: state.v2.map((c) => ({
       path: c.path,
+      is_image: Boolean(c.is_image),
       timeline_start: c.timeline_start,
       in_sec: c.in_sec,
       out_sec: c.out_sec,
@@ -153,38 +177,12 @@ export function buildTranscodePayload() {
       flip_h: Boolean(c.flip_h),
       flip_v: Boolean(c.flip_v),
       mute: Boolean(c.mute),
+      earrape: Number(c.earrape) || 0,
       keyframes: cloneV2Keyframes(c.keyframes),
     })),
-    a1: state.a1.map((c) => ({
-      path: c.path,
-      timeline_start: c.timeline_start,
-      in_sec: c.in_sec,
-      out_sec: c.out_sec,
-      speed: c.speed,
-      volume: c.volume,
-      reverse: Boolean(c.reverse),
-      mute: Boolean(c.mute),
-    })),
-    a2: state.a2.map((c) => ({
-      path: c.path,
-      timeline_start: c.timeline_start,
-      in_sec: c.in_sec,
-      out_sec: c.out_sec,
-      speed: c.speed,
-      volume: c.volume,
-      reverse: Boolean(c.reverse),
-      mute: Boolean(c.mute),
-    })),
-    a3: state.a3.map((c) => ({
-      path: c.path,
-      timeline_start: c.timeline_start,
-      in_sec: c.in_sec,
-      out_sec: c.out_sec,
-      speed: c.speed,
-      volume: c.volume,
-      reverse: Boolean(c.reverse),
-      mute: Boolean(c.mute),
-    })),
+    a1: state.a1.map(mapAudioClipPayload),
+    a2: state.a2.map(mapAudioClipPayload),
+    a3: state.a3.map(mapAudioClipPayload),
     muted_tracks: { ...state.mutedTracks },
     fx_tracks: state.mutedTracks?.fx ? [] : cloneFxTracks(state.fxTracks).filter((t) => !t.muted),
     segments: (state.mutedTracks?.fx ? [] : state.segments)

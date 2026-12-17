@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
 import ctypes
 import json
 import os
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -23,7 +25,10 @@ from corru_web.timeline import (  # noqa: E402
     build_nle_ffmpeg_command,
     expand_segments_spec,
     is_nle_fast_path,
+    parse_audio_clip,
     parse_base_clip,
+    parse_v1_clip,
+    parse_v2_clip,
     serialize_segments,
 )
 
@@ -155,8 +160,8 @@ class TestTimeline(unittest.TestCase):
         overdrive = build_audio_prep_chain(0, 0.0, 1.0, False, 1.0, 1.0, earrape=6.0)
         self.assertIn("volume=6.0000,asoftclip=type=hard:threshold=1:output=1", overdrive)
 
-        clamped = build_audio_prep_chain(0, 0.0, 1.0, False, 1.0, 0.5, earrape=45.0)
-        self.assertIn("volume=30.0000,asoftclip=type=hard:threshold=1:output=1,volume=0.500000", clamped)
+        clamped = build_audio_prep_chain(0, 0.0, 1.0, False, 1.0, 0.5, earrape=250.0)
+        self.assertIn("volume=100.0000,asoftclip=type=hard:threshold=1:output=1,volume=0.500000", clamped)
 
     def test_nle_command_and_fast_path_with_earrape(self) -> None:
         v1 = [_make_v1_clip()]
@@ -597,6 +602,464 @@ class TestTimeline(unittest.TestCase):
         self.assertEqual(
             spec,
             "0-3:chroma_shift=0.5;0.5-1.5:audio_crush=0.4",
+        )
+
+    def test_v1_crash_loop_high_repeat_uses_o1_loop_filters(self) -> None:
+        base = {
+            "path": Path("/tmp/sample.mp4"),
+            "width": 640,
+            "height": 360,
+            "dur": 5.0,
+            "has_video": True,
+            "has_audio": True,
+            "fps": 30.0,
+            "pix_fmt": "yuv420p",
+            "in_sec": 0.0,
+            "out_sec": 0.05,
+            "seg_dur": 0.05,
+            "speed": 1.0,
+            "reverse": False,
+            "volume": 1.0,
+            "earrape": 0.0,
+        }
+        with patch("corru_web.timeline.parse_base_clip", side_effect=lambda *_a, **_kw: dict(base)):
+            clip = parse_v1_clip(0, {"path": "/tmp/sample.mp4", "repeat": 30})
+            self.assertEqual(clip["repeat"], 30)
+            clip_max = parse_v1_clip(1, {"path": "/tmp/sample.mp4", "repeat": 999})
+            self.assertEqual(clip_max["repeat"], 250)
+
+        cmd, _, _, err = build_nle_ffmpeg_command(
+            [clip], [], [], [], [], nut_pipe=True
+        )
+        self.assertIsNone(err)
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("loop=loop=29:size=32767:start=0", fc)
+        self.assertIn("aloop=loop=29:size=2147483647:start=0", fc)
+
+    def test_a1_crash_loop_repeat_and_adelay(self) -> None:
+        base = {
+            "path": Path("/tmp/sample.mp4"),
+            "width": 640,
+            "height": 360,
+            "dur": 5.0,
+            "has_video": True,
+            "has_audio": True,
+            "fps": 30.0,
+            "pix_fmt": "yuv420p",
+            "in_sec": 0.5,
+            "out_sec": 0.55,
+            "seg_dur": 0.05,
+            "speed": 1.0,
+            "reverse": False,
+            "volume": 1.0,
+            "earrape": 0.0,
+        }
+        with patch("corru_web.timeline.parse_base_clip", side_effect=lambda *_a, **_kw: dict(base)):
+            a_clip = parse_audio_clip("A1", 0, {"path": "/tmp/sample.mp4", "timeline_start": 0.5, "repeat": 30})
+            self.assertEqual(a_clip["repeat"], 30)
+            self.assertAlmostEqual(a_clip["effective_dur"], 1.5)
+            a_clip_max = parse_audio_clip("A1", 1, {"path": "/tmp/sample.mp4", "repeat": 999})
+            self.assertEqual(a_clip_max["repeat"], 250)
+
+        v1_clip = _make_v1_clip()
+        cmd, _, total_dur, err = build_nle_ffmpeg_command(
+            [v1_clip], [], [a_clip], [], [], nut_pipe=True
+        )
+        self.assertIsNone(err)
+        self.assertAlmostEqual(total_dur, 2.0)
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("aloop=loop=29:size=2147483647:start=0,asetpts=N/SR/TB[a1a_loop_0]", fc)
+        self.assertIn("[a1a_loop_0]adelay=500|500[a1a_0]", fc)
+
+    def test_v1_crash_clip_first_class_loop_filters(self) -> None:
+        base = {
+            "path": Path("/tmp/sample.mp4"),
+            "width": 640,
+            "height": 360,
+            "dur": 5.0,
+            "has_video": True,
+            "has_audio": True,
+            "fps": 30.0,
+            "pix_fmt": "yuv420p",
+            "in_sec": 1.0,
+            "out_sec": 1.05,
+            "seg_dur": 0.05,
+            "speed": 1.0,
+            "reverse": False,
+            "volume": 1.0,
+            "earrape": 0.0,
+        }
+        with patch("corru_web.timeline.parse_base_clip", side_effect=lambda *_a, **_kw: dict(base)):
+            clip = parse_v1_clip(
+                0,
+                {
+                    "path": "/tmp/sample.mp4",
+                    "crash_dur": 1.5,
+                    "crash_frag_ms": 25,
+                    "crash_mode": "both",
+                },
+            )
+            self.assertAlmostEqual(clip["crash_dur"], 1.5)
+            self.assertAlmostEqual(clip["crash_frag_ms"], 25.0)
+            self.assertEqual(clip["crash_mode"], "both")
+            self.assertAlmostEqual(clip["effective_dur"], 1.5)
+
+        cmd, _, total_dur, err = build_nle_ffmpeg_command(
+            [clip], [], [], [], [], nut_pipe=True
+        )
+        self.assertIsNone(err)
+        self.assertAlmostEqual(total_dur, 1.5)
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("trim=end_frame=1,setpts=PTS-STARTPTS,loop=loop=44:size=1:start=0,trim=duration=1.500000", fc)
+        self.assertIn("atrim=0:0.025000,asetpts=PTS-STARTPTS,aloop=loop=59", fc)
+
+    def test_a1_crash_clip_first_class_and_adelay(self) -> None:
+        base = {
+            "path": Path("/tmp/sample.mp4"),
+            "width": 640,
+            "height": 360,
+            "dur": 5.0,
+            "has_video": True,
+            "has_audio": True,
+            "fps": 30.0,
+            "pix_fmt": "yuv420p",
+            "in_sec": 0.5,
+            "out_sec": 0.55,
+            "seg_dur": 0.05,
+            "speed": 1.0,
+            "reverse": False,
+            "volume": 1.0,
+            "earrape": 0.0,
+        }
+        with patch("corru_web.timeline.parse_base_clip", side_effect=lambda *_a, **_kw: dict(base)):
+            a_clip = parse_audio_clip(
+                "A1",
+                0,
+                {
+                    "path": "/tmp/sample.mp4",
+                    "timeline_start": 2.0,
+                    "crash_dur": 1.5,
+                    "crash_frag_ms": 25,
+                    "crash_mode": "audio",
+                },
+            )
+            self.assertAlmostEqual(a_clip["crash_dur"], 1.5)
+            self.assertAlmostEqual(a_clip["crash_frag_ms"], 25.0)
+            self.assertEqual(a_clip["crash_mode"], "audio")
+            self.assertAlmostEqual(a_clip["effective_dur"], 1.5)
+
+        v1_clip = _make_v1_clip()
+        cmd, _, total_dur, err = build_nle_ffmpeg_command(
+            [v1_clip], [], [a_clip], [], [], nut_pipe=True
+        )
+        self.assertIsNone(err)
+        self.assertAlmostEqual(total_dur, 3.5)
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("aloop=loop=59:size=2147483647:start=0,atrim=0:1.500000,asetpts=N/SR/TB,adelay=2000|2000[a1a_0]", fc)
+
+    def test_crash_frag_ms_accepts_2ms(self) -> None:
+        base = {
+            "path": Path("/tmp/sample.mp4"),
+            "width": 640,
+            "height": 360,
+            "dur": 5.0,
+            "has_video": True,
+            "has_audio": True,
+            "fps": 30.0,
+            "pix_fmt": "yuv420p",
+            "in_sec": 0.5,
+            "out_sec": 0.55,
+            "seg_dur": 0.05,
+            "speed": 1.0,
+            "reverse": False,
+            "volume": 1.0,
+            "earrape": 0.0,
+        }
+        with patch("corru_web.timeline.parse_base_clip", side_effect=lambda *_a, **_kw: dict(base)):
+            clip = parse_v1_clip(
+                0,
+                {
+                    "path": "/tmp/sample.mp4",
+                    "crash_dur": 1.5,
+                    "crash_frag_ms": 2.0,
+                    "crash_mode": "both",
+                },
+            )
+            self.assertAlmostEqual(clip["crash_frag_ms"], 2.0)
+
+        cmd, _, _, err = build_nle_ffmpeg_command(
+            [clip], [], [], [], [], nut_pipe=True
+        )
+        self.assertIsNone(err)
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("duration=0.002000", fc)
+        self.assertIn("atrim=0:0.002000,asetpts=PTS-STARTPTS,aloop=loop=749", fc)
+
+    def test_v1_image_clip_parse_and_build_command(self) -> None:
+        with tempfile.NamedTemporaryFile(suffix=".png") as tmp:
+            img_path = Path(tmp.name)
+            details = {
+                "width": 1280,
+                "height": 720,
+                "dur": 0.0,
+                "has_video": True,
+                "has_audio": False,
+                "is_image": True,
+                "fps": 25.0,
+                "pix_fmt": "rgba",
+            }
+            with (
+                patch("corru_web.timeline.resolve_sample_path", return_value=img_path),
+                patch("corru_web.timeline.extract_media_details", return_value=details),
+            ):
+                v1_clip = parse_v1_clip(0, {"path": tmp.name, "out_sec": 4.5})
+
+        self.assertTrue(v1_clip["is_image"])
+        self.assertFalse(v1_clip["has_audio"])
+        self.assertAlmostEqual(v1_clip["in_sec"], 0.0)
+        self.assertAlmostEqual(v1_clip["out_sec"], 4.5)
+        self.assertAlmostEqual(v1_clip["effective_dur"], 4.5)
+        self.assertFalse(is_nle_fast_path([v1_clip], [], []))
+
+        cmd, _, total_dur, err = build_nle_ffmpeg_command(
+            [v1_clip], [], [], [], [], nut_pipe=True
+        )
+        self.assertIsNone(err)
+        self.assertAlmostEqual(total_dur, 4.5)
+        cmd_str = " ".join(cmd)
+        self.assertIn(f"-loop 1 -framerate 30 -t 4.500000 -i {tmp.name}", cmd_str)
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("trim=0:4.500000,setpts=PTS-STARTPTS", fc)
+        self.assertIn("anullsrc=r=48000:cl=stereo:d=4.500000", fc)
+
+    def test_v2_image_clip_parse_and_build_command(self) -> None:
+        with tempfile.NamedTemporaryFile(suffix=".png") as tmp:
+            img_path = Path(tmp.name)
+            details = {
+                "width": 800,
+                "height": 600,
+                "dur": 0.0,
+                "has_video": True,
+                "has_audio": False,
+                "is_image": True,
+                "fps": 25.0,
+                "pix_fmt": "rgba",
+            }
+            with (
+                patch("corru_web.timeline.resolve_sample_path", return_value=img_path),
+                patch("corru_web.timeline.extract_media_details", return_value=details),
+            ):
+                v2_clip = parse_v2_clip(
+                    0,
+                    {
+                        "path": tmp.name,
+                        "timeline_start": 0.5,
+                        "out_sec": 2.5,
+                        "blend": "normal",
+                        "opacity": 1.0,
+                        "scale": 0.5,
+                        "x": 0.25,
+                        "y": 0.75,
+                    },
+                )
+
+        self.assertTrue(v2_clip["is_image"])
+        self.assertFalse(v2_clip["has_audio"])
+        self.assertAlmostEqual(v2_clip["effective_dur"], 2.5)
+
+        v1_clip = _make_v1_clip()
+        cmd, _, total_dur, err = build_nle_ffmpeg_command(
+            [v1_clip], [v2_clip], [], [], [], nut_pipe=True
+        )
+        self.assertIsNone(err)
+        self.assertAlmostEqual(total_dur, 3.0)
+        cmd_str = " ".join(cmd)
+        self.assertIn(f"-loop 1 -framerate 30 -t 2.500000 -i {tmp.name}", cmd_str)
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("overlay=x=(W-w)*0.2500:y=(H-h)*0.7500", fc)
+
+    def test_corru_active_cfg_end_tolerance_and_serialize_precision(self) -> None:
+        seg_spec = serialize_segments(
+            [{"start": 0.0, "end": 10.333333, "mode": "custom", "hooks": {"chroma_shift": 0.5}}],
+            {},
+        )
+        self.assertEqual(seg_spec, "0-10.333333:chroma_shift=0.5")
+
+        lib_path = REPO_ROOT / "build" / "libcorru.so"
+        if not lib_path.exists():
+            self.skipTest("build/libcorru.so not built")
+
+        hook_fields = [
+            "chroma_shift", "luma_quant", "color_matrix", "slice_jitter",
+            "temporal_echo", "bitplane_rot", "block_scramble", "scanline_tear",
+            "frame_chaos", "header_pts", "header_meta", "audio_drift",
+            "audio_crush", "audio_stutter", "audio_feedback", "audio_fold",
+            "audio_stereo", "audio_pitch", "packet_nibble", "chroma_swap",
+            "feedback_trail", "edge_ring", "pixel_melt", "interlace_hell",
+            "audio_robot", "audio_reverse", "audio_clip", "demux_rot",
+            "decode_skip", "nal_smash", "ref_desync", "bitstream_chop",
+            "mem_poison", "datamosh",
+        ]
+
+        class CorruConfig(ctypes.Structure):
+            _fields_ = (
+                [("seed", ctypes.c_uint64), ("intensity", ctypes.c_double)]
+                + [(f, ctypes.c_double) for f in hook_fields]
+                + [("mosh_cut", ctypes.c_double), ("verbose", ctypes.c_int)]
+            )
+
+        lib = ctypes.CDLL(str(lib_path))
+        lib.corru_init_config.argtypes = []
+        lib.corru_init_config.restype = None
+        lib.corru_active_cfg.argtypes = [ctypes.c_double]
+        lib.corru_active_cfg.restype = ctypes.POINTER(CorruConfig)
+
+        prev_segs = os.environ.get("CORRU_SEGMENTS")
+        prev_chroma = os.environ.get("CORRU_CHROMA_SHIFT")
+        try:
+            os.environ["CORRU_CHROMA_SHIFT"] = "0.0"
+            os.environ["CORRU_SEGMENTS"] = "0-1.5:chroma_shift=0.2~0.8"
+            lib.corru_init_config()
+
+            cfg_end_tol = lib.corru_active_cfg(1.51).contents
+            self.assertAlmostEqual(cfg_end_tol.chroma_shift, 0.8)
+
+            cfg_past_tol = lib.corru_active_cfg(1.53).contents
+            self.assertAlmostEqual(cfg_past_tol.chroma_shift, 0.0)
+        finally:
+            if prev_segs is None:
+                os.environ.pop("CORRU_SEGMENTS", None)
+            else:
+                os.environ["CORRU_SEGMENTS"] = prev_segs
+            if prev_chroma is None:
+                os.environ.pop("CORRU_CHROMA_SHIFT", None)
+            else:
+                os.environ["CORRU_CHROMA_SHIFT"] = prev_chroma
+
+    def test_v2_overlay_to_end_pads_and_extends_enable(self) -> None:
+        v1_clip = _make_v1_clip()
+        v2_clip = {
+            "path": Path("/tmp/v2_end.mp4"),
+            "width": 640,
+            "height": 360,
+            "fps": 30.0,
+            "in_sec": 0.0,
+            "out_sec": 2.0,
+            "effective_dur": 2.0,
+            "timeline_start": 1.0,
+            "speed": 1.0,
+            "reverse": False,
+            "flip_h": False,
+            "flip_v": False,
+            "has_video": True,
+            "has_audio": False,
+            "mute": False,
+            "volume": 1.0,
+            "is_image": False,
+            "blend": "normal",
+            "opacity": 1.0,
+            "scale": 1.0,
+            "x": 0.5,
+            "y": 0.5,
+            "keyframes": [],
+        }
+        cmd, _, total_dur, err = build_nle_ffmpeg_command(
+            [v1_clip], [v2_clip], [], [], [], nut_pipe=True
+        )
+        self.assertIsNone(err)
+        self.assertAlmostEqual(total_dur, 3.0)
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("tpad=stop_mode=clone:stop_duration=2.050000,trim=duration=2.050000", fc)
+        self.assertIn("setpts=N/(30*TB)+1.000000/TB", fc)
+        self.assertIn("enable='between(t,1.000000,3.050000)'", fc)
+
+    def test_v2_overlay_snapped_to_raw_v1_end_extends_past_snapped_v1_dur(self) -> None:
+        v1_clip = _make_v1_clip()
+        v1_clip.update(
+            {
+                "out_sec": 0.25,
+                "seg_dur": 0.25,
+                "pingpong": True,
+                "repeat": 2,
+                "effective_dur": (8.0 / 30.0) * 4.0,
+            }
+        )
+        v2_clip = {
+            "path": Path("/tmp/v2_snap.mp4"),
+            "width": 640,
+            "height": 360,
+            "fps": 30.0,
+            "in_sec": 0.0,
+            "out_sec": 1.0,
+            "effective_dur": 1.0,
+            "timeline_start": 0.0,
+            "speed": 1.0,
+            "reverse": False,
+            "flip_h": False,
+            "flip_v": False,
+            "has_video": True,
+            "has_audio": False,
+            "mute": False,
+            "volume": 1.0,
+            "is_image": False,
+            "blend": "normal",
+            "opacity": 1.0,
+            "scale": 1.0,
+            "x": 0.5,
+            "y": 0.5,
+            "keyframes": [],
+        }
+        cmd, _, total_dur, err = build_nle_ffmpeg_command(
+            [v1_clip], [v2_clip], [], [], [], nut_pipe=True
+        )
+        self.assertIsNone(err)
+        self.assertAlmostEqual(total_dur, (8.0 / 30.0) * 4.0)
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("tpad=stop_mode=clone:stop_duration=1.116667,trim=duration=1.116667", fc)
+        self.assertIn("enable='between(t,0.000000,1.116667)'", fc)
+
+    def test_v1_tail_padding_uses_concat_instead_of_tpad_add(self) -> None:
+        v1_clip = _make_v1_clip()
+        v2_clip = {
+            "path": Path("/tmp/v2_tail.mp4"),
+            "width": 640,
+            "height": 360,
+            "fps": 30.0,
+            "in_sec": 0.0,
+            "out_sec": 2.0,
+            "effective_dur": 2.0,
+            "timeline_start": 2.0,
+            "speed": 1.0,
+            "reverse": False,
+            "flip_h": False,
+            "flip_v": False,
+            "has_video": True,
+            "has_audio": False,
+            "mute": False,
+            "volume": 1.0,
+            "is_image": False,
+            "blend": "difference",
+            "opacity": 0.8,
+            "scale": 1.0,
+            "x": 0.5,
+            "y": 0.5,
+            "keyframes": [],
+        }
+        cmd, _, total_dur, err = build_nle_ffmpeg_command(
+            [v1_clip], [v2_clip], [], [], [], nut_pipe=True
+        )
+        self.assertIsNone(err)
+        self.assertAlmostEqual(total_dur, 4.0)
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertNotIn("tpad=stop_mode=add", fc)
+        self.assertIn("fps=30,format=yuv420p,setsar=1[v1_tail_pre]", fc)
+        self.assertIn(
+            "color=c=black:s=640x360:r=30:d=2.000000,format=yuv420p,setsar=1[v1_tail_pad]",
+            fc,
+        )
+        self.assertIn(
+            "[v1_tail_pre][v1_tail_pad]concat=n=2:v=1:a=0,setpts=N/(30*TB)[v_base]",
+            fc,
         )
 
 

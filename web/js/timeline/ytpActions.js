@@ -11,6 +11,7 @@ import {
   isAudioTrack,
   getAudioTrackArray,
   v1EffDur,
+  a1EffDur,
   v1ClipStart,
   v1ClipEnd,
   sortV1,
@@ -343,6 +344,370 @@ export function applyYtpAction(mode, windowSec = 0.25, opts = {}) {
   syncSourcePreviewToPlayhead(true);
   scheduleAutosave();
   return true;
+}
+
+function sliceSrcBounds(clip, relStart, relEnd, minSrcSpan = 0.01) {
+  const speed = normalizeClipSpeed(clip.speed);
+  const clipIn = Number(clip.in_sec) || 0;
+  const clipOut = Number(clip.out_sec) || 0;
+  const totalSrc = Math.max(minSrcSpan, clipOut - clipIn);
+  const dStart = clamp(relStart * speed, 0, totalSrc);
+  const dEnd = clamp(relEnd * speed, 0, totalSrc);
+  let subIn;
+  let subOut;
+  if (clip.reverse) {
+    subOut = round2(clamp(clipOut - dStart, clipIn, clipOut));
+    subIn = round2(clamp(clipOut - dEnd, clipIn, subOut));
+  } else {
+    subIn = round2(clamp(clipIn + dStart, clipIn, clipOut));
+    subOut = round2(clamp(clipIn + dEnd, subIn, clipOut));
+  }
+  if (subOut - subIn < minSrcSpan && totalSrc >= minSrcSpan) {
+    if (clip.reverse) {
+      subIn = round2(Math.max(clipIn, subOut - minSrcSpan));
+    } else {
+      subOut = round2(Math.min(clipOut, subIn + minSrcSpan));
+    }
+  }
+  return { in_sec: subIn, out_sec: subOut };
+}
+
+function resolveCrashAnchorAndDur(clipStart, clipEnd, durationSec) {
+  const { kA, kB } = resolveYtpMarkerPair(state.playheadSec);
+  if (el("ytp-use-kf-range")?.checked && kA && kB && kB.t > kA.t + 0.03) {
+    const anchor = round2(clamp(kA.t, clipStart, Math.max(clipStart, clipEnd - 0.01)));
+    const totalDur = round2(clamp(kB.t - kA.t, 0.25, 30.0));
+    return { anchor, totalDur };
+  }
+  const rawAnchor = state.playheadSec >= clipStart && state.playheadSec < clipEnd ? state.playheadSec : clipStart;
+  const anchor = round2(clamp(rawAnchor, clipStart, Math.max(clipStart, clipEnd - 0.01)));
+  const totalDur = round2(clamp(Number(durationSec) || 1.5, 0.25, 30.0));
+  return { anchor, totalDur };
+}
+
+function computeSrcAnchor(clip, clipStart, anchor) {
+  const speed = normalizeClipSpeed(clip.speed);
+  const clipIn = Number(clip.in_sec) || 0;
+  const clipOut = Number(clip.out_sec) || 0;
+  const maxAnchor = Math.max(clipIn, clipOut - 0.05);
+  const rel = Math.max(0, anchor - clipStart) * speed;
+  if (clip.reverse) {
+    return round2(clamp(clipOut - rel, clipIn, maxAnchor));
+  }
+  return round2(clamp(clipIn + rel, clipIn, maxAnchor));
+}
+
+function clampCrashFragMs(fragMs = 25) {
+  const n = Number(fragMs);
+  return Number.isFinite(n) && n > 0 ? clamp(n, 1, 200) : 25;
+}
+
+function applyYtpCrashV1(durationSec = 1.5, forceMute = true, fragMs = 25) {
+  const clampedFragMs = clampCrashFragMs(fragMs);
+  let clip = null;
+  const { kA, kB } = resolveYtpMarkerPair(state.playheadSec);
+  if (el("ytp-use-kf-range")?.checked && kA && kB && kB.t > kA.t + 0.03) {
+    clip = getV1ClipAtTime(kA.t)?.clip || null;
+    if (!clip) return false;
+  } else {
+    const { clip: resolvedClip, trackType } = resolveTargetClipForYtp();
+    if (!resolvedClip || !trackType) return false;
+    if (trackType !== "v1") {
+      showToast(forceMute ? "Crash Video is only supported on V1 clips" : "Crash Loop is only supported on V1 or Audio clips", "err");
+      return false;
+    }
+    clip = resolvedClip;
+  }
+
+  const win = getV1ClipWindow(clip.id);
+  if (!win) return false;
+  const clipStart = win.start;
+  const clipEnd = win.end;
+  const { anchor, totalDur } = resolveCrashAnchorAndDur(clipStart, clipEnd, durationSec);
+
+  pushHistory();
+
+  let target = clip;
+  const idx = state.v1.findIndex((c) => c.id === clip.id);
+  if (idx < 0) return false;
+  const oldEnd = v1ClipEnd(clip);
+
+  if ((Number(clip.crash_dur) || 0) > 0) {
+    target.crash_dur = totalDur;
+    target.crash_frag_ms = clampedFragMs;
+    target.crash_mode = forceMute ? "video" : "both";
+    target.mute = forceMute ? true : Boolean(target.mute);
+    target.repeat = 1;
+    target.pingpong = false;
+    const newEnd = v1ClipEnd(target);
+    rippleShiftDownstreamV1(idx, round2(newEnd - oldEnd), newEnd);
+  } else {
+    const hasPrefix = anchor > clipStart + 0.04;
+    const hasSuffix = clipEnd - anchor >= 0.04;
+    const srcAnchor = computeSrcAnchor(clip, clipStart, anchor);
+
+    const pieces = [];
+    let cursor = round2(clipStart);
+    if (hasPrefix) {
+      const prefixBounds = sliceSrcBounds(clip, 0, anchor - clipStart);
+      const prefix = {
+        ...clip,
+        id: state.nextId++,
+        timeline_start: cursor,
+        ...prefixBounds,
+        crash_dur: 0,
+        repeat: 1,
+        pingpong: false,
+        mosh_after: false,
+      };
+      pieces.push(prefix);
+      cursor = round2(cursor + v1EffDur(prefix));
+    }
+
+    const crashFrag = {
+      ...clip,
+      timeline_start: cursor,
+      in_sec: srcAnchor,
+      out_sec: round2(srcAnchor + 0.05),
+      crash_dur: totalDur,
+      crash_frag_ms: clampedFragMs,
+      crash_mode: forceMute ? "video" : "both",
+      mute: forceMute ? true : Boolean(clip.mute),
+      repeat: 1,
+      pingpong: false,
+      mosh_after: hasSuffix ? false : clip.mosh_after,
+    };
+    pieces.push(crashFrag);
+    cursor = round2(cursor + v1EffDur(crashFrag));
+    target = crashFrag;
+
+    if (hasSuffix) {
+      const suffixBounds = sliceSrcBounds(clip, anchor - clipStart, clipEnd - clipStart);
+      const suffix = {
+        ...clip,
+        id: state.nextId++,
+        timeline_start: cursor,
+        ...suffixBounds,
+        crash_dur: 0,
+        repeat: 1,
+        pingpong: false,
+        mosh_after: clip.mosh_after,
+      };
+      pieces.push(suffix);
+      cursor = round2(cursor + v1EffDur(suffix));
+    }
+
+    state.v1.splice(idx, 1, ...pieces);
+    rippleShiftDownstreamV1(idx + pieces.length - 1, round2(cursor - oldEnd), cursor);
+  }
+
+  selectItem("v1", target.id);
+  state.playheadSec = v1ClipStart(target);
+  syncSourcePreviewToPlayhead(true);
+  emit("render:all");
+  scheduleAutosave();
+  return true;
+}
+
+export function applyYtpCrashVideo(durationSec = 1.5, fragMs = 25) {
+  return applyYtpCrashV1(durationSec, true, fragMs);
+}
+
+export function applyYtpCrashLoop(durationSec = 1.5, opts = { video: true, audio: true, fragMs: 25 }) {
+  const crashVideo = opts?.video !== false;
+  const crashAudio = opts?.audio !== false;
+  const fragMs = clampCrashFragMs(opts?.fragMs);
+  if (!crashVideo && !crashAudio) {
+    showToast("Select Video and/or Audio", "err");
+    return false;
+  }
+  if (crashVideo && !crashAudio) {
+    return applyYtpCrashVideo(durationSec, fragMs);
+  }
+  if (!crashVideo && crashAudio) {
+    return applyYtpCrashAudio(durationSec, fragMs);
+  }
+  const { trackType } = resolveTargetClipForYtp();
+  if (isAudioTrack(trackType)) {
+    return applyYtpCrashAudio(durationSec, fragMs);
+  }
+  return applyYtpCrashV1(durationSec, false, fragMs);
+}
+
+export function applyYtpCrashAudio(durationSec = 1.5, fragMs = 25) {
+  const clampedFragMs = clampCrashFragMs(fragMs);
+  let { clip, trackType } = resolveTargetClipForYtp();
+  const { kA, kB } = resolveYtpMarkerPair(state.playheadSec);
+  if (el("ytp-use-kf-range")?.checked && kA && kB && kB.t > kA.t + 0.03 && !isAudioTrack(trackType)) {
+    const hit = getV1ClipAtTime(kA.t);
+    if (hit?.clip) {
+      clip = hit.clip;
+      trackType = "v1";
+    }
+  }
+  if (!clip || !trackType) return false;
+
+  if (isAudioTrack(trackType)) {
+    const clipStart = Math.max(0, Number(clip.timeline_start) || 0);
+    const clipEnd = clipStart + a1EffDur(clip);
+    const { anchor, totalDur } = resolveCrashAnchorAndDur(clipStart, clipEnd, durationSec);
+
+    const list = getAudioTrackArray(trackType);
+    const idx = list.findIndex((c) => c.id === clip.id);
+    if (idx < 0) return false;
+
+    pushHistory();
+
+    let target = clip;
+    if ((Number(clip.crash_dur) || 0) > 0) {
+      target.crash_dur = totalDur;
+      target.crash_frag_ms = clampedFragMs;
+      target.crash_mode = "audio";
+      target.repeat = 1;
+      target.mute = false;
+    } else {
+      const hasPrefix = anchor > clipStart + 0.04;
+      const hasSuffix = clipEnd - anchor >= 0.04;
+      const srcAnchor = computeSrcAnchor(clip, clipStart, anchor);
+
+      const pieces = [];
+      if (hasPrefix) {
+        const prefixBounds = sliceSrcBounds(clip, 0, anchor - clipStart);
+        pieces.push({
+          ...clip,
+          id: state.nextId++,
+          timeline_start: round2(clipStart),
+          ...prefixBounds,
+          crash_dur: 0,
+          repeat: 1,
+        });
+      }
+
+      const crashFrag = {
+        ...clip,
+        timeline_start: round2(anchor),
+        in_sec: srcAnchor,
+        out_sec: round2(srcAnchor + 0.05),
+        crash_dur: totalDur,
+        crash_frag_ms: clampedFragMs,
+        crash_mode: "audio",
+        repeat: 1,
+        mute: false,
+      };
+      pieces.push(crashFrag);
+      target = crashFrag;
+
+      if (hasSuffix) {
+        const suffixBounds = sliceSrcBounds(clip, anchor - clipStart, clipEnd - clipStart);
+        pieces.push({
+          ...clip,
+          id: state.nextId++,
+          timeline_start: round2(anchor + totalDur),
+          ...suffixBounds,
+          crash_dur: 0,
+          repeat: 1,
+        });
+      }
+
+      list.splice(idx, 1, ...pieces);
+    }
+
+    selectItem(trackType, target.id);
+    state.playheadSec = Math.max(0, Number(target.timeline_start) || 0);
+    syncSourcePreviewToPlayhead(true);
+    emit("render:all");
+    scheduleAutosave();
+    return true;
+  }
+
+  if (trackType === "v1") {
+    const win = getV1ClipWindow(clip.id);
+    if (!win) return false;
+    const clipStart = win.start;
+    const clipEnd = win.end;
+    const { anchor, totalDur } = resolveCrashAnchorAndDur(clipStart, clipEnd, durationSec);
+    const srcAnchor = computeSrcAnchor(clip, clipStart, anchor);
+    const idx = state.v1.findIndex((c) => c.id === clip.id);
+    if (idx < 0) return false;
+
+    pushHistory();
+
+    // Split V1 across [anchor, min(clipEnd, anchor + totalDur)] and mute that span
+    // so V1's original audio does not play underneath the A1 crash buzz.
+    const spanEnd = round2(Math.min(clipEnd, anchor + totalDur));
+    const hasPrefix = anchor - clipStart >= 0.04;
+    const hasMuteSpan = spanEnd - anchor >= 0.04;
+    const hasSuffix = clipEnd - spanEnd >= 0.04;
+    if (hasMuteSpan) {
+      const v1Pieces = [];
+      if (hasPrefix) {
+        const prefixBounds = sliceSrcBounds(clip, 0, anchor - clipStart);
+        v1Pieces.push({
+          ...clip,
+          id: state.nextId++,
+          timeline_start: round2(clipStart),
+          ...prefixBounds,
+          repeat: 1,
+          pingpong: false,
+          mosh_after: false,
+        });
+      }
+      const midBounds = sliceSrcBounds(clip, anchor - clipStart, spanEnd - clipStart);
+      v1Pieces.push({
+        ...clip,
+        id: hasPrefix ? state.nextId++ : clip.id,
+        timeline_start: round2(anchor),
+        ...midBounds,
+        mute: true,
+        repeat: 1,
+        pingpong: false,
+        mosh_after: hasSuffix ? false : clip.mosh_after,
+      });
+      if (hasSuffix) {
+        const suffixBounds = sliceSrcBounds(clip, spanEnd - clipStart, clipEnd - clipStart);
+        v1Pieces.push({
+          ...clip,
+          id: state.nextId++,
+          timeline_start: spanEnd,
+          ...suffixBounds,
+          repeat: 1,
+          pingpong: false,
+          mosh_after: clip.mosh_after,
+        });
+      }
+      state.v1.splice(idx, 1, ...v1Pieces);
+    }
+
+    const newAudioClip = {
+      id: state.nextId++,
+      path: clip.path,
+      name: clip.name,
+      maxDur: clip.maxDur,
+      timeline_start: round2(anchor),
+      in_sec: srcAnchor,
+      out_sec: round2(srcAnchor + 0.05),
+      crash_dur: totalDur,
+      crash_frag_ms: clampedFragMs,
+      crash_mode: "audio",
+      speed: normalizeClipSpeed(clip.speed),
+      reverse: Boolean(clip.reverse),
+      volume: Number.isFinite(Number(clip.volume)) ? Number(clip.volume) : 1.0,
+      earrape: Number.isFinite(Number(clip.earrape)) ? Number(clip.earrape) : 0,
+      repeat: 1,
+      mute: false,
+    };
+    state.a1.push(newAudioClip);
+
+    selectItem("a1", newAudioClip.id);
+    state.playheadSec = newAudioClip.timeline_start;
+    syncSourcePreviewToPlayhead(true);
+    emit("render:all");
+    scheduleAutosave();
+    return true;
+  }
+
+  showToast("Crash Audio is only supported on V1 or audio clips", "err");
+  return false;
 }
 
 export const applyYtpSnippetAtPlayhead = applyYtpAction;

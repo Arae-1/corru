@@ -187,9 +187,28 @@ export function cloneV2Keyframes(kfs) {
   );
 }
 
-export function cloneV2Clip(c) {
+export function normalizeCrashMode(mode) {
+  return mode === "video" || mode === "audio" ? mode : "both";
+}
+
+export function normalizeCrashFields(c) {
+  if (!c || typeof c !== "object") return c;
+  const crashDurRaw = Number(c.crash_dur);
+  const crashDur = Number.isFinite(crashDurRaw) && crashDurRaw > 0 ? clamp(crashDurRaw, 0, 30) : 0;
+  const crashFragRaw = Number(c.crash_frag_ms);
+  const crashFragMs = Number.isFinite(crashFragRaw) && crashFragRaw > 0 ? clamp(crashFragRaw, 1, 200) : 25;
   return {
     ...c,
+    is_image: Boolean(c.is_image),
+    crash_dur: crashDur,
+    crash_frag_ms: crashFragMs,
+    crash_mode: normalizeCrashMode(c.crash_mode),
+  };
+}
+
+export function cloneV2Clip(c) {
+  return {
+    ...normalizeCrashFields(c),
     keyframes: cloneV2Keyframes(c.keyframes),
   };
 }
@@ -293,7 +312,7 @@ export function interpolateFxTrackHooks(track, timelineT) {
 }
 
 export const EARRAPE_GAIN_MIN = 1.5;
-export const EARRAPE_GAIN_MAX = 30.0;
+export const EARRAPE_GAIN_MAX = 100.0;
 export const EARRAPE_GAIN_DEFAULT = 6.0;
 
 export function normalizeEarrapeGain(val) {
@@ -396,6 +415,8 @@ export function setAutosaveReady(ready) {
 // --- Track Duration & Selection Helpers ---
 
 export function v1EffDur(c) {
+  const crashDur = Number(c.crash_dur) || 0;
+  if (crashDur > 0) return Math.max(MIN_CLIP_LEN, crashDur);
   const seg = Math.max(MIN_CLIP_LEN, (Number(c.out_sec) || 0) - (Number(c.in_sec) || 0));
   const mult = (c.pingpong ? 2 : 1) * (Number(c.repeat) || 1);
   const spd = normalizeClipSpeed(c.speed);
@@ -403,15 +424,20 @@ export function v1EffDur(c) {
 }
 
 export function v2EffDur(c) {
+  const crashDur = Number(c.crash_dur) || 0;
+  if (crashDur > 0) return Math.max(MIN_CLIP_LEN, crashDur);
   const seg = Math.max(MIN_CLIP_LEN, (Number(c.out_sec) || 0) - (Number(c.in_sec) || 0));
   const spd = normalizeClipSpeed(c.speed);
   return Math.max(MIN_CLIP_LEN, seg / spd);
 }
 
 export function a1EffDur(c) {
+  const crashDur = Number(c.crash_dur) || 0;
+  if (crashDur > 0) return Math.max(MIN_CLIP_LEN, crashDur);
   const seg = Math.max(MIN_CLIP_LEN, (Number(c.out_sec) || 0) - (Number(c.in_sec) || 0));
+  const mult = Math.max(1, Math.round(Number(c.repeat) || 1));
   const spd = normalizeClipSpeed(c.speed);
-  return Math.max(MIN_CLIP_LEN, seg / spd);
+  return Math.max(MIN_CLIP_LEN, (seg * mult) / spd);
 }
 
 export function v1ClipStart(c) {
@@ -503,11 +529,11 @@ export function captureSnapshot() {
   const codecSel = el("codec-select");
   const seedIn = el("seed-input");
   return {
-    v1: state.v1.map((c) => ({ ...c })),
+    v1: state.v1.map(normalizeCrashFields),
     v2: state.v2.map(cloneV2Clip),
-    a1: state.a1.map((c) => ({ ...c })),
-    a2: state.a2.map((c) => ({ ...c })),
-    a3: state.a3.map((c) => ({ ...c })),
+    a1: state.a1.map(normalizeCrashFields),
+    a2: state.a2.map(normalizeCrashFields),
+    a3: state.a3.map(normalizeCrashFields),
     mutedTracks: { ...state.mutedTracks },
     fxTracks: cloneFxTracks(state.fxTracks),
     activeFxTrackId: state.activeFxTrackId,
@@ -694,11 +720,11 @@ export function buildProjectPayload() {
   const useHooksIn = el("use-hooks-input");
   const sanitizeIn = el("sanitize-output-input");
   return {
-    v1: state.v1.map((c) => ({ ...c })),
+    v1: state.v1.map(normalizeCrashFields),
     v2: state.v2.map(cloneV2Clip),
-    a1: state.a1.map((c) => ({ ...c })),
-    a2: state.a2.map((c) => ({ ...c })),
-    a3: state.a3.map((c) => ({ ...c })),
+    a1: state.a1.map(normalizeCrashFields),
+    a2: state.a2.map(normalizeCrashFields),
+    a3: state.a3.map(normalizeCrashFields),
     mutedTracks: { ...state.mutedTracks },
     fxTracks: cloneFxTracks(state.fxTracks),
     activeFxTrackId: state.activeFxTrackId,
@@ -730,7 +756,7 @@ export function applyProjectPayload(proj, projectName = "", { pushUndo = true } 
       Array.isArray(list)
         ? list
             .filter((c) => c && typeof c === "object" && validPaths.has(c.path))
-            .map((c) => ({ ...c }))
+            .map((c) => normalizeCrashFields(c))
         : [];
 
     const segsSrc = Array.isArray(proj.segments)

@@ -67,7 +67,8 @@ HOOK_FIELDS: list[str] = [entry["key"] for entry in HOOK_SCHEMA]
 
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi"}
 AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".opus"}
-MEDIA_EXTS = VIDEO_EXTS | AUDIO_EXTS
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+MEDIA_EXTS = VIDEO_EXTS | AUDIO_EXTS | IMAGE_EXTS
 
 
 def resolve_target_libs(requested: list[str] | None = None) -> list[str]:

@@ -53,6 +53,7 @@ const ICON_SPECS = {
   ],
   cut: [["path", { d: "M3.2 2.5L8.8 9.5M8.8 2.5L3.2 9.5" }]],
   play: [["polygon", { points: "3,2 10,6 3,10", fill: "currentColor", stroke: "none" }]],
+  crash: [["path", { d: "M7 1.5L3 6.5h3L5 10.5l4-5H6l1-4z" }]],
 };
 
 const iconTemplateCache = new Map();

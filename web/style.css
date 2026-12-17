@@ -850,6 +850,12 @@ input[type="range"]:disabled {
   flex-shrink: 0;
 }
 
+.media-bin-badge.is-image {
+  color: var(--track-v2);
+  background: var(--track-v2-bg);
+  border-color: var(--track-v2);
+}
+
 .media-bin-dur {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
@@ -1859,6 +1865,24 @@ input[type="range"]:disabled {
   width: 1px;
   background: color-mix(in srgb, var(--text-main) 28%, transparent);
   pointer-events: none;
+}
+
+.nle-clip.clip-crash {
+  border-left: 3px solid var(--err);
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--err) 18%, transparent),
+    color-mix(in srgb, var(--warn) 10%, transparent) 60%,
+    transparent
+  );
+}
+
+.nle-clip-badge.crash,
+.clip-badge.crash {
+  color: #f6b36a;
+  background: color-mix(in srgb, var(--err) 22%, var(--bg-well));
+  border-color: color-mix(in srgb, var(--err) 55%, var(--border-ctrl));
+  font-weight: 600;
 }
 
 /* Keyframes */
@@ -3534,6 +3558,14 @@ input[type="range"]:disabled {
 #media-preview-audio {
   width: 100%;
   outline: none;
+}
+
+#media-preview-image {
+  max-width: 100%;
+  max-height: 62vh;
+  object-fit: contain;
+  border-radius: var(--radius);
+  background: #000000;
 }
 
 .corru-dialog-card {
