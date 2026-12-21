@@ -22,6 +22,8 @@ import {
   getAudioTrackArray,
   getAudioPreviewEl,
   interpolateV2Transform,
+  normalizeClipCrop,
+  hasCrop,
   pushHistory,
   scheduleAutosave,
 } from "./state.js";
@@ -49,6 +51,23 @@ let hasLastV1Frame = false;
 let lastV2Canvas = null;
 let lastV2Ctx = null;
 let hasLastV2Frame = false;
+let lastCropTargetRect = null;
+
+export function getCropTargetRect() {
+  return lastCropTargetRect;
+}
+
+function drawImageCropped2D(ctx, source, fullW, fullH, cropNorm, applyCrop, dx, dy, dw, dh) {
+  if (applyCrop && fullW > 0 && fullH > 0) {
+    const sx = fullW * cropNorm.crop_l;
+    const sy = fullH * cropNorm.crop_t;
+    const sw = Math.max(1, fullW * (1 - cropNorm.crop_l - cropNorm.crop_r));
+    const sh = Math.max(1, fullH * (1 - cropNorm.crop_t - cropNorm.crop_b));
+    ctx.drawImage(source, sx, sy, sw, sh, dx, dy, dw, dh);
+  } else {
+    ctx.drawImage(source, dx, dy, dw, dh);
+  }
+}
 
 let sharedAudioCtx = null;
 const audioBufferCache = new Map();
@@ -901,9 +920,16 @@ export function renderPreviewFrame() {
   const srcVid = el("source-video");
   const v2Vid = el("v2-preview-video");
 
+  lastCropTargetRect = null;
   const v1Hit = getV1ClipAtTime(state.playheadSec);
   const v2 = getV2ClipAtTime(state.playheadSec);
-  canvas.classList.toggle("can-drag", Boolean(v2));
+  const isCroppingV1 = Boolean(
+    state.cropMode && state.cropMode.track === "v1" && v1Hit && state.cropMode.id === v1Hit.clip.id
+  );
+  const isCroppingV2 = Boolean(
+    state.cropMode && state.cropMode.track === "v2" && v2 && state.cropMode.id === v2.id
+  );
+  canvas.classList.toggle("can-drag", Boolean(v2) && !state.cropMode);
 
   let hooksToApply = {};
   if (state.liveFx && !state.mutedTracks.fx) {
@@ -944,15 +970,27 @@ export function renderPreviewFrame() {
       if (v1Ready || (lastV1Dims.w > 0 && lastV1Dims.h > 0)) {
         const vw = lastV1Dims.w || W;
         const vh = lastV1Dims.h || H;
-        const scale = Math.min(W / vw, H / vh);
-        const dw = vw * scale;
-        const dh = vh * scale;
+        const v1CropNorm = normalizeClipCrop(v1Hit.clip);
+        const applyV1Crop = !isCroppingV1 && hasCrop(v1CropNorm);
+        const effW = applyV1Crop ? Math.max(1, vw * (1 - v1CropNorm.crop_l - v1CropNorm.crop_r)) : vw;
+        const effH = applyV1Crop ? Math.max(1, vh * (1 - v1CropNorm.crop_t - v1CropNorm.crop_b)) : vh;
+        const scale = Math.min(W / effW, H / effH);
+        const dw = effW * scale;
+        const dh = effH * scale;
+        const dx = (W - dw) / 2;
+        const dy = (H - dh) / 2;
+        if (isCroppingV1) {
+          lastCropTargetRect = { dx, dy, dw, dh, canvasW: W, canvasH: H, srcW: vw, srcH: vh, track: "v1", clip: v1Hit.clip };
+        }
         v1Layer = {
           source: v1Ready ? v1Source : null,
           holdLast: true,
-          rect: { dx: (W - dw) / 2, dy: (H - dh) / 2, dw, dh },
+          rect: { dx, dy, dw, dh },
           flipH: Boolean(v1Hit.clip.flip_h),
           flipV: Boolean(v1Hit.clip.flip_v),
+          crop: applyV1Crop
+            ? { l: v1CropNorm.crop_l, r: v1CropNorm.crop_r, t: v1CropNorm.crop_t, b: v1CropNorm.crop_b }
+            : null,
         };
       }
     }
@@ -969,14 +1007,35 @@ export function renderPreviewFrame() {
         lastV2Dims = { w: v2W, h: v2H };
       }
       if (v2Ready || (lastV2Dims.w > 0 && lastV2Dims.h > 0)) {
-        const dims = { videoWidth: lastV2Dims.w, videoHeight: lastV2Dims.h };
+        const v2CropNorm = normalizeClipCrop(v2);
+        const applyV2Crop = !isCroppingV2 && hasCrop(v2CropNorm);
+        const effW = applyV2Crop ? Math.max(1, lastV2Dims.w * (1 - v2CropNorm.crop_l - v2CropNorm.crop_r)) : lastV2Dims.w;
+        const effH = applyV2Crop ? Math.max(1, lastV2Dims.h * (1 - v2CropNorm.crop_t - v2CropNorm.crop_b)) : lastV2Dims.h;
+        const dims = { videoWidth: effW, videoHeight: effH };
         v2Rect = getV2DrawRect(v2Render, dims, W, H);
+        if (isCroppingV2) {
+          lastCropTargetRect = {
+            dx: v2Rect.dx,
+            dy: v2Rect.dy,
+            dw: v2Rect.dw,
+            dh: v2Rect.dh,
+            canvasW: W,
+            canvasH: H,
+            srcW: lastV2Dims.w,
+            srcH: lastV2Dims.h,
+            track: "v2",
+            clip: v2,
+          };
+        }
         v2Layer = {
           source: v2Ready ? v2Source : null,
           holdLast: true,
           rect: v2Rect,
           flipH: Boolean(v2.flip_h),
           flipV: Boolean(v2.flip_v),
+          crop: applyV2Crop
+            ? { l: v2CropNorm.crop_l, r: v2CropNorm.crop_r, t: v2CropNorm.crop_t, b: v2CropNorm.crop_b }
+            : null,
           rotation: Number(v2.rotation) || 0,
           opacity: clamp(Number(v2Render.opacity ?? 1), 0, 1),
           blend: v2.blend || "normal",
@@ -985,7 +1044,7 @@ export function renderPreviewFrame() {
     }
 
     const selectionBox =
-      v2Rect && state.selection.type === "v2" && state.selection.id === v2.id
+      !state.cropMode && v2Rect && state.selection.type === "v2" && state.selection.id === v2.id
         ? v2Rect
         : null;
 
@@ -1002,6 +1061,7 @@ export function renderPreviewFrame() {
       state.playheadSec,
       { seed }
     );
+    if (state.cropMode) emit("crop:layout");
     return;
   }
 
@@ -1011,6 +1071,7 @@ export function renderPreviewFrame() {
   ctx.fillRect(0, 0, W, H);
 
   if (!v1Hit) {
+    lastV1Dims = { w: 0, h: 0 };
     if (hasLastV1Frame && lastV1Ctx) {
       lastV1Ctx.clearRect(0, 0, W, H);
       hasLastV1Frame = false;
@@ -1018,33 +1079,63 @@ export function renderPreviewFrame() {
   } else if (v1Ready && v1Source) {
     const vw = v1W;
     const vh = v1H;
-    const scale = Math.min(W / vw, H / vh);
-    const dw = vw * scale;
-    const dh = vh * scale;
+    lastV1Dims = { w: vw, h: vh };
+    const v1CropNorm = normalizeClipCrop(v1Hit.clip);
+    const applyV1Crop = !isCroppingV1 && hasCrop(v1CropNorm);
+    const effW = applyV1Crop ? Math.max(1, vw * (1 - v1CropNorm.crop_l - v1CropNorm.crop_r)) : vw;
+    const effH = applyV1Crop ? Math.max(1, vh * (1 - v1CropNorm.crop_t - v1CropNorm.crop_b)) : vh;
+    const scale = Math.min(W / effW, H / effH);
+    const dw = effW * scale;
+    const dh = effH * scale;
     const dx = (W - dw) / 2;
     const dy = (H - dh) / 2;
 
+    if (isCroppingV1) {
+      lastCropTargetRect = { dx, dy, dw, dh, canvasW: W, canvasH: H, srcW: vw, srcH: vh, track: "v1", clip: v1Hit.clip };
+    }
+
     if (lastV1Ctx) {
-      lastV1Ctx.clearRect(0, 0, W, H);
-      lastV1Ctx.drawImage(v1Source, dx, dy, dw, dh);
+      if (lastV1Canvas.width !== vw || lastV1Canvas.height !== vh) {
+        lastV1Canvas.width = vw;
+        lastV1Canvas.height = vh;
+      }
+      lastV1Ctx.clearRect(0, 0, vw, vh);
+      lastV1Ctx.drawImage(v1Source, 0, 0, vw, vh);
       hasLastV1Frame = true;
     }
 
     ctx.save();
     ctx.translate(dx + dw / 2, dy + dh / 2);
     ctx.scale(v1Hit.clip.flip_h ? -1 : 1, v1Hit.clip.flip_v ? -1 : 1);
-    ctx.drawImage(v1Source, -dw / 2, -dh / 2, dw, dh);
+    drawImageCropped2D(ctx, v1Source, vw, vh, v1CropNorm, applyV1Crop, -dw / 2, -dh / 2, dw, dh);
     ctx.restore();
   } else if (hasLastV1Frame && lastV1Canvas) {
+    const vw = lastV1Canvas.width;
+    const vh = lastV1Canvas.height;
+    const v1CropNorm = normalizeClipCrop(v1Hit.clip);
+    const applyV1Crop = !isCroppingV1 && hasCrop(v1CropNorm);
+    const effW = applyV1Crop ? Math.max(1, vw * (1 - v1CropNorm.crop_l - v1CropNorm.crop_r)) : vw;
+    const effH = applyV1Crop ? Math.max(1, vh * (1 - v1CropNorm.crop_t - v1CropNorm.crop_b)) : vh;
+    const scale = Math.min(W / effW, H / effH);
+    const dw = effW * scale;
+    const dh = effH * scale;
+    const dx = (W - dw) / 2;
+    const dy = (H - dh) / 2;
+
+    if (isCroppingV1) {
+      lastCropTargetRect = { dx, dy, dw, dh, canvasW: W, canvasH: H, srcW: vw, srcH: vh, track: "v1", clip: v1Hit.clip };
+    }
+
     ctx.save();
-    ctx.translate(W / 2, H / 2);
+    ctx.translate(dx + dw / 2, dy + dh / 2);
     ctx.scale(v1Hit.clip.flip_h ? -1 : 1, v1Hit.clip.flip_v ? -1 : 1);
-    ctx.drawImage(lastV1Canvas, -W / 2, -H / 2, W, H);
+    drawImageCropped2D(ctx, lastV1Canvas, vw, vh, v1CropNorm, applyV1Crop, -dw / 2, -dh / 2, dw, dh);
     ctx.restore();
   }
 
   let v2Rect = null;
   if (!v2) {
+    lastV2Dims = { w: 0, h: 0 };
     if (hasLastV2Frame && lastV2Ctx) {
       lastV2Ctx.clearRect(0, 0, lastV2Canvas.width, lastV2Canvas.height);
       hasLastV2Frame = false;
@@ -1053,10 +1144,13 @@ export function renderPreviewFrame() {
     const localT = clamp(state.playheadSec - (Number(v2.timeline_start) || 0), 0, v2EffDur(v2));
     const v2Tr = interpolateV2Transform(v2, localT);
     const v2Render = { ...v2, x: v2Tr.x, y: v2Tr.y, opacity: v2Tr.opacity };
+    const v2CropNorm = normalizeClipCrop(v2);
+    const applyV2Crop = !isCroppingV2 && hasCrop(v2CropNorm);
 
     if (v2Ready && v2Source) {
       const vw = v2W;
       const vh = v2H;
+      lastV2Dims = { w: vw, h: vh };
       if (lastV2Canvas && lastV2Ctx) {
         if (lastV2Canvas.width !== vw || lastV2Canvas.height !== vh) {
           lastV2Canvas.width = vw;
@@ -1067,32 +1161,45 @@ export function renderPreviewFrame() {
         hasLastV2Frame = true;
       }
 
-      v2Rect = getV2DrawRect(v2Render, v2Source, W, H);
+      const effW = applyV2Crop ? Math.max(1, vw * (1 - v2CropNorm.crop_l - v2CropNorm.crop_r)) : vw;
+      const effH = applyV2Crop ? Math.max(1, vh * (1 - v2CropNorm.crop_t - v2CropNorm.crop_b)) : vh;
+      v2Rect = getV2DrawRect(v2Render, { videoWidth: effW, videoHeight: effH }, W, H);
       const { dx, dy, dw, dh } = v2Rect;
+
+      if (isCroppingV2) {
+        lastCropTargetRect = { dx, dy, dw, dh, canvasW: W, canvasH: H, srcW: vw, srcH: vh, track: "v2", clip: v2 };
+      }
 
       ctx.save();
       ctx.globalAlpha = clamp(Number(v2Render.opacity ?? 1), 0, 1);
       ctx.globalCompositeOperation = BLEND_TO_COMPOSITE[v2.blend] || "source-over";
       ctx.translate(dx + dw / 2, dy + dh / 2);
       ctx.scale(v2.flip_h ? -1 : 1, v2.flip_v ? -1 : 1);
-      ctx.drawImage(v2Source, -dw / 2, -dh / 2, dw, dh);
+      drawImageCropped2D(ctx, v2Source, vw, vh, v2CropNorm, applyV2Crop, -dw / 2, -dh / 2, dw, dh);
       ctx.restore();
     } else if (hasLastV2Frame && lastV2Canvas) {
-      const fallbackDims = { videoWidth: lastV2Canvas.width, videoHeight: lastV2Canvas.height };
-      v2Rect = getV2DrawRect(v2Render, fallbackDims, W, H);
+      const vw = lastV2Canvas.width;
+      const vh = lastV2Canvas.height;
+      const effW = applyV2Crop ? Math.max(1, vw * (1 - v2CropNorm.crop_l - v2CropNorm.crop_r)) : vw;
+      const effH = applyV2Crop ? Math.max(1, vh * (1 - v2CropNorm.crop_t - v2CropNorm.crop_b)) : vh;
+      v2Rect = getV2DrawRect(v2Render, { videoWidth: effW, videoHeight: effH }, W, H);
       const { dx, dy, dw, dh } = v2Rect;
+
+      if (isCroppingV2) {
+        lastCropTargetRect = { dx, dy, dw, dh, canvasW: W, canvasH: H, srcW: vw, srcH: vh, track: "v2", clip: v2 };
+      }
 
       ctx.save();
       ctx.globalAlpha = clamp(Number(v2Render.opacity ?? 1), 0, 1);
       ctx.globalCompositeOperation = BLEND_TO_COMPOSITE[v2.blend] || "source-over";
       ctx.translate(dx + dw / 2, dy + dh / 2);
       ctx.scale(v2.flip_h ? -1 : 1, v2.flip_v ? -1 : 1);
-      ctx.drawImage(lastV2Canvas, -dw / 2, -dh / 2, dw, dh);
+      drawImageCropped2D(ctx, lastV2Canvas, vw, vh, v2CropNorm, applyV2Crop, -dw / 2, -dh / 2, dw, dh);
       ctx.restore();
     }
   }
 
-  if (v2Rect && state.selection.type === "v2" && state.selection.id === v2.id) {
+  if (!state.cropMode && v2Rect && state.selection.type === "v2" && state.selection.id === v2.id) {
     const { dx, dy, dw, dh } = v2Rect;
     ctx.save();
     ctx.strokeStyle = "rgba(56, 189, 248, 0.85)";
@@ -1120,6 +1227,7 @@ export function renderPreviewFrame() {
   }
 
   fxRenderer.renderFrame(compositeCanvas, W, H, hooksToApply, state.playheadSec, { seed });
+  if (state.cropMode) emit("crop:layout");
 }
 
 export function startPreviewLoop() {
@@ -1379,7 +1487,7 @@ export function setupSequenceCanvasDrag() {
   };
 
   canvas.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || state.cropMode) return;
     const v2 = getV2ClipAtTime(state.playheadSec);
     if (!v2) return;
     if (state.selection.type !== "v2" || state.selection.id !== v2.id) {
@@ -1392,7 +1500,17 @@ export function setupSequenceCanvasDrag() {
     const localT = clamp(state.playheadSec - (Number(v2.timeline_start) || 0), 0, v2EffDur(v2));
     const curTr = interpolateV2Transform(v2, localT);
     const v2Source = v2.is_image ? getImageForUrl(toMediaUrl(v2.path)) : v2Vid;
-    const { dw, dh } = getV2DrawRect({ ...v2, x: curTr.x, y: curTr.y }, v2Source, canvas.width, canvas.height);
+    const rawW = (v2Source && (v2Source.videoWidth || v2Source.naturalWidth)) || 640;
+    const rawH = (v2Source && (v2Source.videoHeight || v2Source.naturalHeight)) || 360;
+    const v2CropNorm = normalizeClipCrop(v2);
+    const effW = hasCrop(v2CropNorm) ? Math.max(1, rawW * (1 - v2CropNorm.crop_l - v2CropNorm.crop_r)) : rawW;
+    const effH = hasCrop(v2CropNorm) ? Math.max(1, rawH * (1 - v2CropNorm.crop_t - v2CropNorm.crop_b)) : rawH;
+    const { dw, dh } = getV2DrawRect(
+      { ...v2, x: curTr.x, y: curTr.y },
+      { videoWidth: effW, videoHeight: effH },
+      canvas.width,
+      canvas.height
+    );
     drag = {
       clipId: v2.id,
       rect,

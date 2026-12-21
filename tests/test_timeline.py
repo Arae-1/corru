@@ -22,11 +22,14 @@ from corru_web.jobs import _requires_premuxed_input  # noqa: E402
 from corru_web.timeline import (  # noqa: E402
     atempo_chain,
     build_audio_prep_chain,
+    build_crop_filter,
     build_nle_ffmpeg_command,
     expand_segments_spec,
+    has_crop,
     is_nle_fast_path,
     parse_audio_clip,
     parse_base_clip,
+    parse_crop_fields,
     parse_v1_clip,
     parse_v2_clip,
     serialize_segments,
@@ -1061,6 +1064,119 @@ class TestTimeline(unittest.TestCase):
             "[v1_tail_pre][v1_tail_pad]concat=n=2:v=1:a=0,setpts=N/(30*TB)[v_base]",
             fc,
         )
+
+    def test_parse_crop_fields_defaults_clamping_and_errors(self) -> None:
+        self.assertEqual(
+            parse_crop_fields("V1 clip 0", {}),
+            {"crop_l": 0.0, "crop_r": 0.0, "crop_t": 0.0, "crop_b": 0.0},
+        )
+        self.assertEqual(
+            parse_crop_fields("V1 clip 0", {"crop_l": -0.2, "crop_r": 1.5, "crop_t": 0.123456}),
+            {"crop_l": 0.0, "crop_r": 0.92, "crop_t": 0.1235, "crop_b": 0.0},
+        )
+        capped = parse_crop_fields(
+            "V1 clip 0", {"crop_l": 0.6, "crop_r": 0.6, "crop_t": 0.5, "crop_b": 0.6}
+        )
+        self.assertAlmostEqual(capped["crop_l"], 0.46)
+        self.assertAlmostEqual(capped["crop_r"], 0.46)
+        self.assertLessEqual(capped["crop_l"] + capped["crop_r"], 0.92)
+        self.assertAlmostEqual(capped["crop_t"], 0.4182)
+        self.assertAlmostEqual(capped["crop_b"], 0.5018)
+        self.assertLessEqual(capped["crop_t"] + capped["crop_b"], 0.92)
+
+        with self.assertRaises(ValueError):
+            parse_crop_fields("V1 clip 0", {"crop_l": "bad"})
+        with self.assertRaises(ValueError):
+            parse_crop_fields("V1 clip 0", {"crop_t": float("nan")})
+
+    def test_has_crop_and_build_crop_filter(self) -> None:
+        self.assertFalse(has_crop({}))
+        self.assertFalse(has_crop({"crop_l": 0.0005}))
+        self.assertIsNone(build_crop_filter({"crop_l": 0.0005}))
+
+        clip = {"crop_l": 0.1, "crop_r": 0.2, "crop_t": 0.05, "crop_b": 0.15}
+        self.assertTrue(has_crop(clip))
+        self.assertEqual(
+            build_crop_filter(clip),
+            r"crop=w=max(2\,trunc(iw*(1-0.1000-0.2000)/2)*2)"
+            r":h=max(2\,trunc(ih*(1-0.0500-0.1500)/2)*2)"
+            r":x=trunc(iw*0.1000/2)*2"
+            r":y=trunc(ih*0.0500/2)*2",
+        )
+
+    def test_crop_disables_fast_path_and_emits_filters_for_v1_and_v2(self) -> None:
+        uncropped = _make_v1_clip()
+        self.assertTrue(is_nle_fast_path([uncropped], [], []))
+        cmd_clean, _, _, err = build_nle_ffmpeg_command(
+            [uncropped], [], [], [], [], nut_pipe=True
+        )
+        self.assertIsNone(err)
+        fc_clean = cmd_clean[cmd_clean.index("-filter_complex") + 1]
+        self.assertNotIn("crop=", fc_clean)
+
+        base = {
+            "path": Path("/tmp/sample.mp4"),
+            "width": 640,
+            "height": 360,
+            "dur": 2.0,
+            "is_image": False,
+            "has_video": True,
+            "has_audio": True,
+            "fps": 30.0,
+            "pix_fmt": "yuv420p",
+            "in_sec": 0.0,
+            "out_sec": 2.0,
+            "seg_dur": 2.0,
+            "speed": 1.0,
+            "reverse": False,
+            "volume": 1.0,
+            "earrape": 0.0,
+        }
+        with patch("corru_web.timeline.parse_base_clip", side_effect=lambda *_a, **_kw: dict(base)):
+            v1_cropped = parse_v1_clip(
+                0,
+                {
+                    "path": "/tmp/sample.mp4",
+                    "crop_l": 0.1,
+                    "crop_r": 0.1,
+                    "crop_t": 0.05,
+                    "crop_b": 0.05,
+                    "flip_h": True,
+                },
+            )
+            v2_cropped = parse_v2_clip(
+                0,
+                {
+                    "path": "/tmp/v2.mp4",
+                    "crop_l": 0.2,
+                    "crop_r": 0.0,
+                    "crop_t": 0.0,
+                    "crop_b": 0.2,
+                    "flip_v": True,
+                    "scale": 1.0,
+                },
+            )
+
+        self.assertFalse(is_nle_fast_path([v1_cropped], [], []))
+        cmd, _, _, err = build_nle_ffmpeg_command(
+            [v1_cropped], [v2_cropped], [], [], [], nut_pipe=True
+        )
+        self.assertIsNone(err)
+        fc = cmd[cmd.index("-filter_complex") + 1]
+
+        expected_v1_crop = build_crop_filter(v1_cropped)
+        expected_v2_crop = build_crop_filter(v2_cropped)
+        assert expected_v1_crop is not None and expected_v2_crop is not None
+
+        v1_part = fc.split(";")[0]
+        self.assertIn(expected_v1_crop, v1_part)
+        self.assertLess(v1_part.index(expected_v1_crop), v1_part.index("scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2"))
+        self.assertLess(v1_part.index(expected_v1_crop), v1_part.index("hflip"))
+
+        v2_part = next(p for p in fc.split(";") if p.startswith("[1:v]"))
+        self.assertIn(expected_v2_crop, v2_part)
+        self.assertLess(v2_part.index(expected_v2_crop), v2_part.index("scale=640:"))
+        self.assertLess(v2_part.index(expected_v2_crop), v2_part.index("vflip"))
 
 
 if __name__ == "__main__":

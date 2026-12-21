@@ -22,11 +22,15 @@ import {
   getEarrapeGain,
   isEarrapeActive,
   toggleClipEarrape,
+  normalizeClipCrop,
+  hasCrop,
+  resetClipCrop,
   pushHistory,
   scheduleAutosave,
 } from "../state.js";
 import { updateRangePct } from "../hooks.js";
-import { getV1ClipAtTime } from "../playback.js";
+import { getV1ClipAtTime, renderPreviewFrame } from "../playback.js";
+import { enterCropMode, exitCropMode, syncCropOverlay } from "../cropOverlay.js";
 import { renderRuler, renderTimeline, resolveYtpMarkerPair } from "../timeline/render.js";
 import {
   duplicateSelected,
@@ -111,6 +115,89 @@ export function syncSpeedQuickActionsActive(containerId, speed) {
   });
 }
 
+export function syncCropStripUI(prefix, track, clip) {
+  const inCrop = Boolean(clip && state.cropMode && state.cropMode.track === track && state.cropMode.id === clip.id);
+  const cropped = Boolean(clip && hasCrop(clip));
+  const btn = el(`${prefix}-crop-btn`);
+  if (btn) {
+    btn.classList.toggle("active", cropped || inCrop);
+    btn.setAttribute("aria-pressed", String(inCrop));
+  }
+  const strip = el(`${prefix}-crop-strip`);
+  if (strip) {
+    strip.classList.toggle("hidden", !cropped && !inCrop);
+  }
+  if (!clip) return;
+  const c = normalizeClipCrop(clip);
+  for (const side of ["l", "t", "r", "b"]) {
+    const inp = el(`${prefix}-crop-${side}`);
+    if (inp && document.activeElement !== inp) {
+      inp.value = String(Math.round(c[`crop_${side}`] * 100));
+    }
+  }
+  const resetBtn = el(`${prefix}-crop-reset-btn`);
+  if (resetBtn) resetBtn.disabled = !cropped;
+}
+
+export function bindCropStripEvents(prefix, track, getClip) {
+  el(`${prefix}-crop-btn`)?.addEventListener("click", () => {
+    const c = getClip();
+    if (!c) return;
+    if (state.cropMode && state.cropMode.track === track && state.cropMode.id === c.id) {
+      exitCropMode();
+    } else {
+      enterCropMode(track, c.id);
+    }
+  });
+
+  const applyCropFromInputs = (clip) => {
+    const raw = {
+      crop_l: clamp(numOr(el(`${prefix}-crop-l`)?.value, 0), 0, 92) / 100,
+      crop_t: clamp(numOr(el(`${prefix}-crop-t`)?.value, 0), 0, 92) / 100,
+      crop_r: clamp(numOr(el(`${prefix}-crop-r`)?.value, 0), 0, 92) / 100,
+      crop_b: clamp(numOr(el(`${prefix}-crop-b`)?.value, 0), 0, 92) / 100,
+    };
+    const norm = normalizeClipCrop(raw);
+    clip.crop_l = norm.crop_l;
+    clip.crop_t = norm.crop_t;
+    clip.crop_r = norm.crop_r;
+    clip.crop_b = norm.crop_b;
+    renderPreviewFrame();
+    syncCropOverlay();
+    renderTimeline();
+    scheduleAutosave();
+  };
+
+  for (const side of ["l", "t", "r", "b"]) {
+    const inp = el(`${prefix}-crop-${side}`);
+    if (!inp) continue;
+    inp.addEventListener("input", () => {
+      const c = getClip();
+      if (!c) return;
+      applyCropFromInputs(c);
+    });
+    inp.addEventListener("change", () => {
+      const c = getClip();
+      if (!c) return;
+      pushHistory();
+      applyCropFromInputs(c);
+      syncCropStripUI(prefix, track, c);
+    });
+  }
+
+  el(`${prefix}-crop-reset-btn`)?.addEventListener("click", () => {
+    const c = getClip();
+    if (!c || !hasCrop(c)) return;
+    pushHistory();
+    resetClipCrop(c);
+    syncCropStripUI(prefix, track, c);
+    renderPreviewFrame();
+    syncCropOverlay();
+    renderTimeline();
+    scheduleAutosave();
+  });
+}
+
 export function renderV1Inspector(clip) {
   const idx = state.v1.findIndex((c) => c.id === clip.id) + 1;
   if (el("v1-inspector-label")) el("v1-inspector-label").textContent = `V1 #${idx} \u00B7 ${clip.name}`;
@@ -123,6 +210,7 @@ export function renderV1Inspector(clip) {
   if (el("v1-fliph-input")) el("v1-fliph-input").checked = Boolean(clip.flip_h);
   if (el("v1-flipv-input")) el("v1-flipv-input").checked = Boolean(clip.flip_v);
   if (el("v1-mute-input")) el("v1-mute-input").checked = Boolean(clip.mute);
+  syncCropStripUI("v1", "v1", clip);
 }
 
 export function renderAudioInspector(track, clip) {
@@ -725,6 +813,7 @@ export function bindClipInspectorEvents() {
   el("v1-dup-btn")?.addEventListener("click", duplicateSelected);
   el("v1-ytp-btn")?.addEventListener("click", () => autoYtpChop(state.selection.id));
   el("v1-delete-btn")?.addEventListener("click", () => deleteSelected(false));
+  bindCropStripEvents("v1", "v1", getV1);
 
   // V1 Quick-Actions
   el("v1-qa-rev")?.addEventListener("click", toggleReverseSelected);

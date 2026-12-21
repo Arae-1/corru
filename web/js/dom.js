@@ -54,6 +54,14 @@ const ICON_SPECS = {
   cut: [["path", { d: "M3.2 2.5L8.8 9.5M8.8 2.5L3.2 9.5" }]],
   play: [["polygon", { points: "3,2 10,6 3,10", fill: "currentColor", stroke: "none" }]],
   crash: [["path", { d: "M7 1.5L3 6.5h3L5 10.5l4-5H6l1-4z" }]],
+  crop: [
+    ["path", { d: "M3.2 1.4v7.4h7.4" }],
+    ["path", { d: "M1.4 3.2h7.4v7.4" }],
+  ],
+  search: [
+    ["circle", { cx: "5.2", cy: "5.2", r: "3.2" }],
+    ["path", { d: "M7.6 7.6l2.8 2.8" }],
+  ],
 };
 
 const iconTemplateCache = new Map();

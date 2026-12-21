@@ -29,9 +29,12 @@ import {
   cloneHooks,
   cloneV2Keyframes,
   sortKeyframes,
+  hasCrop,
+  resetClipCrop,
   pushHistory,
   scheduleAutosave,
 } from "../state.js";
+import { enterCropMode, syncCropOverlay } from "../cropOverlay.js";
 import {
   HOOK_DEFS,
   getSelectedFxSegment,
@@ -458,6 +461,24 @@ export function buildNleContextMenuItems(e, clickSec) {
     if (trackType === "v1" || trackType === "v2") {
       items.push(
         { sep: true },
+        {
+          label: "Crop Video\u2026",
+          kbd: "C",
+          onClick: () => enterCropMode(trackType, clip.id),
+        },
+        ...(hasCrop(clip)
+          ? [
+              {
+                label: "Reset Crop",
+                onClick: () => {
+                  pushHistory();
+                  resetClipCrop(clip);
+                  syncCropOverlay();
+                  emit("render:all");
+                },
+              },
+            ]
+          : []),
         {
           label: "Flip H",
           checked: Boolean(clip.flip_h),

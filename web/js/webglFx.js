@@ -31,6 +31,42 @@ function clamp(v, min, max) {
   return v < min ? min : v > max ? max : v;
 }
 
+function normalizeLayerCrop(crop) {
+  if (!crop) return { l: 0, r: 0, t: 0, b: 0 };
+  let l = clamp(Number(crop.l) || 0, 0, 0.92);
+  let r = clamp(Number(crop.r) || 0, 0, 0.92);
+  let t = clamp(Number(crop.t) || 0, 0, 0.92);
+  let b = clamp(Number(crop.b) || 0, 0, 0.92);
+  if (l + r > 0.92) {
+    const s = 0.92 / (l + r);
+    l *= s;
+    r *= s;
+  }
+  if (t + b > 0.92) {
+    const s = 0.92 / (t + b);
+    t *= s;
+    b *= s;
+  }
+  return { l, r, t, b };
+}
+
+function drawCropped2D(ctx, source, crop, dx, dy, dw, dh) {
+  const c = normalizeLayerCrop(crop);
+  if (c.l > 0 || c.r > 0 || c.t > 0 || c.b > 0) {
+    const swFull = source.videoWidth || source.naturalWidth || source.width || 0;
+    const shFull = source.videoHeight || source.naturalHeight || source.height || 0;
+    if (swFull > 0 && shFull > 0) {
+      const sx = swFull * c.l;
+      const sy = shFull * c.t;
+      const sw = Math.max(1, swFull * (1 - c.l - c.r));
+      const sh = Math.max(1, shFull * (1 - c.t - c.b));
+      ctx.drawImage(source, sx, sy, sw, sh, dx, dy, dw, dh);
+      return;
+    }
+  }
+  ctx.drawImage(source, dx, dy, dw, dh);
+}
+
 export function effHookStrength(raw, intensity = 1.0) {
   const x = clamp((Number(raw) || 0) * (Number(intensity) || 0), 0, 1);
   if (x <= 0) return 0;
@@ -115,10 +151,12 @@ uniform int u_compositeMode;
 uniform int u_hasV1;
 uniform vec4 u_v1Rect;       // normalized top-down: x, y, w, h
 uniform vec2 u_v1Flip;       // flipH, flipV
+uniform vec4 u_v1Crop;       // source-space margins: l, r, t, b
 
 uniform int u_hasV2;
 uniform vec4 u_v2Rect;       // normalized top-down: x, y, w, h
 uniform vec2 u_v2Flip;       // flipH, flipV
+uniform vec4 u_v2Crop;       // source-space margins: l, r, t, b
 uniform float u_v2Rotation;  // radians
 uniform float u_v2Opacity;
 uniform int u_v2Blend;       // 0=normal,1=diff,2=screen,3=mult,4=add,5=overlay,6=excl
@@ -219,7 +257,9 @@ vec3 sampleComposite(vec2 uv) {
     if (lx >= 0.0 && lx <= 1.0 && ly >= 0.0 && ly <= 1.0) {
       if (u_v1Flip.x > 0.5) lx = 1.0 - lx;
       if (u_v1Flip.y > 0.5) ly = 1.0 - ly;
-      col = texture(u_v1Tex, vec2(lx, 1.0 - ly)).rgb;
+      float sx = u_v1Crop.x + lx * (1.0 - u_v1Crop.x - u_v1Crop.y);
+      float sy = u_v1Crop.z + ly * (1.0 - u_v1Crop.z - u_v1Crop.w);
+      col = texture(u_v1Tex, vec2(sx, 1.0 - sy)).rgb;
     }
   }
 
@@ -238,7 +278,9 @@ vec3 sampleComposite(vec2 uv) {
     if (lx >= 0.0 && lx <= 1.0 && ly >= 0.0 && ly <= 1.0) {
       if (u_v2Flip.x > 0.5) lx = 1.0 - lx;
       if (u_v2Flip.y > 0.5) ly = 1.0 - ly;
-      vec4 v2Sample = texture(u_v2Tex, vec2(lx, 1.0 - ly));
+      float sx = u_v2Crop.x + lx * (1.0 - u_v2Crop.x - u_v2Crop.y);
+      float sy = u_v2Crop.z + ly * (1.0 - u_v2Crop.z - u_v2Crop.w);
+      vec4 v2Sample = texture(u_v2Tex, vec2(sx, 1.0 - sy));
       float alpha = clamp(u_v2Opacity, 0.0, 1.0) * v2Sample.a;
       vec3 blended = blendV2(col, v2Sample.rgb, u_v2Blend);
       col = mix(col, blended, alpha);
@@ -736,8 +778,8 @@ export class LiveFxRenderer {
     const uniformNames = [
       "u_sourceTex", "u_prevTex", "u_v1Tex", "u_v2Tex",
       "u_resolution", "u_frameSeed", "u_frameIdx", "u_hasPrev", "u_freeze", "u_compositeMode",
-      "u_hasV1", "u_v1Rect", "u_v1Flip",
-      "u_hasV2", "u_v2Rect", "u_v2Flip", "u_v2Rotation", "u_v2Opacity", "u_v2Blend",
+      "u_hasV1", "u_v1Rect", "u_v1Flip", "u_v1Crop",
+      "u_hasV2", "u_v2Rect", "u_v2Flip", "u_v2Crop", "u_v2Rotation", "u_v2Opacity", "u_v2Blend",
       "u_showV2Sel", "u_v2SelRect", "u_snapGuides",
       "u_eColor", "u_eSwap", "u_eShift", "u_eQuant", "u_eBit", "u_eTear",
       "u_eSlice", "u_eBlock", "u_eMelt", "u_eEdge", "u_eEcho", "u_eTrail",
@@ -882,7 +924,7 @@ export class LiveFxRenderer {
         ctx.save();
         ctx.translate(dx + dw / 2, dy + dh / 2);
         ctx.scale(v1.flipH ? -1 : 1, v1.flipV ? -1 : 1);
-        ctx.drawImage(v1.source, -dw / 2, -dh / 2, dw, dh);
+        drawCropped2D(ctx, v1.source, v1.crop, -dw / 2, -dh / 2, dw, dh);
         ctx.restore();
       }
       const v2 = layers?.v2;
@@ -894,7 +936,7 @@ export class LiveFxRenderer {
         ctx.translate(dx + dw / 2, dy + dh / 2);
         if (v2.rotation) ctx.rotate(v2.rotation);
         ctx.scale(v2.flipH ? -1 : 1, v2.flipV ? -1 : 1);
-        ctx.drawImage(v2.source, -dw / 2, -dh / 2, dw, dh);
+        drawCropped2D(ctx, v2.source, v2.crop, -dw / 2, -dh / 2, dw, dh);
         ctx.restore();
       }
       this._render2D(this._fallbackCompositeCanvas, w, h, hooks, intensity, timeSec, seed);
@@ -990,8 +1032,10 @@ export class LiveFxRenderer {
       const hasV1 = Boolean(v1 && this._hasV1Tex && v1.rect);
       gl.uniform1i(this._uniforms.u_hasV1, hasV1 ? 1 : 0);
       if (hasV1) {
+        const v1Crop = normalizeLayerCrop(v1.crop);
         gl.uniform4f(this._uniforms.u_v1Rect, v1.rect.dx / w, v1.rect.dy / h, v1.rect.dw / w, v1.rect.dh / h);
         gl.uniform2f(this._uniforms.u_v1Flip, v1.flipH ? 1 : 0, v1.flipV ? 1 : 0);
+        gl.uniform4f(this._uniforms.u_v1Crop, v1Crop.l, v1Crop.r, v1Crop.t, v1Crop.b);
       }
 
       const v2 = layers.v2;
@@ -1007,8 +1051,10 @@ export class LiveFxRenderer {
           overlay: 5,
           exclusion: 6,
         };
+        const v2Crop = normalizeLayerCrop(v2.crop);
         gl.uniform4f(this._uniforms.u_v2Rect, v2.rect.dx / w, v2.rect.dy / h, v2.rect.dw / w, v2.rect.dh / h);
         gl.uniform2f(this._uniforms.u_v2Flip, v2.flipH ? 1 : 0, v2.flipV ? 1 : 0);
+        gl.uniform4f(this._uniforms.u_v2Crop, v2Crop.l, v2Crop.r, v2Crop.t, v2Crop.b);
         gl.uniform1f(this._uniforms.u_v2Rotation, Number(v2.rotation) || 0);
         gl.uniform1f(this._uniforms.u_v2Opacity, clamp(Number(v2.opacity ?? 1), 0, 1));
         gl.uniform1i(this._uniforms.u_v2Blend, BLEND_INDEX[v2.blend] ?? 0);

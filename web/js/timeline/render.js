@@ -20,6 +20,7 @@ import {
   sortV1,
   getTimelineDuration,
   getAudioTrackArray,
+  hasCrop,
   interpolateFxSegmentHooks,
   interpolateFxTrackHooks,
   scheduleAutosave,
@@ -80,6 +81,10 @@ function buildClipBadges(trackType, c) {
 
   if ((trackType === "v1" || trackType === "v2") && (c.flip_h || c.flip_v)) {
     wrap.appendChild(makeClipBadge("flip", "", "Flipped"));
+  }
+
+  if ((trackType === "v1" || trackType === "v2") && hasCrop(c)) {
+    wrap.appendChild(makeClipBadge("crop", "", "Cropped", "crop"));
   }
 
   if (isCrash) {

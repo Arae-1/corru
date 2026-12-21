@@ -417,10 +417,11 @@ def _build_video_norm_filters(
     fps: float | None = None,
     pix_fmt: str | None = None,
     force_fps: bool = False,
+    force_scale: bool = False,
 ) -> list[str]:
     """Build minimal video normalization filters, skipping redundant scale/pad/fps/format."""
     filters: list[str] = []
-    if src_w != target_w or src_h != target_h:
+    if force_scale or src_w != target_w or src_h != target_h:
         filters.append(f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease")
         filters.append(f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2")
         filters.append("setsar=1")
@@ -446,6 +447,60 @@ def atempo_chain(speed: float) -> str:
     if abs(s - 1.0) > 1e-4:
         parts.append(f"atempo={s:.6f}")
     return ",".join(parts)
+
+
+def parse_crop_fields(label: str, item: dict[str, Any]) -> dict[str, float]:
+    """Parse and clamp normalized crop margins (crop_l, crop_r, crop_t, crop_b)."""
+    max_crop = 0.92
+    vals: list[float] = []
+    for key in ("crop_l", "crop_r", "crop_t", "crop_b"):
+        raw = item.get(key)
+        try:
+            val = float(raw) if raw is not None else 0.0
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid {label} {key}: {exc}") from exc
+        if not math.isfinite(val):
+            raise ValueError(f"Invalid {label} {key}: must be finite")
+        vals.append(max(0.0, min(max_crop, val)))
+    crop_l, crop_r, crop_t, crop_b = vals
+    if crop_l + crop_r > max_crop:
+        scale = max_crop / (crop_l + crop_r)
+        crop_l *= scale
+        crop_r *= scale
+    if crop_t + crop_b > max_crop:
+        scale = max_crop / (crop_t + crop_b)
+        crop_t *= scale
+        crop_b *= scale
+    return {
+        "crop_l": round(crop_l, 4),
+        "crop_r": round(crop_r, 4),
+        "crop_t": round(crop_t, 4),
+        "crop_b": round(crop_b, 4),
+    }
+
+
+def has_crop(clip: dict[str, Any]) -> bool:
+    """Return True if any normalized crop margin exceeds 0.0005."""
+    return any(
+        float(clip.get(k, 0.0) or 0.0) > 0.0005
+        for k in ("crop_l", "crop_r", "crop_t", "crop_b")
+    )
+
+
+def build_crop_filter(clip: dict[str, Any]) -> str | None:
+    """Build an FFmpeg even-pixel source-space crop filter string, or None when uncropped."""
+    if not has_crop(clip):
+        return None
+    l = max(0.0, float(clip.get("crop_l", 0.0) or 0.0))
+    r = max(0.0, float(clip.get("crop_r", 0.0) or 0.0))
+    t = max(0.0, float(clip.get("crop_t", 0.0) or 0.0))
+    b = max(0.0, float(clip.get("crop_b", 0.0) or 0.0))
+    return (
+        f"crop=w=max(2\\,trunc(iw*(1-{l:.4f}-{r:.4f})/2)*2)"
+        f":h=max(2\\,trunc(ih*(1-{t:.4f}-{b:.4f})/2)*2)"
+        f":x=trunc(iw*{l:.4f}/2)*2"
+        f":y=trunc(ih*{t:.4f}/2)*2"
+    )
 
 
 def _parse_crash_fields(label: str, item: dict[str, Any]) -> dict[str, Any]:
@@ -563,6 +618,7 @@ def is_nle_fast_path(
         and not c["pingpong"]
         and not c["flip_h"]
         and not c["flip_v"]
+        and not has_crop(c)
         and not c["mute"]
         and abs(c["volume"] - 1.0) <= 1e-4
         and float(c.get("earrape", 0.0) or 0.0) <= 0.0
@@ -655,6 +711,7 @@ def parse_v1_clip(idx: int, item: Any) -> dict[str, Any]:
         raise ValueError(f"Invalid V1 clip {idx} timeline_start/repeat/bloom: {exc}") from exc
 
     crash = _parse_crash_fields(f"V1 clip {idx}", item)
+    crop = parse_crop_fields(f"V1 clip {idx}", item)
     repeat = max(1, min(250, repeat_raw))
     pingpong = bool(item.get("pingpong", False))
     raw_unit_dur = base["seg_dur"] / base["speed"]
@@ -671,6 +728,7 @@ def parse_v1_clip(idx: int, item: Any) -> dict[str, Any]:
             "mute": bool(item.get("mute", False)),
             "mosh_after": bool(item.get("mosh_after", False)),
             "bloom": max(0.0, min(1.0, bloom_raw)),
+            **crop,
             **crash,
             "effective_dur": effective_dur,
         }
@@ -744,6 +802,7 @@ def parse_v2_clip(idx: int, item: Any) -> dict[str, Any]:
             )
         keyframes.sort(key=lambda k: k["t"])
 
+    crop = parse_crop_fields(f"V2 clip {idx}", item)
     effective_dur = base["seg_dur"] / base["speed"]
     base.update(
         {
@@ -757,6 +816,7 @@ def parse_v2_clip(idx: int, item: Any) -> dict[str, Any]:
             "y": max(0.0, min(1.0, y_pos)),
             "keyframes": keyframes,
             "mute": bool(item.get("mute", False)),
+            **crop,
             "effective_dur": effective_dur,
         }
     )
@@ -1102,6 +1162,7 @@ def build_nle_ffmpeg_command(
         else:
             cmd.extend(["-i", str(c["path"])])
 
+        crop_filter = build_crop_filter(c)
         if crash_dur > 0.0:
             effective_dur = crash_dur
             v_final_lbl = f"[v1v_{i}]"
@@ -1113,7 +1174,10 @@ def build_nle_ffmpeg_command(
                     canvas_h,
                     c.get("fps"),
                     c.get("pix_fmt"),
+                    force_scale=bool(crop_filter),
                 )
+                if crop_filter:
+                    norm.insert(0, crop_filter)
                 norm_str = f",{','.join(norm)}" if norm else ""
                 n_frames = max(1, round(crash_dur * 30.0))
                 v_chain = (
@@ -1168,7 +1232,10 @@ def build_nle_ffmpeg_command(
                     canvas_h,
                     c.get("fps"),
                     c.get("pix_fmt"),
+                    force_scale=bool(crop_filter),
                 )
+                if crop_filter:
+                    norm.insert(0, crop_filter)
                 norm_str = f",{','.join(norm)}" if norm else ""
                 if is_image:
                     v_chain = f"[{inp_idx}:v]trim=0:{unit_dur:.6f},setpts=PTS-STARTPTS{norm_str}"
@@ -1330,10 +1397,21 @@ def build_nle_ffmpeg_command(
             v2_pad_dur = effective_dur
             t_end_expr = t_end
         has_vid = c.get("has_video", True)
+        crop_filter = build_crop_filter(c) if has_vid else None
         v2_src_w = c["width"] if has_vid else canvas_w
         v2_src_h = c["height"] if has_vid else canvas_h
+        if crop_filter:
+            crop_l = max(0.0, float(c.get("crop_l", 0.0) or 0.0))
+            crop_r = max(0.0, float(c.get("crop_r", 0.0) or 0.0))
+            crop_t = max(0.0, float(c.get("crop_t", 0.0) or 0.0))
+            crop_b = max(0.0, float(c.get("crop_b", 0.0) or 0.0))
+            eff_src_w = max(2, (int(v2_src_w * (1.0 - crop_l - crop_r)) // 2) * 2)
+            eff_src_h = max(2, (int(v2_src_h * (1.0 - crop_t - crop_b)) // 2) * 2)
+        else:
+            eff_src_w = v2_src_w
+            eff_src_h = v2_src_h
         scaled_w = max(2, (int(round(canvas_w * c["scale"])) // 2) * 2)
-        scaled_h = max(2, (int(round(scaled_w * v2_src_h / max(1, v2_src_w))) // 2) * 2)
+        scaled_h = max(2, (int(round(scaled_w * eff_src_h / max(1, eff_src_w))) // 2) * 2)
         blend = c["blend"]
         opacity = c["opacity"]
         x_pos = c["x"]
@@ -1341,7 +1419,9 @@ def build_nle_ffmpeg_command(
 
         if has_vid:
             v2_norm: list[str] = []
-            if v2_src_w != scaled_w or v2_src_h != scaled_h:
+            if crop_filter:
+                v2_norm.append(crop_filter)
+            if crop_filter or v2_src_w != scaled_w or v2_src_h != scaled_h:
                 v2_norm.append(f"scale={scaled_w}:{scaled_h}")
                 v2_norm.append("setsar=1")
             if c.get("fps") is None or abs(c["fps"] - 30.0) > 0.05:

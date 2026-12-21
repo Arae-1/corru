@@ -17,6 +17,120 @@ import {
 
 let previewMediaItem = null;
 let lastMediaBinKey = null;
+let mediaSearchQuery = "";
+let mediaTypeFilter = "all";
+
+const VALID_MEDIA_FILTERS = new Set(["all", "video", "audio", "image"]);
+
+function getFilteredMediaInputs() {
+  const q = mediaSearchQuery.trim().toLowerCase();
+  return state.inputs.filter((item) => {
+    if (mediaTypeFilter !== "all" && (item.media_type || "video") !== mediaTypeFilter) {
+      return false;
+    }
+    if (q) {
+      const name = String(item.name || "").toLowerCase();
+      const path = String(item.path || "").toLowerCase();
+      if (!name.includes(q) && !path.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function syncMediaBinFilterUI() {
+  const searchIn = el("media-bin-search");
+  if (searchIn && searchIn.value !== mediaSearchQuery) {
+    searchIn.value = mediaSearchQuery;
+  }
+  const clearBtn = el("media-bin-search-clear");
+  if (clearBtn) {
+    clearBtn.classList.toggle("hidden", !mediaSearchQuery);
+  }
+  const filters = el("media-bin-filters");
+  if (filters) {
+    for (const pill of filters.querySelectorAll(".filter-pill[data-media-filter]")) {
+      pill.classList.toggle("active", pill.dataset.mediaFilter === mediaTypeFilter);
+    }
+  }
+}
+
+function clearMediaBinFilters() {
+  mediaSearchQuery = "";
+  mediaTypeFilter = "all";
+  syncMediaBinFilterUI();
+  renderMediaBin();
+}
+
+export function initMediaBinControls() {
+  const searchIn = el("media-bin-search");
+  const clearBtn = el("media-bin-search-clear");
+  const filters = el("media-bin-filters");
+
+  if (searchIn) {
+    searchIn.addEventListener("input", () => {
+      mediaSearchQuery = searchIn.value;
+      if (clearBtn) clearBtn.classList.toggle("hidden", !mediaSearchQuery);
+      renderMediaBin();
+    });
+    searchIn.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && mediaSearchQuery) {
+        e.preventDefault();
+        mediaSearchQuery = "";
+        searchIn.value = "";
+        if (clearBtn) clearBtn.classList.add("hidden");
+        renderMediaBin();
+      }
+    });
+  }
+
+  if (clearBtn) {
+    clearBtn.classList.toggle("hidden", !mediaSearchQuery);
+    clearBtn.addEventListener("click", () => {
+      mediaSearchQuery = "";
+      if (searchIn) {
+        searchIn.value = "";
+        searchIn.focus();
+      }
+      clearBtn.classList.add("hidden");
+      renderMediaBin();
+    });
+  }
+
+  if (filters) {
+    filters.addEventListener("click", (e) => {
+      const pill = e.target.closest(".filter-pill[data-media-filter]");
+      if (!pill) return;
+      const next = pill.dataset.mediaFilter;
+      if (!VALID_MEDIA_FILTERS.has(next)) return;
+      mediaTypeFilter = next;
+      syncMediaBinFilterUI();
+      renderMediaBin();
+    });
+  }
+}
+
+function updateMediaBinCounts(filteredCount) {
+  const filters = el("media-bin-filters");
+  if (filters) {
+    const counts = { all: state.inputs.length, video: 0, audio: 0, image: 0 };
+    for (const item of state.inputs) {
+      const t = item.media_type || "video";
+      if (t === "audio" || t === "image") counts[t] += 1;
+      else counts.video += 1;
+    }
+    for (const node of filters.querySelectorAll(".pill-count[data-media-count]")) {
+      const key = node.dataset.mediaCount;
+      if (key in counts) node.textContent = String(counts[key]);
+    }
+  }
+  const countEl = el("media-bin-count");
+  if (countEl) {
+    const isFiltered = mediaTypeFilter !== "all" || mediaSearchQuery.trim().length > 0;
+    countEl.textContent = isFiltered
+      ? `${filteredCount}/${state.inputs.length}`
+      : String(state.inputs.length);
+  }
+}
 
 export function getPreviewMediaItem() {
   return previewMediaItem;
@@ -167,24 +281,49 @@ export function renderMediaBin() {
   if (!list) return;
 
   if (state.inputs.length === 0) {
+    updateMediaBinCounts(0);
     if (lastMediaBinKey === "__empty__" && list.querySelector(".media-bin-empty")) return;
     lastMediaBinKey = "__empty__";
     list.innerHTML = '<div class="media-bin-empty">No media loaded</div>';
     return;
   }
 
-  const listKey = state.inputs
-    .map((i) => `${i.path}|${i.name}|${i.duration || 0}|${i.media_type || ""}`)
-    .join("\n");
+  const filtered = getFilteredMediaInputs();
+  updateMediaBinCounts(filtered.length);
 
-  if (lastMediaBinKey === listKey && list.children.length === state.inputs.length) {
+  if (filtered.length === 0) {
+    const emptyKey = `__nomatch__|${mediaTypeFilter}|${mediaSearchQuery}`;
+    if (lastMediaBinKey === emptyKey && list.querySelector(".media-bin-empty")) return;
+    lastMediaBinKey = emptyKey;
+    list.innerHTML = "";
+    const empty = document.createElement("div");
+    empty.className = "media-bin-empty";
+    const msg = document.createElement("span");
+    msg.textContent = "No matching media";
+    const clear = document.createElement("button");
+    clear.type = "button";
+    clear.className = "btn btn-sm";
+    clear.textContent = "Clear";
+    clear.addEventListener("click", clearMediaBinFilters);
+    empty.append(msg, clear);
+    list.appendChild(empty);
+    return;
+  }
+
+  const listKey = [
+    mediaTypeFilter,
+    mediaSearchQuery,
+    ...filtered.map((i) => `${i.path}|${i.name}|${i.duration || 0}|${i.media_type || ""}`),
+  ].join("\n");
+
+  if (lastMediaBinKey === listKey && list.children.length === filtered.length) {
     updateMediaBinSelectionInPlace(list);
     return;
   }
   lastMediaBinKey = listKey;
   list.innerHTML = "";
 
-  for (const item of state.inputs) {
+  for (const item of filtered) {
     const row = document.createElement("div");
     row.className = "media-bin-item";
     row.dataset.path = item.path;

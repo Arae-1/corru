@@ -14,6 +14,7 @@
   <link rel="modulepreload" href="/js/projects.js" />
   <link rel="modulepreload" href="/js/jobs.js" />
   <link rel="modulepreload" href="/js/playback.js" />
+  <link rel="modulepreload" href="/js/cropOverlay.js" />
   <link rel="modulepreload" href="/js/webglFx.js" />
   <link rel="modulepreload" href="/js/keybinds.js" />
   <link rel="modulepreload" href="/js/inspector/inspector.js" />
@@ -194,8 +195,27 @@
       <section class="nle-top-stage">
         <aside class="panel media-bin" id="media-bin">
           <div class="media-bin-header">
-            <span class="panel-title">Media Bin</span>
+            <span class="media-bin-title-wrap">
+              <span class="panel-title">Media Bin</span>
+              <span id="media-bin-count" class="media-bin-count"></span>
+            </span>
             <button type="button" id="upload-btn" class="btn btn-sm" title="Upload one or more media files">+ Upload</button>
+          </div>
+          <div class="media-bin-controls">
+            <div class="media-bin-search-wrap">
+              <svg class="corru-icon media-bin-search-icon" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="5.2" cy="5.2" r="3.2"></circle>
+                <path d="M7.6 7.6l2.8 2.8"></path>
+              </svg>
+              <input type="search" id="media-bin-search" class="media-bin-search" placeholder="Search media..." aria-label="Search media" autocomplete="off" />
+              <button type="button" id="media-bin-search-clear" class="media-bin-search-clear hidden" aria-label="Clear search" title="Clear search">&times;</button>
+            </div>
+            <div id="media-bin-filters" class="media-bin-filters" role="tablist" aria-label="Filter media by type">
+              <button type="button" class="filter-pill active" data-media-filter="all">All <span class="pill-count" data-media-count="all">0</span></button>
+              <button type="button" class="filter-pill" data-media-filter="video">Video <span class="pill-count" data-media-count="video">0</span></button>
+              <button type="button" class="filter-pill" data-media-filter="audio">Audio <span class="pill-count" data-media-count="audio">0</span></button>
+              <button type="button" class="filter-pill" data-media-filter="image">Img <span class="pill-count" data-media-count="image">0</span></button>
+            </div>
           </div>
           <div class="media-bin-list" id="media-bin-list"></div>
         </aside>
@@ -218,6 +238,35 @@
                   </div>
                   <span class="ab-tag ab-tag-a">SOURCE</span>
                   <span class="ab-tag ab-tag-b">OUTPUT</span>
+                </div>
+                <div id="crop-overlay" class="crop-overlay hidden" aria-label="Video crop tool">
+                  <div id="crop-box" class="crop-box">
+                    <div class="crop-grid" aria-hidden="true">
+                      <span class="crop-grid-line v1"></span>
+                      <span class="crop-grid-line v2"></span>
+                      <span class="crop-grid-line h1"></span>
+                      <span class="crop-grid-line h2"></span>
+                    </div>
+                    <div id="crop-dims-badge" class="crop-dims-badge"></div>
+                    <div class="crop-handle crop-handle-nw" data-handle="nw"></div>
+                    <div class="crop-handle crop-handle-n" data-handle="n"></div>
+                    <div class="crop-handle crop-handle-ne" data-handle="ne"></div>
+                    <div class="crop-handle crop-handle-e" data-handle="e"></div>
+                    <div class="crop-handle crop-handle-se" data-handle="se"></div>
+                    <div class="crop-handle crop-handle-s" data-handle="s"></div>
+                    <div class="crop-handle crop-handle-sw" data-handle="sw"></div>
+                    <div class="crop-handle crop-handle-w" data-handle="w"></div>
+                  </div>
+                  <div id="crop-toolbar" class="crop-toolbar" role="toolbar" aria-label="Crop controls">
+                    <button type="button" class="crop-pill active" data-crop-aspect="free">Free</button>
+                    <button type="button" class="crop-pill" data-crop-aspect="16:9">16:9</button>
+                    <button type="button" class="crop-pill" data-crop-aspect="9:16">9:16</button>
+                    <button type="button" class="crop-pill" data-crop-aspect="4:3">4:3</button>
+                    <button type="button" class="crop-pill" data-crop-aspect="1:1">1:1</button>
+                    <span class="crop-toolbar-sep" aria-hidden="true"></span>
+                    <button type="button" id="crop-reset-btn" class="crop-pill" title="Reset crop">Reset</button>
+                    <button type="button" id="crop-done-btn" class="crop-pill crop-pill-done" title="Finish cropping (Enter)">Done</button>
+                  </div>
                 </div>
                 <video id="source-video" preload="metadata"></video>
                 <video id="v2-preview-video" muted preload="auto"></video>
@@ -273,6 +322,7 @@
                     <button type="button" id="v1-close-gaps-btn" class="btn btn-sm" title="Ripple-close all V1 gaps">Close Gaps</button>
                     <button type="button" id="v1-move-left-btn" class="btn btn-sm" title="Move left">&#x25C0;</button>
                     <button type="button" id="v1-move-right-btn" class="btn btn-sm" title="Move right">&#x25B6;</button>
+                    <button type="button" id="v1-crop-btn" class="btn btn-sm" title="Crop video on canvas (C)">Crop</button>
                     <button type="button" id="v1-dup-btn" class="btn btn-sm" title="Duplicate">Dup</button>
                     <button type="button" id="v1-ytp-btn" class="btn btn-sm btn-amber" title="Slice into rapid YTP sequence">Auto-YTP Chop</button>
                     <button type="button" id="v1-delete-btn" class="btn btn-sm nle-seg-delete" aria-label="Delete V1 clip">&times;</button>
@@ -320,12 +370,21 @@
                   <label class="checkbox-inline"><input type="checkbox" id="v1-flipv-input" /><span>Flip V</span></label>
                   <label class="checkbox-inline"><input type="checkbox" id="v1-mute-input" /><span>Mute</span></label>
                 </div>
+                <div id="v1-crop-strip" class="insp-crop-strip hidden">
+                  <span class="insp-crop-title">Crop %</span>
+                  <label class="insp-crop-field"><span>L</span><input type="number" id="v1-crop-l" min="0" max="92" step="1" /></label>
+                  <label class="insp-crop-field"><span>T</span><input type="number" id="v1-crop-t" min="0" max="92" step="1" /></label>
+                  <label class="insp-crop-field"><span>R</span><input type="number" id="v1-crop-r" min="0" max="92" step="1" /></label>
+                  <label class="insp-crop-field"><span>B</span><input type="number" id="v1-crop-b" min="0" max="92" step="1" /></label>
+                  <button type="button" id="v1-crop-reset-btn" class="btn btn-sm" title="Reset crop">Reset</button>
+                </div>
               </div>
 
               <div class="nle-inspector hidden" id="v2-inspector">
                 <div class="insp-header">
                   <span id="v2-inspector-label" class="nle-inspector-id nle-v2-id">V2 #1</span>
                   <div class="insp-header-actions">
+                    <button type="button" id="v2-crop-btn" class="btn btn-sm" title="Crop video on canvas (C)">Crop</button>
                     <button type="button" id="v2-dup-btn" class="btn btn-sm" title="Duplicate">Dup</button>
                     <button type="button" id="v2-delete-btn" class="btn btn-sm nle-seg-delete" aria-label="Delete V2 clip">&times;</button>
                   </div>
@@ -420,6 +479,14 @@
                   <label class="checkbox-inline"><input type="checkbox" id="v2-fliph-input" /><span>Flip H</span></label>
                   <label class="checkbox-inline"><input type="checkbox" id="v2-flipv-input" /><span>Flip V</span></label>
                   <label class="checkbox-inline"><input type="checkbox" id="v2-mute-input" /><span>Mute</span></label>
+                </div>
+                <div id="v2-crop-strip" class="insp-crop-strip hidden">
+                  <span class="insp-crop-title">Crop %</span>
+                  <label class="insp-crop-field"><span>L</span><input type="number" id="v2-crop-l" min="0" max="92" step="1" /></label>
+                  <label class="insp-crop-field"><span>T</span><input type="number" id="v2-crop-t" min="0" max="92" step="1" /></label>
+                  <label class="insp-crop-field"><span>R</span><input type="number" id="v2-crop-r" min="0" max="92" step="1" /></label>
+                  <label class="insp-crop-field"><span>B</span><input type="number" id="v2-crop-b" min="0" max="92" step="1" /></label>
+                  <button type="button" id="v2-crop-reset-btn" class="btn btn-sm" title="Reset crop">Reset</button>
                 </div>
               </div>
 

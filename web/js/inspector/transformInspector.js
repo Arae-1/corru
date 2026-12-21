@@ -18,7 +18,12 @@ import {
 import { snapCoord, snapScale, seekSequenceTo, renderPreviewFrame } from "../playback.js";
 import { renderV2Track } from "../timeline/render.js";
 import { duplicateSelected, deleteSelected, toggleReverseSelected } from "../timeline/interactions.js";
-import { bindSpeedQuickActions, syncSpeedQuickActionsActive } from "./clipInspector.js";
+import {
+  bindSpeedQuickActions,
+  syncSpeedQuickActionsActive,
+  syncCropStripUI,
+  bindCropStripEvents,
+} from "./clipInspector.js";
 
 function numOr(val, fallback) {
   const n = Number(val);
@@ -198,6 +203,7 @@ export function renderV2Inspector(clip) {
   if (el("v2-fliph-input")) el("v2-fliph-input").checked = Boolean(clip.flip_h);
   if (el("v2-flipv-input")) el("v2-flipv-input").checked = Boolean(clip.flip_v);
   if (el("v2-mute-input")) el("v2-mute-input").checked = Boolean(clip.mute);
+  syncCropStripUI("v2", "v2", clip);
   syncV2InspectorToPlayhead();
 }
 
@@ -407,6 +413,7 @@ export function bindTransformInspectorEvents() {
   });
   el("v2-dup-btn")?.addEventListener("click", duplicateSelected);
   el("v2-delete-btn")?.addEventListener("click", () => deleteSelected(false));
+  bindCropStripEvents("v2", "v2", getV2);
 
   // V2 Quick-Actions
   el("v2-qa-rev")?.addEventListener("click", toggleReverseSelected);

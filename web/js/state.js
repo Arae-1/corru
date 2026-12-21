@@ -206,9 +206,59 @@ export function normalizeCrashFields(c) {
   };
 }
 
+export const MAX_CROP_SUM = 0.92;
+
+function round4(v) {
+  return Math.round(v * 10000) / 10000;
+}
+
+export function normalizeClipCrop(clip) {
+  let l = clamp(Number(clip?.crop_l) || 0, 0, MAX_CROP_SUM);
+  let r = clamp(Number(clip?.crop_r) || 0, 0, MAX_CROP_SUM);
+  let t = clamp(Number(clip?.crop_t) || 0, 0, MAX_CROP_SUM);
+  let b = clamp(Number(clip?.crop_b) || 0, 0, MAX_CROP_SUM);
+  if (l + r > MAX_CROP_SUM) {
+    const s = MAX_CROP_SUM / (l + r);
+    l *= s;
+    r *= s;
+  }
+  if (t + b > MAX_CROP_SUM) {
+    const s = MAX_CROP_SUM / (t + b);
+    t *= s;
+    b *= s;
+  }
+  return {
+    crop_l: round4(l),
+    crop_r: round4(r),
+    crop_t: round4(t),
+    crop_b: round4(b),
+  };
+}
+
+export function hasCrop(clip) {
+  const c = normalizeClipCrop(clip);
+  return c.crop_l > 0.0005 || c.crop_r > 0.0005 || c.crop_t > 0.0005 || c.crop_b > 0.0005;
+}
+
+export function resetClipCrop(clip) {
+  if (!clip || typeof clip !== "object") return;
+  clip.crop_l = 0;
+  clip.crop_r = 0;
+  clip.crop_t = 0;
+  clip.crop_b = 0;
+}
+
+export function cloneV1Clip(c) {
+  return {
+    ...normalizeCrashFields(c),
+    ...normalizeClipCrop(c),
+  };
+}
+
 export function cloneV2Clip(c) {
   return {
     ...normalizeCrashFields(c),
+    ...normalizeClipCrop(c),
     keyframes: cloneV2Keyframes(c.keyframes),
   };
 }
@@ -391,6 +441,7 @@ export const state = {
   zoom: 1.0,
   snap: loadSnapPref(),
   liveFx: loadLiveFxPref(),
+  cropMode: null,
   dragState: null,
   draggingMedia: null,
   outputFilename: "",
@@ -529,7 +580,7 @@ export function captureSnapshot() {
   const codecSel = el("codec-select");
   const seedIn = el("seed-input");
   return {
-    v1: state.v1.map(normalizeCrashFields),
+    v1: state.v1.map(cloneV1Clip),
     v2: state.v2.map(cloneV2Clip),
     a1: state.a1.map(normalizeCrashFields),
     a2: state.a2.map(normalizeCrashFields),
@@ -554,7 +605,7 @@ export function captureSnapshot() {
 }
 
 export function restoreSnapshot(snap) {
-  state.v1 = snap.v1.map((c) => ({ ...c }));
+  state.v1 = snap.v1.map(cloneV1Clip);
   state.v2 = snap.v2.map(cloneV2Clip);
   state.a1 = (snap.a1 || []).map((c) => ({ ...c }));
   state.a2 = (snap.a2 || []).map((c) => ({ ...c }));
@@ -720,7 +771,7 @@ export function buildProjectPayload() {
   const useHooksIn = el("use-hooks-input");
   const sanitizeIn = el("sanitize-output-input");
   return {
-    v1: state.v1.map(normalizeCrashFields),
+    v1: state.v1.map(cloneV1Clip),
     v2: state.v2.map(cloneV2Clip),
     a1: state.a1.map(normalizeCrashFields),
     a2: state.a2.map(normalizeCrashFields),
@@ -765,7 +816,7 @@ export function applyProjectPayload(proj, projectName = "", { pushUndo = true } 
       ? proj.fx
       : [];
 
-    state.v1 = filterClips(proj.v1);
+    state.v1 = filterClips(proj.v1).map(cloneV1Clip);
     state.v2 = filterClips(proj.v2).map(cloneV2Clip);
     state.a1 = filterClips(proj.a1);
     state.a2 = filterClips(proj.a2);

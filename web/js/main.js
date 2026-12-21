@@ -51,6 +51,7 @@ import {
 import {
   getPreviewMediaItem,
   closeMediaPreviewModal,
+  initMediaBinControls,
   renderMediaBin,
   uploadFiles,
   saveCurrentProject,
@@ -60,6 +61,13 @@ import {
   importProjectFile,
   loadProjectsList,
 } from "./projects.js";
+import {
+  initCropOverlay,
+  enterCropMode,
+  exitCropMode,
+  toggleCropModeForSelection,
+  syncCropOverlay,
+} from "./cropOverlay.js";
 import {
   runTranscode,
   sanitizeOutput,
@@ -258,8 +266,12 @@ export function switchTab(tabName) {
   }
   if (tabName === "transcode") {
     renderPreviewFrame();
-  } else if (tabName === "projects") {
-    loadProjectsList();
+    syncCropOverlay();
+  } else {
+    if (state.cropMode) exitCropMode();
+    if (tabName === "projects") {
+      loadProjectsList();
+    }
   }
 }
 
@@ -304,6 +316,7 @@ export function renderAll() {
   updateHooksTargetUI();
   syncAllTracksToPlayhead(state.isPlaying, true);
   renderPreviewFrame();
+  syncCropOverlay();
   scheduleAutosave();
 }
 
@@ -499,6 +512,12 @@ function wireEventBus() {
   on("render:v2Inspector", (clip) => renderV2Inspector(clip));
   on("render:ytpDock", renderYtpDock);
   on("render:preview", renderPreviewFrame);
+  on("crop:change", () => {
+    renderInspector();
+    renderTimeline();
+    renderPreviewFrame();
+    syncCropOverlay();
+  });
 
   on("tab:switch", (tabName) => switchTab(tabName));
   on("dock:switch", (dockName) => switchDockTab(dockName));
@@ -517,7 +536,18 @@ function wireEventBus() {
   on("clip:addV1", ({ path, duration } = {}) => addV1Clip(path, duration));
   on("clip:addV2", ({ path, timelineStart, duration } = {}) => addV2Clip(path, timelineStart, duration));
   on("clip:addAudio", ({ track, path, timelineStart, duration } = {}) => addAudioClip(track, path, timelineStart, duration));
-  on("clip:select", ({ type, id } = {}) => selectItem(type, id));
+  on("clip:select", ({ type, id } = {}) => {
+    selectItem(type, id);
+    if (state.cropMode) {
+      if ((type === "v1" || type === "v2") && id != null) {
+        if (state.cropMode.track !== type || state.cropMode.id !== id) {
+          enterCropMode(type, id);
+        }
+      } else {
+        exitCropMode();
+      }
+    }
+  });
 
   on("drag:cleanup", () => {
     clearDropGhosts();
@@ -596,6 +626,8 @@ export async function init() {
   setupTimelineInteractions();
   setupTransportAndVideos();
   setupSequenceCanvasDrag();
+  initMediaBinControls();
+  initCropOverlay();
   renderKeybindsEditor();
 
   el("reset-keybinds-btn")?.addEventListener("click", () => {
@@ -603,6 +635,38 @@ export async function init() {
     applyHelpFilter();
   });
   setupKeyboardShortcuts();
+
+  window.addEventListener("keydown", (e) => {
+    const target = e.target;
+    const isEditable =
+      target instanceof HTMLElement &&
+      (target.tagName === "INPUT" ||
+        target.tagName === "TEXTAREA" ||
+        target.tagName === "SELECT" ||
+        target.isContentEditable);
+    if (isEditable) return;
+
+    if (state.cropMode && (e.key === "Escape" || e.key === "Enter")) {
+      e.preventDefault();
+      e.stopPropagation();
+      exitCropMode();
+      return;
+    }
+
+    if (
+      (e.key === "c" || e.key === "C") &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      !e.shiftKey &&
+      (state.selection?.type === "v1" || state.selection?.type === "v2") &&
+      state.selection?.id != null
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleCropModeForSelection();
+    }
+  }, true);
 
   document.querySelectorAll(".tab").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
