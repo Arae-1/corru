@@ -119,6 +119,7 @@ import {
   closeContextMenu,
   setupTimelineInteractions,
 } from "./timeline/interactions.js";
+import { initAppContextMenus } from "./appContextMenu.js";
 import {
   addFxSegment,
   closeFxDurationModal,
@@ -624,6 +625,7 @@ export async function init() {
   setupMenubar();
   bindInspectorEvents();
   setupTimelineInteractions();
+  initAppContextMenus();
   setupTransportAndVideos();
   setupSequenceCanvasDrag();
   initMediaBinControls();

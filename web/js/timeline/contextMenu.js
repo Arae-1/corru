@@ -84,6 +84,14 @@ export function openContextMenu(x, y, items) {
   emit("menus:close");
   menu.innerHTML = "";
   for (const item of items) {
+    if (item.header) {
+      const hdr = document.createElement("div");
+      hdr.className = "ctx-header";
+      hdr.setAttribute("role", "presentation");
+      hdr.textContent = item.header;
+      menu.appendChild(hdr);
+      continue;
+    }
     if (item.sep) {
       const sep = document.createElement("div");
       sep.className = "ctx-sep";

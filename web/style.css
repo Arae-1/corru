@@ -389,6 +389,20 @@ body {
   color: var(--err);
 }
 
+.ctx-header {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  padding: 3px 7px 2px;
+  user-select: none;
+  pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .ctx-sep {
   height: 1px;
   background: var(--border-ctrl);
