@@ -17,6 +17,7 @@ import {
   scheduleAutosave,
 } from "./state.js";
 import { getCropTargetRect, renderPreviewFrame, seekSequenceTo } from "./playback.js";
+import { getInputMetaByPath } from "./projects.js";
 
 const MIN_CROP_SIZE = Math.max(0.01, 1 - MAX_CROP_SUM);
 
@@ -369,8 +370,11 @@ export function setCropAspectPreset(preset) {
   }
 
   const target = getCropTargetRect();
-  const srcW = target?.srcW || 16;
-  const srcH = target?.srcH || 9;
+  const meta = !target ? getInputMetaByPath(clip.path) : null;
+  const metaW = Number(meta?.width) > 0 ? Number(meta.width) : 0;
+  const metaH = Number(meta?.height) > 0 ? Number(meta.height) : 0;
+  const srcW = target?.srcW || metaW || 16;
+  const srcH = target?.srcH || metaH || 9;
   const normRatio = getNormAspectRatio(nextPreset, srcW, srcH);
 
   let w = 1;

@@ -299,7 +299,7 @@ def probe_media(path: Path) -> dict[str, Any]:
         "-v",
         "error",
         "-show_entries",
-        "format=duration,size,bit_rate:stream=index,codec_type,codec_name,width,height,r_frame_rate,pix_fmt,sample_rate,channels",
+        "format=duration,size,bit_rate:stream=index,codec_type,codec_name,width,height,sample_aspect_ratio,r_frame_rate,pix_fmt,sample_rate,channels:stream_side_data=rotation:stream_tags=rotate",
         "-of",
         "json",
         str(path),
@@ -367,16 +367,67 @@ def get_media_duration(path: Path) -> float | None:
     return dur
 
 
+def _extract_display_dimensions(v_stream: dict[str, Any] | None) -> tuple[int, int]:
+    """Return even display (width, height) applying SAR and stream rotation, or (0, 0)."""
+    if not v_stream:
+        return 0, 0
+    try:
+        w = int(v_stream.get("width") or 0)
+        h = int(v_stream.get("height") or 0)
+    except (TypeError, ValueError):
+        return 0, 0
+    if w <= 0 or h <= 0:
+        return 0, 0
+
+    sar_raw = str(v_stream.get("sample_aspect_ratio") or "").strip()
+    if sar_raw and sar_raw not in ("0:1", "N/A", "1:1") and ":" in sar_raw:
+        try:
+            num_s, den_s = sar_raw.split(":", 1)
+            num, den = float(num_s), float(den_s)
+            if num > 0 and den > 0 and abs(num / den - 1.0) > 0.01:
+                w = max(2, int(round(w * num / den)))
+        except (ValueError, ZeroDivisionError):
+            pass
+
+    rot_val: float | None = None
+    for sd in v_stream.get("side_data_list") or []:
+        if isinstance(sd, dict) and sd.get("rotation") is not None:
+            try:
+                rot_val = float(sd["rotation"])
+                break
+            except (TypeError, ValueError):
+                pass
+    if rot_val is None:
+        tags = v_stream.get("tags")
+        if isinstance(tags, dict) and tags.get("rotate") is not None:
+            try:
+                rot_val = float(tags["rotate"])
+            except (TypeError, ValueError):
+                pass
+
+    if rot_val is not None and abs(round(rot_val)) % 180 == 90:
+        w, h = h, w
+
+    w = max(2, int(round(w)) & ~1)
+    h = max(2, int(round(h)) & ~1)
+    return w, h
+
+
+def _safe_probe_media(path: Path) -> dict[str, Any] | None:
+    """Probe media file and return cached dict, or None on error."""
+    try:
+        return probe_media(path)
+    except (subprocess.SubprocessError, ValueError, OSError):
+        return None
+
+
 def extract_media_details(path: Path) -> dict[str, Any]:
     """Extract normalized video/audio stream metadata from probe_media."""
     probe = probe_media(path)
     streams = probe.get("streams", [])
     v_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
     has_video = v_stream is not None
-    w = int((v_stream or {}).get("width") or 640)
-    h = int((v_stream or {}).get("height") or 360)
-    w = max(2, w & ~1)
-    h = max(2, h & ~1)
+    w, h = _extract_display_dimensions(v_stream)
     raw_dur = probe.get("format", {}).get("duration")
     dur = float(raw_dur) if raw_dur is not None else 0.0
     has_audio = any(s.get("codec_type") == "audio" for s in streams)
@@ -427,18 +478,32 @@ def list_inputs() -> list[dict[str, Any]]:
     with _CACHE_LOCK:
         for path in valid_paths:
             key = _stat_key(path)
-            if key is not None and key not in _DURATION_CACHE and key not in _PROBE_CACHE:
+            if key is not None and key not in _PROBE_CACHE:
                 uncached.append(path)
 
     if len(uncached) == 1:
-        get_media_duration(uncached[0])
+        _safe_probe_media(uncached[0])
     elif len(uncached) > 1:
         with ThreadPoolExecutor(max_workers=min(8, len(uncached))) as pool:
-            list(pool.map(get_media_duration, uncached))
+            list(pool.map(_safe_probe_media, uncached))
 
     for path in valid_paths:
         rel = path.relative_to(REPO_ROOT).as_posix()
         ext = path.suffix.lower()
+        w = 0
+        h = 0
+        if ext not in AUDIO_EXTS:
+            key = _stat_key(path)
+            probe = None
+            if key is not None:
+                with _CACHE_LOCK:
+                    probe = _PROBE_CACHE.get(key)
+            if probe is not None:
+                v_stream = next(
+                    (s for s in probe.get("streams", []) if s.get("codec_type") == "video"),
+                    None,
+                )
+                w, h = _extract_display_dimensions(v_stream)
         items.append(
             {
                 "name": path.name if path.parent == SAMPLES_DIR else f"uploads/{path.name}",
@@ -446,6 +511,8 @@ def list_inputs() -> list[dict[str, Any]]:
                 "url": f"/{rel}",
                 "size": path.stat().st_size,
                 "duration": 3.0 if ext in IMAGE_EXTS else get_media_duration(path),
+                "width": w,
+                "height": h,
                 "media_type": "image" if ext in IMAGE_EXTS else ("audio" if ext in AUDIO_EXTS else "video"),
             }
         )

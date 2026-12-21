@@ -1106,6 +1106,11 @@ def concat_sequence_clips(
     return (",".join(cut_specs) if cut_specs else None), None
 
 
+def _even_dim(val: float) -> int:
+    """Round a dimension to the nearest even integer >= 2."""
+    return max(2, int(round(val)) & ~1)
+
+
 def _image_input_args(path: Path, loop_dur: float) -> list[str]:
     """Return FFmpeg input arguments for looping an image or animated GIF."""
     if path.suffix.lower() == ".gif":
@@ -1130,16 +1135,14 @@ def build_nle_ffmpeg_command(
     if v1_ordered:
         first_v1 = v1_ordered[0]
         if has_crop(first_v1):
-            canvas_w = int(round(first_v1["width"] * (1.0 - first_v1["crop_l"] - first_v1["crop_r"])))
-            canvas_h = int(round(first_v1["height"] * (1.0 - first_v1["crop_t"] - first_v1["crop_b"])))
+            canvas_w = _even_dim(first_v1["width"] * (1.0 - first_v1["crop_l"] - first_v1["crop_r"]))
+            canvas_h = _even_dim(first_v1["height"] * (1.0 - first_v1["crop_t"] - first_v1["crop_b"]))
         else:
-            canvas_w = first_v1["width"]
-            canvas_h = first_v1["height"]
+            canvas_w = _even_dim(first_v1["width"])
+            canvas_h = _even_dim(first_v1["height"])
     else:
         canvas_w = 640
         canvas_h = 360
-    canvas_w = max(2, canvas_w & ~1)
-    canvas_h = max(2, canvas_h & ~1)
 
     v1_dur = v1_total_end(v1_ordered)
     max_v2_end = max((c["timeline_start"] + c["effective_dur"] for c in v2), default=0.0)
@@ -1454,13 +1457,13 @@ def build_nle_ffmpeg_command(
             crop_r = max(0.0, float(c.get("crop_r", 0.0) or 0.0))
             crop_t = max(0.0, float(c.get("crop_t", 0.0) or 0.0))
             crop_b = max(0.0, float(c.get("crop_b", 0.0) or 0.0))
-            eff_src_w = max(2, (int(v2_src_w * (1.0 - crop_l - crop_r)) // 2) * 2)
-            eff_src_h = max(2, (int(v2_src_h * (1.0 - crop_t - crop_b)) // 2) * 2)
+            eff_src_w = _even_dim(v2_src_w * (1.0 - crop_l - crop_r))
+            eff_src_h = _even_dim(v2_src_h * (1.0 - crop_t - crop_b))
         else:
-            eff_src_w = v2_src_w
-            eff_src_h = v2_src_h
-        scaled_w = max(2, (int(round(canvas_w * c["scale"])) // 2) * 2)
-        scaled_h = max(2, (int(round(scaled_w * eff_src_h / max(1, eff_src_w))) // 2) * 2)
+            eff_src_w = _even_dim(v2_src_w)
+            eff_src_h = _even_dim(v2_src_h)
+        scaled_w = _even_dim(canvas_w * c["scale"])
+        scaled_h = _even_dim(scaled_w * eff_src_h / max(1, eff_src_w))
         blend = c["blend"]
         opacity = c["opacity"]
         x_pos = c["x"]
@@ -1472,7 +1475,7 @@ def build_nle_ffmpeg_command(
                 v2_norm.append(crop_filter)
             if crop_filter or v2_src_w != scaled_w or v2_src_h != scaled_h:
                 v2_norm.append(f"scale={scaled_w}:{scaled_h}")
-                v2_norm.append("setsar=1")
+            v2_norm.append("setsar=1")
             if c.get("fps") is None or abs(c["fps"] - 30.0) > 0.05:
                 v2_norm.append("fps=30")
             v2_norm_str = f",{','.join(v2_norm)}" if v2_norm else ""
@@ -1545,15 +1548,16 @@ def build_nle_ffmpeg_command(
             # Blend in rgb24 on the exact V2 bounding box so YUV padding never shifts chroma green.
             static_x = float(kfs[0]["x"]) if has_kfs else x_pos
             static_y = float(kfs[0]["y"]) if has_kfs else y_pos
-            box_w = min(scaled_w, canvas_w)
-            box_h = min(scaled_h, canvas_h)
+            box_w = max(2, min(scaled_w, canvas_w))
+            box_h = max(2, min(scaled_h, canvas_h))
+            v2_chain += ",format=rgb24"
             if box_w < scaled_w or box_h < scaled_h:
-                crop_x = max(0, int(round((scaled_w - box_w) * static_x)))
-                crop_y = max(0, int(round((scaled_h - box_h) * static_y)))
+                crop_x = max(0, min(scaled_w - box_w, int(round((scaled_w - box_w) * static_x))))
+                crop_y = max(0, min(scaled_h - box_h, int(round((scaled_h - box_h) * static_y))))
                 v2_chain += f",crop={box_w}:{box_h}:{crop_x}:{crop_y}"
             ox = max(0, min(canvas_w - box_w, int(round((canvas_w - box_w) * static_x))))
             oy = max(0, min(canvas_h - box_h, int(round((canvas_h - box_h) * static_y))))
-            v2_chain += f",format=rgb24,setpts=N/(30*TB)+{t_start:.6f}/TB{v2_lbl}"
+            v2_chain += f",setpts=N/(30*TB)+{t_start:.6f}/TB{v2_lbl}"
             filter_parts.append(v2_chain)
             b_main = f"[b_main_{j}]"
             b_main_rgb = f"[b_main_rgb_{j}]"
@@ -1563,7 +1567,7 @@ def build_nle_ffmpeg_command(
             filter_parts.append(f"{v_cur}split=2{b_main}{b_sub}")
             filter_parts.append(f"{b_main}format=rgb24{b_main_rgb}")
             filter_parts.append(
-                f"{b_sub}crop=w={box_w}:h={box_h}:x={ox}:y={oy},format=rgb24{sub_rgb}"
+                f"{b_sub}format=rgb24,crop=w={box_w}:h={box_h}:x={ox}:y={oy}{sub_rgb}"
             )
             filter_parts.append(
                 f"{sub_rgb}{v2_lbl}blend=all_mode={blend}:all_opacity={const_op:.4f}:"

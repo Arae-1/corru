@@ -19,6 +19,7 @@ if str(WEB_DIR) not in sys.path:
     sys.path.insert(0, str(WEB_DIR))
 
 from corru_web.jobs import _requires_premuxed_input  # noqa: E402
+from corru_web.media import extract_media_details  # noqa: E402
 from corru_web.timeline import (  # noqa: E402
     atempo_chain,
     build_audio_prep_chain,
@@ -1344,6 +1345,103 @@ class TestTimeline(unittest.TestCase):
         self.assertIn("2.2-2.8:", spec)
         self.assertIn("audio_crush=0.8", spec)
         self.assertNotIn("4.25", spec)
+
+    def test_extract_media_details_rotation_and_sar(self) -> None:
+        cases = [
+            (
+                {
+                    "streams": [
+                        {
+                            "codec_type": "video",
+                            "width": 1280,
+                            "height": 720,
+                            "r_frame_rate": "30/1",
+                            "pix_fmt": "yuv420p",
+                            "side_data_list": [{"rotation": -90}],
+                        }
+                    ],
+                    "format": {"duration": "2.0"},
+                },
+                (720, 1280),
+            ),
+            (
+                {
+                    "streams": [
+                        {
+                            "codec_type": "video",
+                            "width": 1280,
+                            "height": 720,
+                            "r_frame_rate": "30/1",
+                            "pix_fmt": "yuv420p",
+                            "tags": {"rotate": "90"},
+                        }
+                    ],
+                    "format": {"duration": "2.0"},
+                },
+                (720, 1280),
+            ),
+            (
+                {
+                    "streams": [
+                        {
+                            "codec_type": "video",
+                            "width": 720,
+                            "height": 480,
+                            "sample_aspect_ratio": "4:3",
+                            "r_frame_rate": "30/1",
+                            "pix_fmt": "yuv420p",
+                        }
+                    ],
+                    "format": {"duration": "2.0"},
+                },
+                (960, 480),
+            ),
+        ]
+        for probe_payload, expected_dims in cases:
+            with patch("corru_web.media.probe_media", return_value=probe_payload):
+                details = extract_media_details(Path("/tmp/test_clip.mp4"))
+                self.assertEqual((details["width"], details["height"]), expected_dims)
+
+    def test_v2_blend_converts_b_sub_to_rgb24_before_crop_and_emits_setsar1(self) -> None:
+        v1 = [_make_v1_clip("/tmp/v1.mp4")]
+        v2 = [
+            {
+                "path": Path("/tmp/v2.mp4"),
+                "width": 640,
+                "height": 360,
+                "dur": 2.0,
+                "has_video": True,
+                "has_audio": False,
+                "is_image": False,
+                "fps": 30.0,
+                "pix_fmt": "yuv420p",
+                "in_sec": 0.0,
+                "out_sec": 2.0,
+                "seg_dur": 2.0,
+                "speed": 1.0,
+                "reverse": False,
+                "volume": 1.0,
+                "timeline_start": 0.0,
+                "repeat": 1,
+                "pingpong": False,
+                "flip_h": False,
+                "flip_v": False,
+                "mute": True,
+                "effective_dur": 2.0,
+                "scale": 1.0,
+                "blend": "difference",
+                "opacity": 0.8,
+                "x": 0.5,
+                "y": 0.5,
+            }
+        ]
+        cmd, _, _, err = build_nle_ffmpeg_command(v1, v2, [], [], [], nut_pipe=True)
+        self.assertIsNone(err)
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("[b_sub_0]format=rgb24,crop=w=", fc)
+        self.assertNotIn("[b_sub_0]crop=w=", fc)
+        v2_part = next(p for p in fc.split(";") if "[v2_0]" in p)
+        self.assertIn("setsar=1", v2_part)
 
 
 if __name__ == "__main__":
