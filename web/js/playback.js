@@ -12,6 +12,7 @@ import {
   CLIP_SPEED_MAX,
   normalizeClipSpeed,
   AUDIO_TRACKS,
+  isImagePath,
   v1EffDur,
   v2EffDur,
   a1EffDur,
@@ -95,12 +96,14 @@ function getImageForUrl(url) {
   return img;
 }
 
+const isClipImage = (c) => Boolean(c?.is_image) || isImagePath(c?.path);
+
 function preloadTimelineImages() {
   for (const c of state.v1) {
-    if (c?.is_image && c.path) getImageForUrl(toMediaUrl(c.path));
+    if (isClipImage(c) && c.path) getImageForUrl(toMediaUrl(c.path));
   }
   for (const c of state.v2) {
-    if (c?.is_image && c.path) getImageForUrl(toMediaUrl(c.path));
+    if (isClipImage(c) && c.path) getImageForUrl(toMediaUrl(c.path));
   }
 }
 
@@ -681,7 +684,7 @@ function syncMediaPlayback(mediaEl, targetSec, forward, spd, volume, isMuted, is
 export function syncV2PreviewVideo(v2, isPlaying, forceSeek = false) {
   const v2Vid = el("v2-preview-video");
   if (!v2Vid) return;
-  if (!v2 || v2.is_image) {
+  if (!v2 || isClipImage(v2)) {
     stopYtpAudioVoice("v2");
     v2Vid.dataset.lastClipId = "";
     v2Vid.dataset.lastPassIdx = "";
@@ -730,7 +733,7 @@ export function syncV2PreviewVideo(v2, isPlaying, forceSeek = false) {
 export function syncV1PreviewVideo(hit, isPlaying, forceSeek = false) {
   const srcVid = el("source-video");
   if (!srcVid) return;
-  if (!hit || hit.clip?.is_image) {
+  if (!hit || isClipImage(hit.clip)) {
     stopYtpAudioVoice("v1");
     srcVid.dataset.lastClipId = "";
     srcVid.dataset.lastPassIdx = "";
@@ -851,7 +854,7 @@ export function getSequenceCanvasDimensions() {
     if (meta && Number(meta.width) > 0 && Number(meta.height) > 0) {
       srcW = Number(meta.width);
       srcH = Number(meta.height);
-    } else if (firstV1.is_image) {
+    } else if (isClipImage(firstV1)) {
       const img = getImageForUrl(toMediaUrl(firstV1.path));
       if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
         srcW = img.naturalWidth;
@@ -877,7 +880,7 @@ export function getSequenceCanvasDimensions() {
       if (meta && Number(meta.width) > 0 && Number(meta.height) > 0) {
         srcW = Number(meta.width);
         srcH = Number(meta.height);
-      } else if (firstV2.is_image) {
+      } else if (isClipImage(firstV2)) {
         const img = getImageForUrl(toMediaUrl(firstV2.path));
         if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
           srcW = img.naturalWidth;
@@ -958,7 +961,7 @@ export function renderPreviewFrame() {
   const seedIn = el("seed-input");
   const seed = seedIn ? Number(seedIn.value) || 42 : 42;
 
-  const v1IsImage = Boolean(v1Hit?.clip?.is_image);
+  const v1IsImage = isClipImage(v1Hit?.clip);
   const v1Img = v1IsImage ? getImageForUrl(toMediaUrl(v1Hit.clip.path)) : null;
   const v1Source = v1IsImage ? v1Img : srcVid;
   const v1Ready = v1IsImage
@@ -967,7 +970,7 @@ export function renderPreviewFrame() {
   const v1W = v1IsImage ? (v1Img?.naturalWidth || W) : (srcVid?.videoWidth || W);
   const v1H = v1IsImage ? (v1Img?.naturalHeight || H) : (srcVid?.videoHeight || H);
 
-  const v2IsImage = Boolean(v2?.is_image);
+  const v2IsImage = isClipImage(v2);
   const v2Img = v2IsImage ? getImageForUrl(toMediaUrl(v2.path)) : null;
   const v2Source = v2IsImage ? v2Img : v2Vid;
   const v2Ready = v2IsImage
@@ -1516,7 +1519,7 @@ export function setupSequenceCanvasDrag() {
     const pt = clientToCanvas(e.clientX, e.clientY, rect);
     const localT = clamp(state.playheadSec - (Number(v2.timeline_start) || 0), 0, v2EffDur(v2));
     const curTr = interpolateV2Transform(v2, localT);
-    const v2Source = v2.is_image ? getImageForUrl(toMediaUrl(v2.path)) : v2Vid;
+    const v2Source = isClipImage(v2) ? getImageForUrl(toMediaUrl(v2.path)) : v2Vid;
     const rawW = (v2Source && (v2Source.videoWidth || v2Source.naturalWidth)) || 640;
     const rawH = (v2Source && (v2Source.videoHeight || v2Source.naturalHeight)) || 360;
     const v2CropNorm = normalizeClipCrop(v2);

@@ -13,6 +13,7 @@ import {
   AUDIO_TRACKS,
   ALL_TRACKS,
   isAudioTrack,
+  isImagePath,
   getAudioTrackArray,
   v1EffDur,
   v2EffDur,
@@ -110,7 +111,7 @@ export {
 
 export function makeBaseClipData(path, durationOverride = 0) {
   const meta = getInputMetaByPath(path);
-  const isImage = meta?.mediaType === "image" || meta?.media_type === "image" || /\.(png|jpe?g|webp|bmp|gif)$/i.test(path);
+  const isImage = meta?.mediaType === "image" || meta?.media_type === "image" || isImagePath(path);
   const maxDur = isImage
     ? 600
     : Math.max(MIN_CLIP_LEN, Number(durationOverride || (meta && meta.duration) || 3.0));
@@ -185,7 +186,7 @@ export function addV2Clip(path, timelineStart = 0, durationOverride = 0) {
 export function addAudioClip(track, path, timelineStart = 0, durationOverride = 0) {
   if (!isAudioTrack(track)) return null;
   const meta = getInputMetaByPath(path);
-  const isImage = meta?.mediaType === "image" || meta?.media_type === "image" || /\.(png|jpe?g|webp|bmp|gif)$/i.test(path);
+  const isImage = meta?.mediaType === "image" || meta?.media_type === "image" || isImagePath(path);
   if (isImage) {
     showToast("Images can only be added to V1 or V2", "err");
     return null;

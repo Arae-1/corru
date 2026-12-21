@@ -12,6 +12,7 @@ import {
   normalizeClipCrop,
   AUDIO_TRACKS,
   isAudioTrack,
+  isImagePath,
   getAudioTrackArray,
   v1EffDur,
   v2EffDur,
@@ -103,6 +104,7 @@ function moveClipToTrack(sourceTrack, targetTrack, clip, targetStart) {
     id: clip.id,
     path: clip.path,
     name: clip.name,
+    is_image: Boolean(clip.is_image) || isImagePath(clip.path),
     maxDur: clip.maxDur,
     in_sec: clip.in_sec,
     out_sec: clip.out_sec,
@@ -136,8 +138,8 @@ function moveClipToTrack(sourceTrack, targetTrack, clip, targetStart) {
   } else if (targetTrack === "v2") {
     newClip = {
       ...base,
-      blend: clip.blend || "difference",
-      opacity: Number.isFinite(Number(clip.opacity)) ? Number(clip.opacity) : 0.8,
+      blend: clip.blend || (base.is_image ? "normal" : "difference"),
+      opacity: Number.isFinite(Number(clip.opacity)) ? Number(clip.opacity) : (base.is_image ? 1.0 : 0.8),
       scale: Number.isFinite(Number(clip.scale)) ? Number(clip.scale) : 1.0,
       x: Number.isFinite(Number(clip.x)) ? Number(clip.x) : 0.5,
       y: Number.isFinite(Number(clip.y)) ? Number(clip.y) : 0.5,

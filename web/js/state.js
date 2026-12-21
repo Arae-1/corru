@@ -187,6 +187,12 @@ export function cloneV2Keyframes(kfs) {
   );
 }
 
+export const IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp|gif)$/i;
+
+export function isImagePath(path) {
+  return IMAGE_EXT_RE.test(String(path || ""));
+}
+
 export function normalizeCrashMode(mode) {
   return mode === "video" || mode === "audio" ? mode : "both";
 }
@@ -199,7 +205,7 @@ export function normalizeCrashFields(c) {
   const crashFragMs = Number.isFinite(crashFragRaw) && crashFragRaw > 0 ? clamp(crashFragRaw, 1, 200) : 25;
   return {
     ...c,
-    is_image: Boolean(c.is_image),
+    is_image: Boolean(c.is_image) || isImagePath(c.path),
     crash_dur: crashDur,
     crash_frag_ms: crashFragMs,
     crash_mode: normalizeCrashMode(c.crash_mode),
