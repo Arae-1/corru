@@ -258,22 +258,22 @@
                     <div class="crop-handle crop-handle-sw" data-handle="sw"></div>
                     <div class="crop-handle crop-handle-w" data-handle="w"></div>
                   </div>
-                  <div id="crop-toolbar" class="crop-toolbar" role="toolbar" aria-label="Crop controls">
-                    <button type="button" class="crop-pill active" data-crop-aspect="free">Free</button>
-                    <button type="button" class="crop-pill" data-crop-aspect="16:9">16:9</button>
-                    <button type="button" class="crop-pill" data-crop-aspect="9:16">9:16</button>
-                    <button type="button" class="crop-pill" data-crop-aspect="4:3">4:3</button>
-                    <button type="button" class="crop-pill" data-crop-aspect="1:1">1:1</button>
-                    <span class="crop-toolbar-sep" aria-hidden="true"></span>
-                    <button type="button" id="crop-reset-btn" class="crop-pill" title="Reset crop">Reset</button>
-                    <button type="button" id="crop-done-btn" class="crop-pill crop-pill-done" title="Finish cropping (Enter)">Done</button>
-                  </div>
                 </div>
                 <video id="source-video" preload="metadata"></video>
                 <video id="v2-preview-video" muted preload="auto"></video>
                 <audio id="a1-preview-audio" preload="auto"></audio>
                 <audio id="a2-preview-audio" preload="auto"></audio>
                 <audio id="a3-preview-audio" preload="auto"></audio>
+              </div>
+              <div id="crop-toolbar" class="crop-toolbar hidden" role="toolbar" aria-label="Crop controls">
+                <button type="button" class="crop-pill active" data-crop-aspect="free">Free</button>
+                <button type="button" class="crop-pill" data-crop-aspect="16:9">16:9</button>
+                <button type="button" class="crop-pill" data-crop-aspect="9:16">9:16</button>
+                <button type="button" class="crop-pill" data-crop-aspect="4:3">4:3</button>
+                <button type="button" class="crop-pill" data-crop-aspect="1:1">1:1</button>
+                <span class="crop-toolbar-sep" aria-hidden="true"></span>
+                <button type="button" id="crop-reset-btn" class="crop-pill" title="Reset crop">Reset</button>
+                <button type="button" id="crop-done-btn" class="crop-pill crop-pill-done" title="Finish cropping (Enter)">Done</button>
               </div>
             </div>
           </div>

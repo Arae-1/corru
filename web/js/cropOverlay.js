@@ -244,16 +244,19 @@ function syncToolbarState(clip) {
 
 export function syncCropOverlay() {
   const overlay = el("crop-overlay");
+  const toolbar = el("crop-toolbar");
   const box = el("crop-box");
   const badge = el("crop-dims-badge");
   const canvas = el("sequence-canvas");
   const wrap = canvas?.closest?.(".player-wrap") || canvas?.parentElement;
   const clip = getActiveCropClip();
+  const active = Boolean(state.cropMode && clip);
 
+  if (toolbar) toolbar.classList.toggle("hidden", !active);
   syncToolbarState(clip);
 
-  if (!overlay || !box || !canvas || !wrap || !state.cropMode || !clip) {
-    if (overlay) overlay.classList.add("hidden");
+  if (!overlay || !box || !canvas || !wrap || !active) {
+    if (overlay) overlay.classList.toggle("hidden", !active);
     return;
   }
 

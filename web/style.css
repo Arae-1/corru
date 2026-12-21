@@ -1223,10 +1223,10 @@ input[type="range"]:disabled {
   top: 4px;
   left: 4px;
   padding: 1px 5px;
-  background: rgba(0, 0, 0, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: var(--bg-well);
+  border: 1px solid var(--border-ctrl);
   border-radius: var(--radius);
-  color: #f0f0f0;
+  color: var(--text-main);
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
   font-size: 10px;
@@ -1255,10 +1255,10 @@ input[type="range"]:disabled {
   height: 18px;
 }
 
-.crop-handle-nw { top: -4px; left: -4px; cursor: nwse-resize; }
-.crop-handle-ne { top: -4px; right: -4px; cursor: nesw-resize; }
-.crop-handle-se { bottom: -4px; right: -4px; cursor: nwse-resize; }
-.crop-handle-sw { bottom: -4px; left: -4px; cursor: nesw-resize; }
+.crop-handle-nw { top: 0; left: 0; cursor: nwse-resize; }
+.crop-handle-ne { top: 0; right: 0; cursor: nesw-resize; }
+.crop-handle-se { bottom: 0; right: 0; cursor: nwse-resize; }
+.crop-handle-sw { bottom: 0; left: 0; cursor: nesw-resize; }
 
 .crop-handle-nw::after,
 .crop-handle-ne::after,
@@ -1272,12 +1272,12 @@ input[type="range"]:disabled {
   filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.85));
 }
 
-.crop-handle-nw::after { top: 2px; left: 2px; border-top-width: 3px; border-left-width: 3px; }
-.crop-handle-ne::after { top: 2px; right: 2px; border-top-width: 3px; border-right-width: 3px; }
-.crop-handle-se::after { bottom: 2px; right: 2px; border-bottom-width: 3px; border-right-width: 3px; }
-.crop-handle-sw::after { bottom: 2px; left: 2px; border-bottom-width: 3px; border-left-width: 3px; }
+.crop-handle-nw::after { top: 0; left: 0; border-top-width: 3px; border-left-width: 3px; }
+.crop-handle-ne::after { top: 0; right: 0; border-top-width: 3px; border-right-width: 3px; }
+.crop-handle-se::after { bottom: 0; right: 0; border-bottom-width: 3px; border-right-width: 3px; }
+.crop-handle-sw::after { bottom: 0; left: 0; border-bottom-width: 3px; border-left-width: 3px; }
 
-/* Edge pill handles */
+/* Edge bar handles */
 .crop-handle-n,
 .crop-handle-s {
   left: 50%;
@@ -1287,20 +1287,22 @@ input[type="range"]:disabled {
   cursor: ns-resize;
 }
 
-.crop-handle-n { top: -7px; }
-.crop-handle-s { bottom: -7px; }
+.crop-handle-n { top: 0; }
+.crop-handle-s { bottom: 0; }
 
 .crop-handle-n::after,
 .crop-handle-s::after {
   left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
+  transform: translateX(-50%);
   width: 18px;
   height: 3px;
   background: #ffffff;
-  border-radius: 2px;
+  border-radius: 0;
   box-shadow: 0 0 2px rgba(0, 0, 0, 0.85);
 }
+
+.crop-handle-n::after { top: 0; }
+.crop-handle-s::after { bottom: 0; }
 
 .crop-handle-e,
 .crop-handle-w {
@@ -1311,62 +1313,57 @@ input[type="range"]:disabled {
   cursor: ew-resize;
 }
 
-.crop-handle-e { right: -7px; }
-.crop-handle-w { left: -7px; }
+.crop-handle-e { right: 0; }
+.crop-handle-w { left: 0; }
 
 .crop-handle-e::after,
 .crop-handle-w::after {
-  left: 50%;
   top: 50%;
-  transform: translate(-50%, -50%);
+  transform: translateY(-50%);
   width: 3px;
   height: 18px;
   background: #ffffff;
-  border-radius: 2px;
+  border-radius: 0;
   box-shadow: 0 0 2px rgba(0, 0, 0, 0.85);
 }
 
+.crop-handle-e::after { right: 0; }
+.crop-handle-w::after { left: 0; }
+
 .crop-toolbar {
-  position: absolute;
-  left: 50%;
-  bottom: 8px;
-  transform: translateX(-50%);
-  z-index: 4;
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 3px 4px;
-  background: rgba(16, 16, 16, 0.82);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 999px;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  white-space: nowrap;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 5px 8px;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border-ctrl);
 }
 
 .crop-toolbar-sep {
   width: 1px;
   height: 14px;
-  margin: 0 2px;
-  background: rgba(255, 255, 255, 0.18);
+  margin: 0 3px;
+  background: var(--border-ctrl);
 }
 
 .crop-pill {
   padding: 2px 7px;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  color: #d8d8d8;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-ctrl);
+  border-radius: var(--radius);
+  color: var(--text-main);
   font-family: var(--sans);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 500;
   line-height: 1.3;
   cursor: pointer;
 }
 
 .crop-pill:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.12);
-  color: #ffffff;
+  background: var(--bg-hover);
+  border-color: var(--border-hover);
 }
 
 .crop-pill.active {
