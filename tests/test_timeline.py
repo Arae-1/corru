@@ -25,6 +25,7 @@ from corru_web.timeline import (  # noqa: E402
     build_crop_filter,
     build_nle_ffmpeg_command,
     expand_segments_spec,
+    extend_trailing_segments,
     has_crop,
     is_nle_fast_path,
     parse_audio_clip,
@@ -1197,6 +1198,152 @@ class TestTimeline(unittest.TestCase):
             v1_part,
         )
         self.assertNotIn("720:1280", fc)
+
+    def test_extend_trailing_segments_does_not_stretch_mid_timeline_fx_over_trailing_audio(self) -> None:
+        raw_segments = [
+            {"start": 2.2, "end": 2.8, "mode": "custom", "hooks": {"audio_crush": 0.8}},
+            {"start": 1.5, "end": 2.2, "mode": "custom", "hooks": {"chroma_shift": 0.5}},
+        ]
+        kfs = [{"t": 0.5, "hooks": {"luma_quant": 0.2}}]
+        raw_fx_tracks = [
+            {"id": "fx1", "segments": list(raw_segments), "keyframes": kfs},
+        ]
+        ext_segs, ext_tracks, seg_total_dur = extend_trailing_segments(
+            raw_segments, raw_fx_tracks, expected_duration=4.2
+        )
+        self.assertAlmostEqual(ext_segs[0]["end"], 2.8)
+        self.assertAlmostEqual(ext_segs[1]["end"], 2.2)
+        self.assertAlmostEqual(ext_tracks[0]["segments"][0]["end"], 2.8)
+        self.assertAlmostEqual(ext_tracks[0]["segments"][1]["end"], 2.2)
+        self.assertEqual(ext_tracks[0]["keyframes"], kfs)
+        self.assertAlmostEqual(seg_total_dur, 4.25)
+
+    def test_extend_trailing_segments_extends_actual_end_segment(self) -> None:
+        raw_segments = [
+            {"start": 3.5, "end": 4.18, "mode": "custom", "hooks": {"chroma_shift": 0.6}},
+        ]
+        raw_fx_tracks = [
+            {"id": "fx1", "segments": list(raw_segments), "keyframes": []},
+        ]
+        ext_segs, ext_tracks, seg_total_dur = extend_trailing_segments(
+            raw_segments, raw_fx_tracks, expected_duration=4.2
+        )
+        self.assertAlmostEqual(ext_segs[0]["end"], 4.25)
+        self.assertAlmostEqual(ext_tracks[0]["segments"][0]["end"], 4.25)
+        self.assertAlmostEqual(seg_total_dur, 4.25)
+
+        # When expected_duration <= 0, return inputs unchanged
+        unchanged_segs, unchanged_tracks, unchanged_dur = extend_trailing_segments(
+            raw_segments, raw_fx_tracks, expected_duration=0.0
+        )
+        self.assertIs(unchanged_segs, raw_segments)
+        self.assertIs(unchanged_tracks, raw_fx_tracks)
+        self.assertEqual(unchanged_dur, 0.0)
+
+    def test_v2_third_image_after_v1_end_with_difference_blend_has_valid_filtergraph(self) -> None:
+        def _cropped_v1(path: str, dur: float) -> dict:
+            c = _make_v1_clip(path)
+            c.update({
+                "width": 640,
+                "height": 480,
+                "dur": dur,
+                "in_sec": 0.0,
+                "out_sec": dur,
+                "seg_dur": dur,
+                "effective_dur": dur,
+                "crop_l": 0.1,
+                "crop_r": 0.1,
+                "crop_t": 0.0,
+                "crop_b": 0.0,
+            })
+            return c
+
+        v1 = [
+            _cropped_v1("/tmp/v1_0.mp4", 0.7),
+            _cropped_v1("/tmp/v1_1.mp4", 0.8),
+            _cropped_v1("/tmp/v1_2.mp4", 0.7),
+        ]
+
+        def _img_v2(path: str, start: float, dur: float, blend: str, opacity: float) -> dict:
+            return {
+                "path": Path(path),
+                "width": 512,
+                "height": 384,
+                "dur": dur,
+                "has_video": True,
+                "has_audio": False,
+                "is_image": True,
+                "fps": 30.0,
+                "pix_fmt": "rgba",
+                "in_sec": 0.0,
+                "out_sec": dur,
+                "seg_dur": dur,
+                "speed": 1.0,
+                "reverse": False,
+                "volume": 1.0,
+                "timeline_start": start,
+                "repeat": 1,
+                "pingpong": False,
+                "flip_h": False,
+                "flip_v": False,
+                "mute": True,
+                "effective_dur": dur,
+                "scale": 1.0,
+                "blend": blend,
+                "opacity": opacity,
+                "x": 0.5,
+                "y": 0.5,
+            }
+
+        v2 = [
+            _img_v2("/tmp/img1.png", 0.2, 0.5, "normal", 1.0),
+            _img_v2("/tmp/img2.png", 1.0, 0.6, "normal", 1.0),
+            _img_v2("/tmp/img3.jpg", 2.3, 0.4, "difference", 0.8),
+        ]
+        a1 = [{
+            "path": Path("/tmp/Lord_Verity.flac"),
+            "width": 0,
+            "height": 0,
+            "dur": 4.2,
+            "has_video": False,
+            "has_audio": True,
+            "fps": 0.0,
+            "pix_fmt": "",
+            "in_sec": 0.0,
+            "out_sec": 4.2,
+            "seg_dur": 4.2,
+            "speed": 1.0,
+            "reverse": False,
+            "volume": 1.0,
+            "timeline_start": 0.0,
+            "repeat": 1,
+            "pingpong": False,
+            "flip_h": False,
+            "flip_v": False,
+            "mute": False,
+            "effective_dur": 4.2,
+        }]
+
+        cmd, _, total_dur, err = build_nle_ffmpeg_command(v1, v2, a1, [], [], nut_pipe=True)
+        self.assertIsNone(err)
+        self.assertAlmostEqual(total_dur, 4.2, places=2)
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("v1_tail_pad", fc)
+        self.assertIn("blend=all_mode=difference:all_opacity=0.8000", fc)
+        self.assertIn("between(t,2.300000,", fc)
+        self.assertIn("[v_after_v2_2]", fc)
+
+    def test_serialize_segments_turns_off_audio_crush_after_segment_end(self) -> None:
+        raw_segments = [
+            {"start": 2.2, "end": 2.8, "mode": "custom", "hooks": {"audio_crush": 0.8}},
+        ]
+        ext_segs, ext_tracks, seg_total_dur = extend_trailing_segments(
+            raw_segments, None, expected_duration=4.2
+        )
+        spec = serialize_segments(ext_segs, {}, total_dur=seg_total_dur, fx_tracks=ext_tracks)
+        self.assertIn("2.2-2.8:", spec)
+        self.assertIn("audio_crush=0.8", spec)
+        self.assertNotIn("4.25", spec)
 
 
 if __name__ == "__main__":

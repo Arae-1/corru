@@ -95,6 +95,15 @@ function getImageForUrl(url) {
   return img;
 }
 
+function preloadTimelineImages() {
+  for (const c of state.v1) {
+    if (c?.is_image && c.path) getImageForUrl(toMediaUrl(c.path));
+  }
+  for (const c of state.v2) {
+    if (c?.is_image && c.path) getImageForUrl(toMediaUrl(c.path));
+  }
+}
+
 function makeEarrapeCurve(drive) {
   const d = clamp(Number(drive) || 0, 0, 100.0);
   if (d <= 0) return null;
@@ -910,6 +919,7 @@ function syncAbOverlayBounds() {
 }
 
 export function renderPreviewFrame() {
+  preloadTimelineImages();
   const canvas = el("sequence-canvas");
   if (!canvas) return;
 

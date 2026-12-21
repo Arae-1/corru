@@ -138,6 +138,46 @@ def _fmt_sec(v: float) -> str:
     return "0" if s in ("", "-0") else s
 
 
+def extend_trailing_segments(
+    raw_segments: Any,
+    raw_fx_tracks: Any,
+    expected_duration: float,
+) -> tuple[Any, Any, float]:
+    """Extend FX segments ending at expected_duration by +0.05s to prevent tail flashes."""
+    if expected_duration <= 0:
+        return raw_segments, raw_fx_tracks, expected_duration
+
+    target_fx_end = expected_duration + 0.05
+
+    def _extend_end_segments(segs: list[Any]) -> list[Any]:
+        extended: list[Any] = []
+        for seg in segs:
+            if isinstance(seg, dict) and seg.get("end") is not None:
+                end_val = float(seg["end"])
+                if end_val >= expected_duration - 0.04:
+                    extended.append({**seg, "end": max(end_val, target_fx_end)})
+                    continue
+            extended.append(seg)
+        return extended
+
+    extended_segments = (
+        _extend_end_segments(raw_segments)
+        if isinstance(raw_segments, list)
+        else raw_segments
+    )
+    extended_fx_tracks = (
+        [
+            {**tr, "segments": _extend_end_segments(tr["segments"])}
+            if isinstance(tr, dict) and isinstance(tr.get("segments"), list)
+            else tr
+            for tr in raw_fx_tracks
+        ]
+        if isinstance(raw_fx_tracks, list)
+        else raw_fx_tracks
+    )
+    return extended_segments, extended_fx_tracks, target_fx_end
+
+
 def serialize_segments(
     raw_segments: Any,
     global_hooks: dict[str, Any],
