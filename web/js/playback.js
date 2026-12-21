@@ -852,6 +852,13 @@ export function getSequenceCanvasDimensions() {
       srcW = srcVid.videoWidth;
       srcH = srcVid.videoHeight;
     }
+    if (srcW > 0 && srcH > 0 && !state.cropMode) {
+      const cropNorm = normalizeClipCrop(firstV1);
+      if (hasCrop(cropNorm)) {
+        srcW = Math.max(1, srcW * (1 - cropNorm.crop_l - cropNorm.crop_r));
+        srcH = Math.max(1, srcH * (1 - cropNorm.crop_t - cropNorm.crop_b));
+      }
+    }
   }
 
   if (srcW <= 0 || srcH <= 0) {

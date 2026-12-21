@@ -1170,13 +1170,33 @@ class TestTimeline(unittest.TestCase):
 
         v1_part = fc.split(";")[0]
         self.assertIn(expected_v1_crop, v1_part)
-        self.assertLess(v1_part.index(expected_v1_crop), v1_part.index("scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2"))
+        self.assertLess(v1_part.index(expected_v1_crop), v1_part.index("scale=512:324:force_original_aspect_ratio=decrease,pad=512:324:(ow-iw)/2:(oh-ih)/2"))
         self.assertLess(v1_part.index(expected_v1_crop), v1_part.index("hflip"))
 
         v2_part = next(p for p in fc.split(";") if p.startswith("[1:v]"))
         self.assertIn(expected_v2_crop, v2_part)
-        self.assertLess(v2_part.index(expected_v2_crop), v2_part.index("scale=640:"))
+        self.assertLess(v2_part.index(expected_v2_crop), v2_part.index("scale=512:"))
         self.assertLess(v2_part.index(expected_v2_crop), v2_part.index("vflip"))
+
+    def test_crop_first_v1_sets_output_canvas_dimensions(self) -> None:
+        clip = _make_v1_clip()
+        clip["width"] = 720
+        clip["height"] = 1280
+        clip["crop_l"] = 0.0
+        clip["crop_r"] = 0.0
+        clip["crop_t"] = 0.35
+        clip["crop_b"] = 0.35
+
+        cmd, _, _, err = build_nle_ffmpeg_command([clip], [], [], [], [], nut_pipe=True)
+        self.assertIsNone(err)
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        v1_part = fc.split(";")[0]
+        self.assertIn("crop=", v1_part)
+        self.assertIn(
+            "scale=720:384:force_original_aspect_ratio=decrease,pad=720:384:(ow-iw)/2:(oh-ih)/2",
+            v1_part,
+        )
+        self.assertNotIn("720:1280", fc)
 
 
 if __name__ == "__main__":

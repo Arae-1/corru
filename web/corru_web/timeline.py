@@ -1087,8 +1087,17 @@ def build_nle_ffmpeg_command(
     """Build the FFmpeg command for NLE timeline assembly (file or raw nut pipe)."""
     muted = muted_tracks or {}
     v1_ordered = order_v1_clips(v1)
-    canvas_w = v1_ordered[0]["width"] if v1_ordered else 640
-    canvas_h = v1_ordered[0]["height"] if v1_ordered else 360
+    if v1_ordered:
+        first_v1 = v1_ordered[0]
+        if has_crop(first_v1):
+            canvas_w = int(round(first_v1["width"] * (1.0 - first_v1["crop_l"] - first_v1["crop_r"])))
+            canvas_h = int(round(first_v1["height"] * (1.0 - first_v1["crop_t"] - first_v1["crop_b"])))
+        else:
+            canvas_w = first_v1["width"]
+            canvas_h = first_v1["height"]
+    else:
+        canvas_w = 640
+        canvas_h = 360
     canvas_w = max(2, canvas_w & ~1)
     canvas_h = max(2, canvas_h & ~1)
 
