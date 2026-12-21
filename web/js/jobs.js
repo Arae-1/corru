@@ -8,6 +8,7 @@ import { emit } from "./bus.js";
 import {
   state,
   v1ClipStart,
+  normalizeClipCrop,
   cloneV2Keyframes,
   cloneKeyframes,
   cloneHooks,
@@ -152,6 +153,7 @@ export function buildTranscodePayload() {
       pingpong: Boolean(c.pingpong),
       flip_h: Boolean(c.flip_h),
       flip_v: Boolean(c.flip_v),
+      ...normalizeClipCrop(c),
       mute: Boolean(c.mute),
       mosh_after: Boolean(c.mosh_after),
       bloom: Number(c.bloom),
@@ -176,6 +178,7 @@ export function buildTranscodePayload() {
       reverse: Boolean(c.reverse),
       flip_h: Boolean(c.flip_h),
       flip_v: Boolean(c.flip_v),
+      ...normalizeClipCrop(c),
       mute: Boolean(c.mute),
       earrape: Number(c.earrape) || 0,
       keyframes: cloneV2Keyframes(c.keyframes),

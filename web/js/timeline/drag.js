@@ -9,6 +9,7 @@ import {
   MIN_CLIP_LEN,
   MIN_SEG_LEN,
   normalizeClipSpeed,
+  normalizeClipCrop,
   AUDIO_TRACKS,
   isAudioTrack,
   getAudioTrackArray,
@@ -111,6 +112,7 @@ function moveClipToTrack(sourceTrack, targetTrack, clip, targetStart) {
     mute: Boolean(clip.mute),
     flip_h: Boolean(clip.flip_h),
     flip_v: Boolean(clip.flip_v),
+    ...normalizeClipCrop(clip),
     timeline_start: startSec,
   };
 
