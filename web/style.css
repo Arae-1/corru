@@ -3002,7 +3002,7 @@ input[type="range"]:disabled {
   cursor: pointer;
 }
 
-/* --- 34-Hook Corruption Rack --- */
+/* --- 50-Hook Corruption & Effects Rack --- */
 
 .hooks-target-badge {
   font-family: var(--sans);

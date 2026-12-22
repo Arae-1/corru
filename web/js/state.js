@@ -69,7 +69,7 @@ function loadLiveFxPref() {
 export function createDefaultHooks(intensity = 1.0) {
   const hooks = { intensity };
   for (const cfg of HOOK_DEFS) {
-    hooks[cfg.key] = 0;
+    hooks[cfg.key] = Number(cfg.default ?? 0);
   }
   return hooks;
 }
@@ -78,7 +78,8 @@ export function cloneHooks(hooks) {
   const src = hooks || {};
   const out = { intensity: Number(src.intensity ?? 1.0) };
   for (const cfg of HOOK_DEFS) {
-    out[cfg.key] = Number(src[cfg.key] ?? 0);
+    const def = Number(cfg.default ?? 0);
+    out[cfg.key] = Number(src[cfg.key] ?? def);
   }
   return out;
 }
@@ -340,8 +341,9 @@ function interpolateKeyframesAt(kfs, localT) {
   const intB = Number(b.hooks?.intensity ?? 1.0);
   const out = { intensity: intA + (intB - intA) * alpha };
   for (const cfg of HOOK_DEFS) {
-    const va = Number(a.hooks?.[cfg.key] ?? 0);
-    const vb = Number(b.hooks?.[cfg.key] ?? 0);
+    const def = Number(cfg.default ?? 0);
+    const va = Number(a.hooks?.[cfg.key] ?? def);
+    const vb = Number(b.hooks?.[cfg.key] ?? def);
     out[cfg.key] = va + (vb - va) * alpha;
   }
   return out;
@@ -711,7 +713,10 @@ export function redo() {
 export function clearSequence(cbs = {}) {
   const hasAudio = AUDIO_TRACKS.some((t) => state[t].length > 0);
   const hasTrackKfs = Array.isArray(state.fxTracks) && state.fxTracks.some((t) => Array.isArray(t.keyframes) && t.keyframes.length > 0);
-  const hasGlobalHooks = HOOK_DEFS.some((cfg) => Number(state.globalHooks?.[cfg.key] || 0) !== 0);
+  const hasGlobalHooks = HOOK_DEFS.some((cfg) => {
+    const def = Number(cfg.default ?? 0);
+    return Math.abs(Number(state.globalHooks?.[cfg.key] ?? def) - def) > 1e-4;
+  });
   const hasMutedTrack = Object.values(state.mutedTracks || {}).some(Boolean);
   const elfSel = el("elf-mode-select");
   const hasElfMode = Boolean(elfSel && elfSel.value && elfSel.value !== "none");

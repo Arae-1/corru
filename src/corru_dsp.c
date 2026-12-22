@@ -17,7 +17,22 @@ typedef struct {
     uint8_t *interlace_buf;
     size_t interlace_cap;
     size_t interlace_valid_len;
+    uint8_t *blur_buf;
+    size_t blur_cap;
 } CorruTlsVideoState;
+
+#define AUDIO_REVERB_COMB_CAP 4096u
+#define AUDIO_REVERB_AP_CAP 2048u
+#define AUDIO_DELAY_CAP 65536u
+#define AUDIO_CHORUS_CAP 4096u
+
+typedef struct {
+    double b0, b1, b2, a1, a2;
+} BiquadCoeffs;
+
+typedef struct {
+    double z1, z2;
+} BiquadState;
 
 /* Per-thread audio DSP state (lock-free, heap-allocated on first use per thread) */
 typedef struct {
@@ -63,6 +78,29 @@ typedef struct {
 
     int clip_prev_pos[AUDIO_MAX_CH];
     float clip_sub_sign[AUDIO_MAX_CH];
+
+    /* Standard audio effects state */
+    BiquadState lp_state[AUDIO_MAX_CH];
+    BiquadState hp_state[AUDIO_MAX_CH];
+    BiquadState bass_state[AUDIO_MAX_CH];
+    BiquadState treble_state[AUDIO_MAX_CH];
+
+    float comp_env[AUDIO_MAX_CH];
+    double tremolo_phase;
+
+    float *chorus_buf;
+    size_t chorus_pos;
+    double chorus_phase;
+
+    float *delay_buf;
+    size_t delay_pos;
+    float delay_lp[AUDIO_MAX_CH];
+
+    float *reverb_comb_buf;
+    float *reverb_ap_buf;
+    size_t reverb_comb_pos[AUDIO_MAX_CH][4];
+    size_t reverb_ap_pos[AUDIO_MAX_CH][2];
+    float reverb_comb_lp[AUDIO_MAX_CH][4];
 } CorruTlsAudioState;
 
 static pthread_once_t g_dsp_keys_once = PTHREAD_ONCE_INIT;
@@ -80,11 +118,18 @@ static void corru_tls_video_destroy(void *ptr) {
     free(st->echo_buf);
     free(st->trail_buf);
     free(st->interlace_buf);
+    free(st->blur_buf);
     memset(st, 0, sizeof(*st));
 }
 
 static void corru_tls_audio_destroy(void *ptr) {
-    free(ptr);
+    CorruTlsAudioState *st = (CorruTlsAudioState *)ptr;
+    if (!st) return;
+    free(st->chorus_buf);
+    free(st->delay_buf);
+    free(st->reverb_comb_buf);
+    free(st->reverb_ap_buf);
+    free(st);
 }
 
 static void corru_dsp_create_keys(void) {
@@ -162,14 +207,22 @@ void corru_rotate_row(uint8_t *row, int w, int shift, uint8_t *tmp, int tmp_cap)
 /* -------------------------------------------------------------------------- */
 
 int video_hooks_enabled(const CorruConfig *cfg) {
-    if (!cfg || cfg->intensity <= 0.0) return 0;
+    if (!cfg) return 0;
+    /* Standard unity/bipolar controls operate independently of intensity */
+    if (fabs(cfg->video_brightness) > 1e-4 ||
+        fabs(cfg->video_contrast - 1.0) > 1e-4 ||
+        fabs(cfg->video_saturation - 1.0) > 1e-4) {
+        return 1;
+    }
+    if (cfg->intensity <= 0.0) return 0;
     return cfg->chroma_shift > 0.0 || cfg->luma_quant > 0.0 ||
            cfg->slice_jitter > 0.0 || cfg->temporal_echo > 0.0 ||
            cfg->bitplane_rot > 0.0 || cfg->block_scramble > 0.0 ||
            cfg->scanline_tear > 0.0 || cfg->chroma_swap > 0.0 ||
            cfg->feedback_trail > 0.0 || cfg->edge_ring > 0.0 ||
            cfg->pixel_melt > 0.0 || cfg->interlace_hell > 0.0 ||
-           cfg->mem_poison > 0.0;
+           cfg->mem_poison > 0.0 || cfg->video_blur > 0.0 ||
+           cfg->video_grayscale > 0.0;
 }
 
 int is_supported_8bit_pixfmt(int pix_fmt) {
@@ -948,6 +1001,95 @@ void apply_mem_poison_planes(uint8_t *const planes[], const int strides[],
     }
 }
 
+static void apply_video_brightness_contrast_plane(uint8_t *plane, int stride,
+                                                  int w, int h, double brightness,
+                                                  double contrast) {
+    if (!plane || w <= 0 || h <= 0 || stride < w) return;
+    double b_off = brightness * 128.0;
+    uint8_t lut[256];
+    for (int v = 0; v < 256; v++) {
+        double out = ((double)v - 128.0) * contrast + 128.0 + b_off;
+        lut[v] = clamp_u8((int)lrint(out));
+    }
+    for (int y = 0; y < h; y++) {
+        uint8_t *row = plane + (size_t)y * (size_t)stride;
+        for (int x = 0; x < w; x++) {
+            row[x] = lut[row[x]];
+        }
+    }
+}
+
+static void apply_video_chroma_scale_plane(uint8_t *plane, int stride,
+                                           int w, int h, double scale) {
+    if (!plane || w <= 0 || h <= 0 || stride < w) return;
+    uint8_t lut[256];
+    for (int v = 0; v < 256; v++) {
+        double out = ((double)v - 128.0) * scale + 128.0;
+        lut[v] = clamp_u8((int)lrint(out));
+    }
+    for (int y = 0; y < h; y++) {
+        uint8_t *row = plane + (size_t)y * (size_t)stride;
+        for (int x = 0; x < w; x++) {
+            row[x] = lut[row[x]];
+        }
+    }
+}
+
+static void apply_video_box_blur_plane(uint8_t *plane, int stride,
+                                       int w, int h, int radius) {
+    if (!plane || w < 2 || h < 2 || stride < w || radius < 1) return;
+    size_t needed = (size_t)w * (size_t)h;
+    if (needed == 0 || needed > ECHO_MAX_BYTES) return;
+
+    CorruTlsVideoState *tv = get_tls_video();
+    if (needed > tv->blur_cap) {
+        uint8_t *nb = malloc(needed);
+        if (!nb) return;
+        free(tv->blur_buf);
+        tv->blur_buf = nb;
+        tv->blur_cap = needed;
+    }
+    uint8_t *tmp = tv->blur_buf;
+    int diam = 2 * radius + 1;
+
+    /* Horizontal pass: plane -> tmp */
+    for (int y = 0; y < h; y++) {
+        const uint8_t *src = plane + (size_t)y * (size_t)stride;
+        uint8_t *dst = tmp + (size_t)y * (size_t)w;
+        int sum = 0;
+        for (int k = -radius; k <= radius; k++) {
+            int sx = k < 0 ? 0 : (k >= w ? w - 1 : k);
+            sum += src[sx];
+        }
+        for (int x = 0; x < w; x++) {
+            dst[x] = (uint8_t)((sum + radius) / diam);
+            int x_rem = x - radius;
+            int x_add = x + radius + 1;
+            if (x_rem < 0) x_rem = 0;
+            if (x_add >= w) x_add = w - 1;
+            sum += (int)src[x_add] - (int)src[x_rem];
+        }
+    }
+
+    /* Vertical pass: tmp -> plane */
+    for (int x = 0; x < w; x++) {
+        int sum = 0;
+        for (int k = -radius; k <= radius; k++) {
+            int sy = k < 0 ? 0 : (k >= h ? h - 1 : k);
+            sum += tmp[(size_t)sy * (size_t)w + (size_t)x];
+        }
+        for (int y = 0; y < h; y++) {
+            plane[(size_t)y * (size_t)stride + (size_t)x] = (uint8_t)((sum + radius) / diam);
+            int y_rem = y - radius;
+            int y_add = y + radius + 1;
+            if (y_rem < 0) y_rem = 0;
+            if (y_add >= h) y_add = h - 1;
+            sum += (int)tmp[(size_t)y_add * (size_t)w + (size_t)x] -
+                   (int)tmp[(size_t)y_rem * (size_t)w + (size_t)x];
+        }
+    }
+}
+
 void corru_apply_video_planes(const CorruConfig *cfg,
                               uint8_t *const planes[], const int strides[],
                               int width, int height, int pix_fmt,
@@ -956,24 +1098,32 @@ void corru_apply_video_planes(const CorruConfig *cfg,
     if (!is_supported_8bit_pixfmt(pix_fmt)) return;
 
     double intensity = cfg->intensity;
-    if (intensity <= 0.0) return;
+    double v_bright = clamp_d(cfg->video_brightness, -1.0, 1.0);
+    double v_contrast = clamp_d(cfg->video_contrast, 0.0, 2.0);
+    double v_sat = clamp_d(cfg->video_saturation, 0.0, 2.0);
+    int do_bc = (fabs(v_bright) > 1e-4 || fabs(v_contrast - 1.0) > 1e-4);
+    int do_sat_unity = (fabs(v_sat - 1.0) > 1e-4);
+
+    if (intensity <= 0.0 && !do_bc && !do_sat_unity) return;
 
     uint64_t rng = cfg->seed ^ (frame_id * 0x9e3779b97f4a7c15ULL);
     if (rng == 0) rng = 0x123456789abcdef0ULL;
 
-    double e_slice = fast_corru_eff(cfg->slice_jitter, intensity);
-    double e_tear = fast_corru_eff(cfg->scanline_tear, intensity);
-    double e_blk = fast_corru_eff(cfg->block_scramble, intensity);
-    double e_luma = fast_corru_eff(cfg->luma_quant, intensity);
-    double e_bprot = fast_corru_eff(cfg->bitplane_rot, intensity);
-    double e_echo = fast_corru_eff(cfg->temporal_echo, intensity);
-    double e_trail = fast_corru_eff(cfg->feedback_trail, intensity);
-    double e_edge = fast_corru_eff(cfg->edge_ring, intensity);
-    double e_melt = fast_corru_eff(cfg->pixel_melt, intensity);
-    double e_ihell = fast_corru_eff(cfg->interlace_hell, intensity);
-    double e_cswap = fast_corru_eff(cfg->chroma_swap, intensity);
-    double e_cshift = fast_corru_eff(cfg->chroma_shift, intensity);
-    double e_mem = fast_corru_eff(cfg->mem_poison, intensity);
+    double e_slice = (intensity > 0.0) ? fast_corru_eff(cfg->slice_jitter, intensity) : 0.0;
+    double e_tear = (intensity > 0.0) ? fast_corru_eff(cfg->scanline_tear, intensity) : 0.0;
+    double e_blk = (intensity > 0.0) ? fast_corru_eff(cfg->block_scramble, intensity) : 0.0;
+    double e_luma = (intensity > 0.0) ? fast_corru_eff(cfg->luma_quant, intensity) : 0.0;
+    double e_bprot = (intensity > 0.0) ? fast_corru_eff(cfg->bitplane_rot, intensity) : 0.0;
+    double e_echo = (intensity > 0.0) ? fast_corru_eff(cfg->temporal_echo, intensity) : 0.0;
+    double e_trail = (intensity > 0.0) ? fast_corru_eff(cfg->feedback_trail, intensity) : 0.0;
+    double e_edge = (intensity > 0.0) ? fast_corru_eff(cfg->edge_ring, intensity) : 0.0;
+    double e_melt = (intensity > 0.0) ? fast_corru_eff(cfg->pixel_melt, intensity) : 0.0;
+    double e_ihell = (intensity > 0.0) ? fast_corru_eff(cfg->interlace_hell, intensity) : 0.0;
+    double e_cswap = (intensity > 0.0) ? fast_corru_eff(cfg->chroma_swap, intensity) : 0.0;
+    double e_cshift = (intensity > 0.0) ? fast_corru_eff(cfg->chroma_shift, intensity) : 0.0;
+    double e_mem = (intensity > 0.0) ? fast_corru_eff(cfg->mem_poison, intensity) : 0.0;
+    double e_blur = (intensity > 0.0) ? clamp_d(cfg->video_blur * intensity, 0.0, 1.0) : 0.0;
+    double e_gray = (intensity > 0.0) ? clamp_d(cfg->video_grayscale * intensity, 0.0, 1.0) : 0.0;
 
     if (planes[0] && strides[0] > 0) {
         int w0 = 0, h0 = 0;
@@ -1079,6 +1229,65 @@ void corru_apply_video_planes(const CorruConfig *cfg,
     if (e_mem > 0.0) {
         apply_mem_poison_planes(planes, strides, width, height, pix_fmt, e_mem, &rng);
     }
+
+    /* Standard video effects: blur, brightness/contrast, saturation, grayscale */
+    if (e_blur > 0.0) {
+        int r_y = 1 + (int)lrint(e_blur * 7.0);
+        if (planes[0] && strides[0] > 0) {
+            int w0 = 0, h0 = 0;
+            get_plane_dims(pix_fmt, width, height, 0, strides[0], &w0, &h0);
+            if (w0 > 1 && h0 > 1 &&
+                pix_fmt != AV_PIX_FMT_RGB24 && pix_fmt != AV_PIX_FMT_BGR24 &&
+                pix_fmt != AV_PIX_FMT_RGBA && pix_fmt != AV_PIX_FMT_BGRA &&
+                pix_fmt != AV_PIX_FMT_ARGB && pix_fmt != AV_PIX_FMT_ABGR) {
+                apply_video_box_blur_plane(planes[0], strides[0], w0, h0, r_y);
+            }
+        }
+        if (pix_fmt != AV_PIX_FMT_NV12 && pix_fmt != AV_PIX_FMT_NV21 &&
+            pix_fmt != AV_PIX_FMT_GRAY8) {
+            int r_c = (r_y + 1) / 2;
+            if (r_c < 1) r_c = 1;
+            for (int p = 1; p <= 2; p++) {
+                if (!planes[p] || strides[p] <= 0) continue;
+                int wp = 0, hp = 0;
+                get_plane_dims(pix_fmt, width, height, p, strides[p], &wp, &hp);
+                if (wp > 1 && hp > 1) {
+                    apply_video_box_blur_plane(planes[p], strides[p], wp, hp, r_c);
+                }
+            }
+        }
+    }
+
+    if (do_bc && planes[0] && strides[0] > 0) {
+        int w0 = 0, h0 = 0;
+        get_plane_dims(pix_fmt, width, height, 0, strides[0], &w0, &h0);
+        if (w0 > 0 && h0 > 0) {
+            apply_video_brightness_contrast_plane(planes[0], strides[0], w0, h0,
+                                                  v_bright, v_contrast);
+        }
+    }
+
+    if (do_sat_unity || e_gray > 0.0) {
+        double chroma_scale = v_sat * (1.0 - e_gray);
+        if (pix_fmt == AV_PIX_FMT_NV12 || pix_fmt == AV_PIX_FMT_NV21) {
+            if (planes[1] && strides[1] > 0) {
+                int w1 = 0, h1 = 0;
+                get_plane_dims(pix_fmt, width, height, 1, strides[1], &w1, &h1);
+                if (w1 > 0 && h1 > 0) {
+                    apply_video_chroma_scale_plane(planes[1], strides[1], w1, h1, chroma_scale);
+                }
+            }
+        } else {
+            for (int p = 1; p <= 2; p++) {
+                if (!planes[p] || strides[p] <= 0) continue;
+                int wp = 0, hp = 0;
+                get_plane_dims(pix_fmt, width, height, p, strides[p], &wp, &hp);
+                if (wp > 0 && hp > 0) {
+                    apply_video_chroma_scale_plane(planes[p], strides[p], wp, hp, chroma_scale);
+                }
+            }
+        }
+    }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1086,12 +1295,24 @@ void corru_apply_video_planes(const CorruConfig *cfg,
 /* -------------------------------------------------------------------------- */
 
 int audio_hooks_enabled(const CorruConfig *cfg) {
-    if (!cfg || cfg->intensity <= 0.0) return 0;
+    if (!cfg) return 0;
+    /* Standard unity/bipolar controls operate independently of intensity */
+    if (fabs(cfg->audio_volume - 1.0) > 1e-4 ||
+        fabs(cfg->audio_pan) > 1e-4 ||
+        fabs(cfg->audio_bass) > 1e-4 ||
+        fabs(cfg->audio_treble) > 1e-4) {
+        return 1;
+    }
+    if (cfg->intensity <= 0.0) return 0;
     return cfg->audio_drift > 0.0 || cfg->audio_crush > 0.0 ||
            cfg->audio_stutter > 0.0 || cfg->audio_feedback > 0.0 ||
            cfg->audio_fold > 0.0 || cfg->audio_stereo > 0.0 ||
            cfg->audio_pitch > 0.0 || cfg->audio_robot > 0.0 ||
-           cfg->audio_reverse > 0.0 || cfg->audio_clip > 0.0;
+           cfg->audio_reverse > 0.0 || cfg->audio_clip > 0.0 ||
+           cfg->audio_reverb > 0.0 || cfg->audio_delay > 0.0 ||
+           cfg->audio_lowpass > 0.0 || cfg->audio_highpass > 0.0 ||
+           cfg->audio_compressor > 0.0 || cfg->audio_chorus > 0.0 ||
+           cfg->audio_tremolo > 0.0;
 }
 
 static int audio_format_supported(enum AVSampleFormat fmt) {
@@ -1151,6 +1372,20 @@ typedef struct {
     float clip_sub_w;
 
     float stereo_bleed;
+
+    /* Standard audio effects */
+    double volume;
+    double pan;
+    double reverb_strength;
+    double delay_strength;
+    double lowpass_strength;
+    double highpass_strength;
+    double bass;
+    double treble;
+    double comp_strength;
+    double chorus_strength;
+    double tremolo_strength;
+    int sample_rate;
 } AudioPrecomp;
 
 static void audio_unpack_chunk(uint8_t *const *out, int offset, int n,
@@ -1696,6 +1931,267 @@ static void audio_pass_stereo(CorruTlsAudioState *st, const AudioPrecomp *p,
     st->stereo_phase = phase;
 }
 
+static void biquad_make_lowpass(BiquadCoeffs *c, double sr, double fc, double q) {
+    fc = clamp_d(fc, 20.0, 0.45 * sr);
+    double w0 = 2.0 * M_PI * fc / sr;
+    double cosw = cos(w0);
+    double alpha = sin(w0) / (2.0 * q);
+    double a0 = 1.0 + alpha;
+    c->b0 = ((1.0 - cosw) * 0.5) / a0;
+    c->b1 = (1.0 - cosw) / a0;
+    c->b2 = c->b0;
+    c->a1 = (-2.0 * cosw) / a0;
+    c->a2 = (1.0 - alpha) / a0;
+}
+
+static void biquad_make_highpass(BiquadCoeffs *c, double sr, double fc, double q) {
+    fc = clamp_d(fc, 20.0, 0.45 * sr);
+    double w0 = 2.0 * M_PI * fc / sr;
+    double cosw = cos(w0);
+    double alpha = sin(w0) / (2.0 * q);
+    double a0 = 1.0 + alpha;
+    c->b0 = ((1.0 + cosw) * 0.5) / a0;
+    c->b1 = -(1.0 + cosw) / a0;
+    c->b2 = c->b0;
+    c->a1 = (-2.0 * cosw) / a0;
+    c->a2 = (1.0 - alpha) / a0;
+}
+
+static void biquad_make_lowshelf(BiquadCoeffs *c, double sr, double fc, double gain_db) {
+    fc = clamp_d(fc, 20.0, 0.45 * sr);
+    double A = pow(10.0, gain_db / 40.0);
+    double w0 = 2.0 * M_PI * fc / sr;
+    double cosw = cos(w0);
+    double alpha = sin(w0) / (2.0 * 0.70710678);
+    double two_sqrtA_alpha = 2.0 * sqrt(A) * alpha;
+    double a0 = (A + 1.0) + (A - 1.0) * cosw + two_sqrtA_alpha;
+    c->b0 = (A * ((A + 1.0) - (A - 1.0) * cosw + two_sqrtA_alpha)) / a0;
+    c->b1 = (2.0 * A * ((A - 1.0) - (A + 1.0) * cosw)) / a0;
+    c->b2 = (A * ((A + 1.0) - (A - 1.0) * cosw - two_sqrtA_alpha)) / a0;
+    c->a1 = (-2.0 * ((A - 1.0) + (A + 1.0) * cosw)) / a0;
+    c->a2 = ((A + 1.0) + (A - 1.0) * cosw - two_sqrtA_alpha) / a0;
+}
+
+static void biquad_make_highshelf(BiquadCoeffs *c, double sr, double fc, double gain_db) {
+    fc = clamp_d(fc, 20.0, 0.45 * sr);
+    double A = pow(10.0, gain_db / 40.0);
+    double w0 = 2.0 * M_PI * fc / sr;
+    double cosw = cos(w0);
+    double alpha = sin(w0) / (2.0 * 0.70710678);
+    double two_sqrtA_alpha = 2.0 * sqrt(A) * alpha;
+    double a0 = (A + 1.0) - (A - 1.0) * cosw + two_sqrtA_alpha;
+    c->b0 = (A * ((A + 1.0) + (A - 1.0) * cosw + two_sqrtA_alpha)) / a0;
+    c->b1 = (-2.0 * A * ((A - 1.0) + (A + 1.0) * cosw)) / a0;
+    c->b2 = (A * ((A + 1.0) + (A - 1.0) * cosw - two_sqrtA_alpha)) / a0;
+    c->a1 = (2.0 * ((A - 1.0) - (A + 1.0) * cosw)) / a0;
+    c->a2 = ((A + 1.0) - (A - 1.0) * cosw - two_sqrtA_alpha) / a0;
+}
+
+static void audio_pass_biquad(BiquadState *states, const BiquadCoeffs *c,
+                              float work[][CORRU_AUDIO_CHUNK], int n_ch, int n) {
+    for (int ch = 0; ch < n_ch; ch++) {
+        double z1 = states[ch].z1;
+        double z2 = states[ch].z2;
+        float *w = work[ch];
+        for (int s = 0; s < n; s++) {
+            double x = (double)w[s];
+            double y = c->b0 * x + z1;
+            z1 = c->b1 * x - c->a1 * y + z2;
+            z2 = c->b2 * x - c->a2 * y;
+            w[s] = (float)y;
+        }
+        states[ch].z1 = z1;
+        states[ch].z2 = z2;
+    }
+}
+
+static void audio_pass_compressor(CorruTlsAudioState *st, double sr, double strength,
+                                  float work[][CORRU_AUDIO_CHUNK], int n_ch, int n) {
+    float thresh = (float)pow(10.0, (-6.0 - 18.0 * strength) / 20.0);
+    float ratio = 2.0f + 6.0f * (float)strength;
+    float inv_ratio = 1.0f / ratio;
+    float att = (float)exp(-1.0 / (0.010 * sr));
+    float rel = (float)exp(-1.0 / (0.120 * sr));
+    float makeup = 1.0f + (float)strength * 0.65f;
+
+    for (int ch = 0; ch < n_ch; ch++) {
+        float env = st->comp_env[ch];
+        float *w = work[ch];
+        for (int s = 0; s < n; s++) {
+            float x = w[s];
+            float absx = fabsf(x);
+            float coeff = (absx > env) ? att : rel;
+            env = coeff * env + (1.0f - coeff) * absx;
+            float gain = 1.0f;
+            if (env > thresh && env > 1e-6f) {
+                float over = env / thresh;
+                float comp_env = thresh * powf(over, inv_ratio);
+                gain = comp_env / env;
+            }
+            w[s] = x * gain * makeup;
+        }
+        st->comp_env[ch] = env;
+    }
+}
+
+static void audio_pass_chorus(CorruTlsAudioState *st, double sr, double strength,
+                              float work[][CORRU_AUDIO_CHUNK], int n_ch, int n) {
+    if (!st->chorus_buf) {
+        st->chorus_buf = calloc((size_t)AUDIO_MAX_CH * (size_t)AUDIO_CHORUS_CAP, sizeof(float));
+        if (!st->chorus_buf) return;
+    }
+    double lfo_step = (2.0 * M_PI * (0.7 + 0.9 * strength)) / sr;
+    double base_delay = 0.018 * sr;
+    double depth = (0.002 + 0.006 * strength) * sr;
+    if (base_delay + depth >= (double)(AUDIO_CHORUS_CAP - 4u)) {
+        base_delay = (double)(AUDIO_CHORUS_CAP / 2u);
+        depth = (double)(AUDIO_CHORUS_CAP / 4u);
+    }
+    float wet = (float)(strength * 0.5);
+    float dry = 1.0f - wet * 0.35f;
+    size_t pos = st->chorus_pos;
+    double phase = st->chorus_phase;
+
+    for (int s = 0; s < n; s++) {
+        float lfo_l = fast_sinf((float)phase);
+        float lfo_r = fast_cosf((float)phase);
+        for (int ch = 0; ch < n_ch; ch++) {
+            float *cbuf = st->chorus_buf + (size_t)ch * (size_t)AUDIO_CHORUS_CAP;
+            float x = work[ch][s];
+            cbuf[pos] = x;
+            double d = base_delay + depth * (double)((ch & 1) ? lfo_r : lfo_l);
+            double rpos = (double)pos - d;
+            while (rpos < 0.0) rpos += (double)AUDIO_CHORUS_CAP;
+            size_t i0 = ((size_t)rpos) & (AUDIO_CHORUS_CAP - 1u);
+            size_t i1 = (i0 + 1u) & (AUDIO_CHORUS_CAP - 1u);
+            float frac = (float)(rpos - (double)(size_t)rpos);
+            float delayed = cbuf[i0] * (1.0f - frac) + cbuf[i1] * frac;
+            work[ch][s] = x * dry + delayed * wet;
+        }
+        pos = (pos + 1u) & (AUDIO_CHORUS_CAP - 1u);
+        phase += lfo_step;
+    }
+    st->chorus_pos = pos;
+    st->chorus_phase = (phase > 2.0 * M_PI * 1000.0) ? fmod(phase, 2.0 * M_PI) : phase;
+}
+
+static void audio_pass_tremolo(CorruTlsAudioState *st, double sr, double strength,
+                               float work[][CORRU_AUDIO_CHUNK], int n_ch, int n) {
+    double rate = 3.5 + 4.5 * strength;
+    double step = (2.0 * M_PI * rate) / sr;
+    float depth = (float)clamp_d(strength * 0.85, 0.0, 0.95);
+    double phase = st->tremolo_phase;
+    for (int s = 0; s < n; s++) {
+        float lfo = 0.5f - 0.5f * fast_sinf((float)phase);
+        float g = 1.0f - depth * lfo;
+        for (int ch = 0; ch < n_ch; ch++) {
+            work[ch][s] *= g;
+        }
+        phase += step;
+    }
+    st->tremolo_phase = (phase > 2.0 * M_PI * 1000.0) ? fmod(phase, 2.0 * M_PI) : phase;
+}
+
+static void audio_pass_delay(CorruTlsAudioState *st, double sr, double strength,
+                             float work[][CORRU_AUDIO_CHUNK], int n_ch, int n) {
+    if (!st->delay_buf) {
+        st->delay_buf = calloc((size_t)AUDIO_MAX_CH * (size_t)AUDIO_DELAY_CAP, sizeof(float));
+        if (!st->delay_buf) return;
+    }
+    size_t d_l = (size_t)((0.18 + 0.27 * strength) * sr);
+    size_t d_r = (size_t)((0.24 + 0.31 * strength) * sr);
+    if (d_l < 1u) d_l = 1u;
+    if (d_r < 1u) d_r = 1u;
+    if (d_l >= AUDIO_DELAY_CAP) d_l = AUDIO_DELAY_CAP - 1u;
+    if (d_r >= AUDIO_DELAY_CAP) d_r = AUDIO_DELAY_CAP - 1u;
+    float fb = (float)clamp_d(0.25 + 0.45 * strength, 0.0, 0.72);
+    float wet = (float)clamp_d(strength * 0.55, 0.0, 0.65);
+    float dry = 1.0f - (float)strength * 0.2f;
+    size_t pos = st->delay_pos;
+
+    for (int s = 0; s < n; s++) {
+        for (int ch = 0; ch < n_ch; ch++) {
+            float *dbuf = st->delay_buf + (size_t)ch * (size_t)AUDIO_DELAY_CAP;
+            size_t dlen = (ch & 1) ? d_r : d_l;
+            size_t ridx = (pos + AUDIO_DELAY_CAP - dlen) & (AUDIO_DELAY_CAP - 1u);
+            float delayed = dbuf[ridx];
+            float lp = st->delay_lp[ch] * 0.55f + delayed * 0.45f;
+            st->delay_lp[ch] = lp;
+            float x = work[ch][s];
+            dbuf[pos] = clamp_f(x + lp * fb, -1.5f, 1.5f);
+            work[ch][s] = x * dry + delayed * wet;
+        }
+        pos = (pos + 1u) & (AUDIO_DELAY_CAP - 1u);
+    }
+    st->delay_pos = pos;
+}
+
+static void audio_pass_reverb(CorruTlsAudioState *st, double sr, double strength,
+                              float work[][CORRU_AUDIO_CHUNK], int n_ch, int n) {
+    if (!st->reverb_comb_buf) {
+        st->reverb_comb_buf = calloc((size_t)AUDIO_MAX_CH * 4u * (size_t)AUDIO_REVERB_COMB_CAP, sizeof(float));
+        if (!st->reverb_comb_buf) return;
+    }
+    if (!st->reverb_ap_buf) {
+        st->reverb_ap_buf = calloc((size_t)AUDIO_MAX_CH * 2u * (size_t)AUDIO_REVERB_AP_CAP, sizeof(float));
+        if (!st->reverb_ap_buf) return;
+    }
+    static const int base_comb[4] = {1116, 1188, 1277, 1356};
+    static const int base_ap[2] = {556, 441};
+    double scale = sr / 44100.0;
+    float feedback = (float)clamp_d(0.70 + 0.24 * strength, 0.0, 0.94);
+    float damp = 0.25f;
+    float inv_damp = 1.0f - damp;
+    float wet = (float)clamp_d(strength * 0.55, 0.0, 0.65);
+    float dry = 1.0f - (float)strength * 0.30f;
+
+    for (int ch = 0; ch < n_ch; ch++) {
+        int spread = (ch & 1) ? 23 : 0;
+        size_t comb_len[4];
+        size_t ap_len[2];
+        for (int k = 0; k < 4; k++) {
+            size_t len = (size_t)((double)(base_comb[k] + spread) * scale);
+            if (len < 16u) len = 16u;
+            if (len > AUDIO_REVERB_COMB_CAP) len = AUDIO_REVERB_COMB_CAP;
+            comb_len[k] = len;
+        }
+        for (int k = 0; k < 2; k++) {
+            size_t len = (size_t)((double)(base_ap[k] + spread) * scale);
+            if (len < 8u) len = 8u;
+            if (len > AUDIO_REVERB_AP_CAP) len = AUDIO_REVERB_AP_CAP;
+            ap_len[k] = len;
+        }
+
+        float *w = work[ch];
+        for (int s = 0; s < n; s++) {
+            float in_s = w[s];
+            float acc = 0.0f;
+            for (int k = 0; k < 4; k++) {
+                float *cbuf = st->reverb_comb_buf +
+                              ((size_t)ch * 4u + (size_t)k) * (size_t)AUDIO_REVERB_COMB_CAP;
+                size_t p = st->reverb_comb_pos[ch][k] % comb_len[k];
+                float y = cbuf[p];
+                float lp = y * inv_damp + st->reverb_comb_lp[ch][k] * damp;
+                st->reverb_comb_lp[ch][k] = lp;
+                cbuf[p] = in_s * 0.25f + lp * feedback;
+                st->reverb_comb_pos[ch][k] = (p + 1u) % comb_len[k];
+                acc += y;
+            }
+            for (int k = 0; k < 2; k++) {
+                float *abuf = st->reverb_ap_buf +
+                              ((size_t)ch * 2u + (size_t)k) * (size_t)AUDIO_REVERB_AP_CAP;
+                size_t p = st->reverb_ap_pos[ch][k] % ap_len[k];
+                float bufout = abuf[p];
+                float out_ap = -acc + bufout;
+                abuf[p] = acc + bufout * 0.5f;
+                st->reverb_ap_pos[ch][k] = (p + 1u) % ap_len[k];
+                acc = out_ap;
+            }
+            w[s] = in_s * dry + acc * wet;
+        }
+    }
+}
+
 void corru_apply_audio_buffers(const CorruConfig *cfg,
                                uint8_t *const *out, int nb_samples,
                                enum AVSampleFormat fmt, int channels) {
@@ -1703,30 +2199,75 @@ void corru_apply_audio_buffers(const CorruConfig *cfg,
     if (!audio_format_supported(fmt)) return;
 
     double intensity = cfg->intensity;
-    if (intensity <= 0.0) return;
-
     AudioPrecomp p;
-    p.drift_strength = fast_corru_eff(cfg->audio_drift, intensity);
-    p.crush_strength = fast_corru_eff(cfg->audio_crush, intensity);
-    p.stutter_strength = fast_corru_eff(cfg->audio_stutter, intensity);
-    p.feedback_strength = fast_corru_eff(cfg->audio_feedback, intensity);
-    p.fold_strength = fast_corru_eff(cfg->audio_fold, intensity);
-    p.stereo_strength = fast_corru_eff(cfg->audio_stereo, intensity);
-    p.pitch_strength = fast_corru_eff(cfg->audio_pitch, intensity);
-    p.robot_strength = fast_corru_eff(cfg->audio_robot, intensity);
-    p.reverse_strength = fast_corru_eff(cfg->audio_reverse, intensity);
-    p.clip_strength = fast_corru_eff(cfg->audio_clip, intensity);
+    memset(&p, 0, sizeof(p));
 
-    if (p.drift_strength <= 0.0 && p.crush_strength <= 0.0 &&
+    int sr = atomic_load_explicit(&g_cur_audio_sample_rate, memory_order_relaxed);
+    if (sr < 8000) sr = 48000;
+    p.sample_rate = sr;
+
+    /* Standard unity/bipolar controls: NOT scaled by intensity */
+    p.volume = clamp_d(cfg->audio_volume, 0.0, 2.0);
+    p.pan = clamp_d(cfg->audio_pan, -1.0, 1.0);
+    p.bass = clamp_d(cfg->audio_bass, -1.0, 1.0);
+    p.treble = clamp_d(cfg->audio_treble, -1.0, 1.0);
+    int do_vol = fabs(p.volume - 1.0) > 1e-4;
+    int do_pan = (fabs(p.pan) > 1e-4 && channels >= 2);
+    int do_bass = fabs(p.bass) > 1e-4;
+    int do_treble = fabs(p.treble) > 1e-4;
+
+    if (intensity > 0.0) {
+        p.drift_strength = fast_corru_eff(cfg->audio_drift, intensity);
+        p.crush_strength = fast_corru_eff(cfg->audio_crush, intensity);
+        p.stutter_strength = fast_corru_eff(cfg->audio_stutter, intensity);
+        p.feedback_strength = fast_corru_eff(cfg->audio_feedback, intensity);
+        p.fold_strength = fast_corru_eff(cfg->audio_fold, intensity);
+        p.stereo_strength = fast_corru_eff(cfg->audio_stereo, intensity);
+        p.pitch_strength = fast_corru_eff(cfg->audio_pitch, intensity);
+        p.robot_strength = fast_corru_eff(cfg->audio_robot, intensity);
+        p.reverse_strength = fast_corru_eff(cfg->audio_reverse, intensity);
+        p.clip_strength = fast_corru_eff(cfg->audio_clip, intensity);
+
+        p.reverb_strength = clamp_d(cfg->audio_reverb * intensity, 0.0, 1.0);
+        p.delay_strength = clamp_d(cfg->audio_delay * intensity, 0.0, 1.0);
+        p.lowpass_strength = clamp_d(cfg->audio_lowpass * intensity, 0.0, 1.0);
+        p.highpass_strength = clamp_d(cfg->audio_highpass * intensity, 0.0, 1.0);
+        p.comp_strength = clamp_d(cfg->audio_compressor * intensity, 0.0, 1.0);
+        p.chorus_strength = clamp_d(cfg->audio_chorus * intensity, 0.0, 1.0);
+        p.tremolo_strength = clamp_d(cfg->audio_tremolo * intensity, 0.0, 1.0);
+    }
+
+    if (!do_vol && !do_pan && !do_bass && !do_treble &&
+        p.drift_strength <= 0.0 && p.crush_strength <= 0.0 &&
         p.stutter_strength <= 0.0 && p.feedback_strength <= 0.0 &&
         p.fold_strength <= 0.0 && p.stereo_strength <= 0.0 &&
         p.pitch_strength <= 0.0 && p.robot_strength <= 0.0 &&
-        p.reverse_strength <= 0.0 && p.clip_strength <= 0.0) {
+        p.reverse_strength <= 0.0 && p.clip_strength <= 0.0 &&
+        p.reverb_strength <= 0.0 && p.delay_strength <= 0.0 &&
+        p.lowpass_strength <= 0.0 && p.highpass_strength <= 0.0 &&
+        p.comp_strength <= 0.0 && p.chorus_strength <= 0.0 &&
+        p.tremolo_strength <= 0.0) {
         return;
     }
 
     CorruTlsAudioState *st = get_tls_audio();
     if (!st) return;
+
+    BiquadCoeffs lp_c = {0}, hp_c = {0}, bass_c = {0}, treble_c = {0};
+    if (p.lowpass_strength > 0.0) {
+        double fc = 20000.0 * pow(0.01, p.lowpass_strength);
+        biquad_make_lowpass(&lp_c, (double)sr, fc, 0.70710678);
+    }
+    if (p.highpass_strength > 0.0) {
+        double fc = 20.0 * pow(200.0, p.highpass_strength);
+        biquad_make_highpass(&hp_c, (double)sr, fc, 0.70710678);
+    }
+    if (do_bass) {
+        biquad_make_lowshelf(&bass_c, (double)sr, 150.0, p.bass * 12.0);
+    }
+    if (do_treble) {
+        biquad_make_highshelf(&treble_c, (double)sr, 4000.0, p.treble * 12.0);
+    }
 
     p.mod_depth = (float)clamp_d(p.drift_strength * 0.30, 0.0, 0.5);
     p.echo_mix = (float)clamp_d(p.drift_strength * 0.28, 0.0, 0.45);
@@ -1797,6 +2338,36 @@ void corru_apply_audio_buffers(const CorruConfig *cfg,
         if (p.clip_strength > 0.0)     audio_pass_clip(st, &p, work, n_ch, n);
         if (p.crush_strength > 0.0)    audio_pass_crush(st, &p, work, n_ch, n);
         if (p.stereo_strength > 0.0 && n_ch >= 2) audio_pass_stereo(st, &p, work, n_ch, n);
+
+        /* Standard audio effects chain */
+        if (p.highpass_strength > 0.0) audio_pass_biquad(st->hp_state, &hp_c, work, n_ch, n);
+        if (p.lowpass_strength > 0.0)  audio_pass_biquad(st->lp_state, &lp_c, work, n_ch, n);
+        if (do_bass)                   audio_pass_biquad(st->bass_state, &bass_c, work, n_ch, n);
+        if (do_treble)                 audio_pass_biquad(st->treble_state, &treble_c, work, n_ch, n);
+        if (p.comp_strength > 0.0)     audio_pass_compressor(st, (double)sr, p.comp_strength, work, n_ch, n);
+        if (p.chorus_strength > 0.0)   audio_pass_chorus(st, (double)sr, p.chorus_strength, work, n_ch, n);
+        if (p.tremolo_strength > 0.0)  audio_pass_tremolo(st, (double)sr, p.tremolo_strength, work, n_ch, n);
+        if (p.delay_strength > 0.0)    audio_pass_delay(st, (double)sr, p.delay_strength, work, n_ch, n);
+        if (p.reverb_strength > 0.0)   audio_pass_reverb(st, (double)sr, p.reverb_strength, work, n_ch, n);
+
+        if (do_pan && n_ch >= 2) {
+            float g_l = (p.pan > 0.0) ? (float)(1.0 - p.pan) : 1.0f;
+            float g_r = (p.pan < 0.0) ? (float)(1.0 + p.pan) : 1.0f;
+            for (int c = 0; c + 1 < n_ch; c += 2) {
+                for (int s = 0; s < n; s++) {
+                    work[c][s] *= g_l;
+                    work[c + 1][s] *= g_r;
+                }
+            }
+        }
+        if (do_vol) {
+            float vol_g = (float)p.volume;
+            for (int c = 0; c < n_ch; c++) {
+                for (int s = 0; s < n; s++) {
+                    work[c][s] *= vol_g;
+                }
+            }
+        }
 
         audio_pack_chunk(out, off, n, fmt, channels, n_ch, work);
     }

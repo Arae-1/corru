@@ -1,5 +1,5 @@
 /**
- * 34 corruption hook definitions, friendly-names toggle, hook rack UI,
+ * 50 corruption & standard effect hook definitions, friendly-names toggle, hook rack UI,
  * filtering, global keyframe controls, and preset/randomize application.
  */
 
@@ -378,10 +378,16 @@ export function getActiveTargetHooks() {
   return state.globalHooks;
 }
 
+export function isHookActive(cfg, val) {
+  const def = Number(cfg?.default ?? 0);
+  const v = Number(val ?? def);
+  return Math.abs(v - def) > 1e-4;
+}
+
 export function countActiveHooks(hooks) {
   let count = 0;
   for (const cfg of HOOK_DEFS) {
-    if ((Number(hooks[cfg.key]) || 0) > 0) count += 1;
+    if (isHookActive(cfg, hooks[cfg.key])) count += 1;
   }
   return count;
 }
@@ -400,7 +406,7 @@ export function updateHookCounts() {
   const hooks = getActiveTargetHooks();
   for (const cfg of HOOK_DEFS) {
     counts[cfg.group] += 1;
-    if ((Number(hooks[cfg.key]) || 0) > 0) counts.active += 1;
+    if (isHookActive(cfg, hooks[cfg.key])) counts.active += 1;
   }
   for (const [key, n] of Object.entries(counts)) {
     const span = document.querySelector(`.pill-count[data-count="${key}"]`);
@@ -414,10 +420,10 @@ export function applyHookFilter() {
     const card = el(`item-${cfg.key}`);
     const slider = el(`hook-${cfg.key}`);
     if (!card || !slider) continue;
-    const val = Number(slider.value) || 0;
+    const val = Number(slider.value);
     const groupOk =
       state.hookFilter === "all" ||
-      (state.hookFilter === "active" ? val > 0 : cfg.group === state.hookFilter);
+      (state.hookFilter === "active" ? isHookActive(cfg, val) : cfg.group === state.hookFilter);
     const searchOk =
       !q ||
       cfg.label.toLowerCase().includes(q) ||
@@ -432,6 +438,7 @@ export function setHookSliderValue(key, val) {
   const input = el(`hook-${key}`);
   const out = el(`val-${key}`);
   if (!input || !out) return false;
+  const cfg = HOOK_BY_KEY[key];
   const strVal = String(val);
   const formatted = Number(val).toFixed(2);
   let changed = false;
@@ -446,7 +453,7 @@ export function setHookSliderValue(key, val) {
   }
   const card = el(`item-${key}`);
   if (card) {
-    const active = Number(val) > 0;
+    const active = cfg ? isHookActive(cfg, val) : Number(val) > 0;
     if (card.classList.contains("active") !== active) {
       card.classList.toggle("active", active);
       changed = true;
@@ -947,13 +954,16 @@ export function zeroAllHooks() {
 
 export function buildRandomHooks() {
   const next = createDefaultHooks(Number((0.7 + Math.random() * 0.8).toFixed(2)));
-  const shuffled = [...HOOK_DEFS].sort(() => Math.random() - 0.5);
-  const activeCount = Math.min(HOOK_DEFS.length, 4 + Math.floor(Math.random() * 7));
+  const candidates = HOOK_DEFS.filter((c) => Number(c.default ?? 0) === 0 && Number(c.min ?? 0) >= 0);
+  const shuffled = [...candidates].sort(() => Math.random() - 0.5);
+  const activeCount = Math.min(candidates.length, 4 + Math.floor(Math.random() * 7));
   const activeKeys = new Set(shuffled.slice(0, activeCount).map((c) => c.key));
   for (const cfg of HOOK_DEFS) {
-    next[cfg.key] = activeKeys.has(cfg.key)
-      ? Number(Math.min(cfg.max, 0.15 + Math.random() * 0.6).toFixed(2))
-      : 0;
+    if (activeKeys.has(cfg.key)) {
+      next[cfg.key] = Number(Math.min(cfg.max, 0.15 + Math.random() * 0.6).toFixed(2));
+    } else {
+      next[cfg.key] = Number(cfg.default ?? 0);
+    }
   }
   return next;
 }
@@ -961,7 +971,11 @@ export function buildRandomHooks() {
 export function buildChaosHooks() {
   const next = createDefaultHooks(Number((1.0 + Math.random() * 1.4).toFixed(2)));
   for (const cfg of HOOK_DEFS) {
-    next[cfg.key] = Number(Math.min(cfg.max, 0.2 + Math.random() * 0.8).toFixed(2));
+    if (Number(cfg.default ?? 0) === 0 && Number(cfg.min ?? 0) >= 0) {
+      next[cfg.key] = Number(Math.min(cfg.max, 0.2 + Math.random() * 0.8).toFixed(2));
+    } else {
+      next[cfg.key] = Number(cfg.default ?? 0);
+    }
   }
   return next;
 }
@@ -1034,19 +1048,20 @@ export function renderHookCards() {
       label.appendChild(tag);
     }
 
+    const defVal = Number(cfg.default ?? 0);
     const out = document.createElement("output");
     out.id = `val-${cfg.key}`;
-    out.textContent = "0.00";
+    out.textContent = defVal.toFixed(2);
 
     top.append(label, out);
 
     const input = document.createElement("input");
     input.type = "range";
     input.id = `hook-${cfg.key}`;
-    input.min = "0";
+    input.min = String(cfg.min ?? 0);
     input.max = String(cfg.max);
-    input.step = "0.01";
-    input.value = "0";
+    input.step = String(cfg.step ?? 0.01);
+    input.value = String(defVal);
     input.title = cfg.desc;
     updateRangePct(input);
 
@@ -1062,7 +1077,7 @@ export function renderHookCards() {
       const v = Number(input.value);
       out.textContent = v.toFixed(2);
       updateRangePct(input);
-      item.classList.toggle("active", v > 0);
+      item.classList.toggle("active", isHookActive(cfg, v));
       applySingleHookEdit(cfg.key, v);
       markSelectedSegmentCustom();
       updateHookCounts();
@@ -1075,15 +1090,15 @@ export function renderHookCards() {
     input.addEventListener("dblclick", () => {
       if (!canEditHooksAtPlayhead(cfg.key)) return;
       pushHistory();
-      setHookSliderValue(cfg.key, 0);
-      applySingleHookEdit(cfg.key, 0);
+      setHookSliderValue(cfg.key, defVal);
+      applySingleHookEdit(cfg.key, defVal);
       markSelectedSegmentCustom();
       updateHookCounts();
       if (state.hookFilter === "active") applyHookFilter();
       emit("render:fxTrack");
       scheduleAutosave();
       emit("render:preview");
-      showToast(`${getHookLabel(cfg)} reset to 0.00`);
+      showToast(`${getHookLabel(cfg)} reset to ${defVal.toFixed(2)}`);
     });
 
     item.append(top, input);
@@ -1328,7 +1343,12 @@ export function getEffectiveHooksAtTime(t) {
       const th = interpolateFxTrackHooks(track, t);
       out.intensity = Math.max(Number(out.intensity) || 0, Number(th.intensity) || 0);
       for (const cfg of HOOK_DEFS) {
-        out[cfg.key] = Math.max(Number(out[cfg.key]) || 0, Number(th[cfg.key]) || 0);
+        const def = Number(cfg.default ?? 0);
+        const cur = Number(out[cfg.key] ?? def);
+        const tv = Number(th[cfg.key] ?? def);
+        if (Math.abs(tv - def) > Math.abs(cur - def)) {
+          out[cfg.key] = tv;
+        }
       }
     }
   }
@@ -1383,10 +1403,17 @@ export function getEffectiveHooksAtTime(t) {
     let segHasActive = false;
     for (const [k, v] of Object.entries(segHooks)) {
       if (k === "intensity") continue;
-      const segVal = (Number(v) || 0) * env;
-      if (segVal > 0) {
+      const cfg = HOOK_BY_KEY[k];
+      const def = Number(cfg?.default ?? 0);
+      const rawV = Number(v ?? def);
+      const segVal = def + (rawV - def) * env;
+      const devSeg = Math.abs(segVal - def);
+      if (devSeg > 1e-4) {
         segHasActive = true;
-        out[k] = Math.max(Number(out[k]) || 0, segVal);
+        const curVal = Number(out[k] ?? def);
+        if (devSeg > Math.abs(curVal - def)) {
+          out[k] = segVal;
+        }
       }
     }
     if (segHasActive && segHooks.intensity !== undefined) {

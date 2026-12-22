@@ -26,7 +26,7 @@
 #define CTX_TABLE_CAP 128
 #define TIMING_TABLE_CAP 64
 #define CORRU_MAX_SEGMENTS 256
-#define CORRU_MAX_SEG_FIELDS 48
+#define CORRU_MAX_SEG_FIELDS 64
 #define CORRU_MAX_MOSH_CUTS 16
 #define ECHO_MAX_BYTES (16u * 1024u * 1024u)
 #define AUDIO_RING_CAP 4096u
@@ -75,8 +75,24 @@
     X(ref_desync,     "CORRU_REF_DESYNC",     0.0,  0.0, 1.0) \
     X(bitstream_chop, "CORRU_BITSTREAM_CHOP", 0.0,  0.0, 1.0) \
     X(mem_poison,     "CORRU_MEM_POISON",     0.0,  0.0, 1.0) \
-    X(datamosh,       "CORRU_DATAMOSH",       0.0,  0.0, 1.0) \
-    X(mosh_cut,       "CORRU_MOSH_CUT",      -1.0, -1.0, 86400.0)
+    X(datamosh,         "CORRU_DATAMOSH",         0.0,  0.0, 1.0) \
+    X(audio_volume,     "CORRU_AUDIO_VOLUME",     1.0,  0.0, 2.0) \
+    X(audio_pan,        "CORRU_AUDIO_PAN",        0.0, -1.0, 1.0) \
+    X(audio_reverb,     "CORRU_AUDIO_REVERB",     0.0,  0.0, 1.0) \
+    X(audio_delay,      "CORRU_AUDIO_DELAY",      0.0,  0.0, 1.0) \
+    X(audio_lowpass,    "CORRU_AUDIO_LOWPASS",    0.0,  0.0, 1.0) \
+    X(audio_highpass,   "CORRU_AUDIO_HIGHPASS",   0.0,  0.0, 1.0) \
+    X(audio_bass,       "CORRU_AUDIO_BASS",       0.0, -1.0, 1.0) \
+    X(audio_treble,     "CORRU_AUDIO_TREBLE",     0.0, -1.0, 1.0) \
+    X(audio_compressor, "CORRU_AUDIO_COMPRESSOR", 0.0,  0.0, 1.0) \
+    X(audio_chorus,     "CORRU_AUDIO_CHORUS",     0.0,  0.0, 1.0) \
+    X(audio_tremolo,    "CORRU_AUDIO_TREMOLO",    0.0,  0.0, 1.0) \
+    X(video_brightness, "CORRU_VIDEO_BRIGHTNESS", 0.0, -1.0, 1.0) \
+    X(video_contrast,   "CORRU_VIDEO_CONTRAST",   1.0,  0.0, 2.0) \
+    X(video_saturation, "CORRU_VIDEO_SATURATION", 1.0,  0.0, 2.0) \
+    X(video_blur,       "CORRU_VIDEO_BLUR",       0.0,  0.0, 1.0) \
+    X(video_grayscale,  "CORRU_VIDEO_GRAYSCALE",  0.0,  0.0, 1.0) \
+    X(mosh_cut,         "CORRU_MOSH_CUT",        -1.0, -1.0, 86400.0)
 
 /* -------------------------------------------------------------------------- */
 /* Configuration & State Types                                                */
@@ -198,6 +214,7 @@ extern int g_num_mosh_cuts;
 
 extern _Atomic double g_cur_video_sec;
 extern _Atomic double g_cur_audio_sec;
+extern _Atomic int g_cur_audio_sample_rate;
 extern atomic_int g_video_pts_seen;
 
 void corru_init_config(void);

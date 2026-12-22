@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 from typing import Any, Callable
 
-from .config import HOOK_FIELDS, IMAGE_EXTS, SYSTEM_FFMPEG, apply_ease, resolve_sample_path
+from .config import HOOK_FIELDS, IMAGE_EXTS, SYSTEM_FFMPEG, apply_ease, hook_default, resolve_sample_path
 from .media import extract_media_details, run_ffmpeg_streaming
 
 NLE_BLEND_MODES = frozenset(
@@ -24,7 +24,7 @@ def serialize_flat_hooks(seg_hooks: dict[str, Any]) -> str:
         kvs.append(f"intensity={float(intensity_val)}")
     for field in HOOK_FIELDS:
         val = seg_hooks.get(field, seg_hooks.get(f"CORRU_{field.upper()}"))
-        if val is not None and float(val) > 0.0:
+        if val is not None and abs(float(val) - hook_default(field)) > 1e-4:
             kvs.append(f"{field}={float(val)}")
     return ",".join(kvs) if kvs else "none"
 
@@ -42,11 +42,12 @@ def serialize_ramp_hooks(hooks_a: dict[str, Any], hooks_b: dict[str, Any]) -> st
         else:
             kvs.append(f"intensity={va:g}~{vb:g}")
     for field in HOOK_FIELDS:
+        default_v = hook_default(field)
         raw_a = hooks_a.get(field, hooks_a.get(f"CORRU_{field.upper()}"))
         raw_b = hooks_b.get(field, hooks_b.get(f"CORRU_{field.upper()}"))
-        va = float(raw_a) if raw_a is not None else 0.0
-        vb = float(raw_b) if raw_b is not None else 0.0
-        if va <= 0.0 and vb <= 0.0:
+        va = float(raw_a) if raw_a is not None else default_v
+        vb = float(raw_b) if raw_b is not None else default_v
+        if abs(va - default_v) <= 1e-4 and abs(vb - default_v) <= 1e-4:
             continue
         if abs(va - vb) < 1e-4:
             kvs.append(f"{field}={va:g}")
@@ -62,12 +63,13 @@ def lerp_hooks(hooks_a: dict[str, Any], hooks_b: dict[str, Any], alpha: float) -
     int_b = float(hooks_b.get("intensity", hooks_b.get("CORRU_INTENSITY", 1.0)))
     out: dict[str, float] = {"intensity": int_a + (int_b - int_a) * u}
     for field in HOOK_FIELDS:
+        default_v = hook_default(field)
         raw_a = hooks_a.get(field, hooks_a.get(f"CORRU_{field.upper()}"))
         raw_b = hooks_b.get(field, hooks_b.get(f"CORRU_{field.upper()}"))
-        va = float(raw_a) if raw_a is not None else 0.0
-        vb = float(raw_b) if raw_b is not None else 0.0
+        va = float(raw_a) if raw_a is not None else default_v
+        vb = float(raw_b) if raw_b is not None else default_v
         val = va + (vb - va) * u
-        if val > 0.0:
+        if abs(val - default_v) > 1e-4:
             out[field] = val
     return out
 
@@ -80,11 +82,12 @@ def _serialize_sparse_ramp_hooks(
     """Serialize only the specified ramp_hooks keys into sparse a~b format."""
     kvs: list[str] = []
     for field in ramp_hooks:
+        default_v = hook_default(field)
         raw_a = hooks_a.get(field, hooks_a.get(f"CORRU_{field.upper()}"))
         raw_b = hooks_b.get(field, hooks_b.get(f"CORRU_{field.upper()}"))
-        va = float(raw_a) if raw_a is not None else 0.0
-        vb = float(raw_b) if raw_b is not None else 0.0
-        if max(va, vb) <= 0.0 and abs(va - vb) < 1e-4:
+        va = float(raw_a) if raw_a is not None else default_v
+        vb = float(raw_b) if raw_b is not None else default_v
+        if abs(va - default_v) <= 1e-4 and abs(vb - default_v) <= 1e-4:
             continue
         if abs(va - vb) < 1e-4:
             kvs.append(f"{field}={va:g}")
@@ -293,7 +296,7 @@ def serialize_segments(
 
             has_active_hooks = any(
                 (val := seg_hooks.get(field, seg_hooks.get(f"CORRU_{field.upper()}"))) is not None
-                and float(val) > 0.0
+                and abs(float(val) - hook_default(field)) > 1e-4
                 for field in HOOK_FIELDS
             )
 
@@ -303,7 +306,7 @@ def serialize_segments(
                     intensity_val = 1.0
                 zero_hooks: dict[str, Any] = {"intensity": intensity_val}
                 for field in HOOK_FIELDS:
-                    zero_hooks[field] = 0.0
+                    zero_hooks[field] = hook_default(field)
 
                 mid_start = start + fade_in if fade_in > 1e-4 else start
                 mid_end = end - fade_out if fade_out > 1e-4 else end

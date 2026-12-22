@@ -1037,6 +1037,7 @@ int avcodec_send_frame(AVCodecContext *avctx, const AVFrame *frame) {
         if (!atomic_load(&g_swr_active)) {
             int sr = frame->sample_rate > 0 ? frame->sample_rate
                                             : ((avctx && avctx->sample_rate > 0) ? avctx->sample_rate : 48000);
+            atomic_store_explicit(&g_cur_audio_sample_rate, sr, memory_order_relaxed);
             AVRational tb = (frame->time_base.den > 0 && frame->time_base.num > 0)
                                 ? frame->time_base
                                 : ((avctx && avctx->time_base.den > 0 && avctx->time_base.num > 0)

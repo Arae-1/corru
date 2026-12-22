@@ -27,6 +27,7 @@ int g_num_mosh_cuts = 0;
 
 _Atomic double g_cur_video_sec = 0.0;
 _Atomic double g_cur_audio_sec = 0.0;
+_Atomic int g_cur_audio_sample_rate = 48000;
 static atomic_uint_fast64_t g_audio_samples_total = 0;
 static atomic_uint_fast64_t g_video_frames_fallback = 0;
 atomic_int g_video_pts_seen = 0;
@@ -60,6 +61,14 @@ static const CorruFieldMeta *corru_find_field(const char *key) {
     return NULL;
 }
 
+static inline void corru_reset_cfg_defaults(CorruConfig *cfg) {
+    size_t n = sizeof(g_corru_fields) / sizeof(g_corru_fields[0]);
+    for (size_t i = 0; i < n; i++) {
+        const CorruFieldMeta *f = &g_corru_fields[i];
+        *(double *)((char *)cfg + f->offset) = f->def_val;
+    }
+}
+
 static void corru_parse_segments(const char *env_str) {
     g_num_segments = 0;
     if (!env_str || !*env_str) return;
@@ -90,6 +99,7 @@ static void corru_parse_segments(const char *env_str) {
         seg->start_sec = start_s;
         seg->end_sec = end_s;
         seg->inv_dur = 1.0 / (end_s - start_s);
+        corru_reset_cfg_defaults(&seg->cfg);
         seg->cfg.seed = g_cfg.seed;
         seg->cfg.mosh_cut = g_cfg.mosh_cut;
         seg->cfg.verbose = g_cfg.verbose;
@@ -284,11 +294,13 @@ static void apply_segment_to_out(const CorruSegment *seg, double t_eval,
         if (off == offsetof(CorruConfig, intensity) || off == offsetof(CorruConfig, mosh_cut)) {
             continue;
         }
+        double def_val = g_corru_fields[f].def_val;
         double sv = *(const double *)((const char *)sc + off);
-        if (sv > 0.0) {
+        double dev_s = fabs(sv - def_val);
+        if (dev_s > 1e-6) {
             seg_has_active = 1;
             double *ov = (double *)((char *)out + off);
-            if (sv > *ov) {
+            if (dev_s > fabs(*ov - def_val)) {
                 *ov = sv;
             }
         }
@@ -326,6 +338,8 @@ const CorruConfig *corru_active_cfg(double t_sec) {
         matched = 1;
         if (seg->is_none) {
             memset(&tls_cfg, 0, sizeof(tls_cfg));
+            corru_reset_cfg_defaults(&tls_cfg);
+            tls_cfg.intensity = 0.0;
             tls_cfg.seed = g_cfg.seed;
             tls_cfg.verbose = g_cfg.verbose;
             tls_cfg.mosh_cut = -1.0;
@@ -363,7 +377,7 @@ const CorruConfig *corru_active_cfg(double t_sec) {
             if (off == offsetof(CorruConfig, intensity) || off == offsetof(CorruConfig, mosh_cut)) {
                 continue;
             }
-            if (*(const double *)((const char *)&g_cfg + off) > 0.0) {
+            if (fabs(*(const double *)((const char *)&g_cfg + off) - g_corru_fields[f].def_val) > 1e-6) {
                 g_has_active = 1;
                 break;
             }
@@ -408,6 +422,7 @@ double corru_update_video_time(int64_t pts, AVRational tb) {
 
 double corru_update_audio_time(int nb_samples, int sample_rate) {
     int sr = (sample_rate > 0) ? sample_rate : 48000;
+    atomic_store_explicit(&g_cur_audio_sample_rate, sr, memory_order_relaxed);
     uint64_t prev = atomic_fetch_add_explicit(&g_audio_samples_total,
                                               (uint64_t)(nb_samples > 0 ? nb_samples : 0),
                                               memory_order_relaxed);

@@ -353,6 +353,11 @@ class TestTimeline(unittest.TestCase):
             "audio_robot", "audio_reverse", "audio_clip", "demux_rot",
             "decode_skip", "nal_smash", "ref_desync", "bitstream_chop",
             "mem_poison", "datamosh",
+            "audio_volume", "audio_pan", "audio_reverb", "audio_delay",
+            "audio_lowpass", "audio_highpass", "audio_bass", "audio_treble",
+            "audio_compressor", "audio_chorus", "audio_tremolo",
+            "video_brightness", "video_contrast", "video_saturation",
+            "video_blur", "video_grayscale",
         ]
 
         class CorruConfig(ctypes.Structure):
@@ -379,8 +384,10 @@ class TestTimeline(unittest.TestCase):
             self.assertAlmostEqual(cfg_before.audio_crush, 0.8)
 
             cfg_none = lib.corru_active_cfg(1.5).contents
+            unity_fields = {"audio_volume", "video_contrast", "video_saturation"}
             for f in hook_fields:
-                self.assertEqual(getattr(cfg_none, f), 0.0, msg=f"expected {f} == 0.0")
+                expected = 1.0 if f in unity_fields else 0.0
+                self.assertEqual(getattr(cfg_none, f), expected, msg=f"expected {f} == {expected}")
             self.assertEqual(cfg_none.mosh_cut, -1.0)
             self.assertEqual(cfg_none.seed, 0x434F525255)
 
@@ -499,6 +506,11 @@ class TestTimeline(unittest.TestCase):
             "audio_robot", "audio_reverse", "audio_clip", "demux_rot",
             "decode_skip", "nal_smash", "ref_desync", "bitstream_chop",
             "mem_poison", "datamosh",
+            "audio_volume", "audio_pan", "audio_reverb", "audio_delay",
+            "audio_lowpass", "audio_highpass", "audio_bass", "audio_treble",
+            "audio_compressor", "audio_chorus", "audio_tremolo",
+            "video_brightness", "video_contrast", "video_saturation",
+            "video_blur", "video_grayscale",
         ]
 
         class CorruConfig(ctypes.Structure):
@@ -904,6 +916,11 @@ class TestTimeline(unittest.TestCase):
             "audio_robot", "audio_reverse", "audio_clip", "demux_rot",
             "decode_skip", "nal_smash", "ref_desync", "bitstream_chop",
             "mem_poison", "datamosh",
+            "audio_volume", "audio_pan", "audio_reverb", "audio_delay",
+            "audio_lowpass", "audio_highpass", "audio_bass", "audio_treble",
+            "audio_compressor", "audio_chorus", "audio_tremolo",
+            "video_brightness", "video_contrast", "video_saturation",
+            "video_blur", "video_grayscale",
         ]
 
         class CorruConfig(ctypes.Structure):

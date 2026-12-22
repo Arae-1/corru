@@ -61,6 +61,22 @@ _FALLBACK_HOOK_FIELDS: dict[str, str] = {
     "bitstream_chop": "CORRU_BITSTREAM_CHOP",
     "mem_poison": "CORRU_MEM_POISON",
     "datamosh": "CORRU_DATAMOSH",
+    "audio_volume": "CORRU_AUDIO_VOLUME",
+    "audio_pan": "CORRU_AUDIO_PAN",
+    "audio_reverb": "CORRU_AUDIO_REVERB",
+    "audio_delay": "CORRU_AUDIO_DELAY",
+    "audio_lowpass": "CORRU_AUDIO_LOWPASS",
+    "audio_highpass": "CORRU_AUDIO_HIGHPASS",
+    "audio_bass": "CORRU_AUDIO_BASS",
+    "audio_treble": "CORRU_AUDIO_TREBLE",
+    "audio_compressor": "CORRU_AUDIO_COMPRESSOR",
+    "audio_chorus": "CORRU_AUDIO_CHORUS",
+    "audio_tremolo": "CORRU_AUDIO_TREMOLO",
+    "video_brightness": "CORRU_VIDEO_BRIGHTNESS",
+    "video_contrast": "CORRU_VIDEO_CONTRAST",
+    "video_saturation": "CORRU_VIDEO_SATURATION",
+    "video_blur": "CORRU_VIDEO_BLUR",
+    "video_grayscale": "CORRU_VIDEO_GRAYSCALE",
 }
 
 

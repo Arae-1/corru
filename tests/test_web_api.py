@@ -63,7 +63,7 @@ class TestWebAPI(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("application/json", headers.get("content-type", ""))
         data = json.loads(body.decode("utf-8"))
-        self.assertEqual(len(data["hooks"]), 34)
+        self.assertEqual(len(data["hooks"]), 50)
 
     def test_static_assets(self) -> None:
         assets = [
@@ -89,7 +89,7 @@ class TestWebAPI(unittest.TestCase):
         self.assertIn("presets", data)
         self.assertIn("hook_schema", data)
         self.assertIn("inputs", data)
-        self.assertEqual(len(data["hook_schema"]), 34)
+        self.assertEqual(len(data["hook_schema"]), 50)
 
     def test_sse_job_events_streams_and_closes_on_terminal_status(self) -> None:
         job_id = "test-sse-job-001"

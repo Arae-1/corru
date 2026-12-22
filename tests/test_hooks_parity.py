@@ -1,4 +1,4 @@
-"""Parity tests for the 34 corruption hooks across schema, C header, Web UI, and CLI."""
+"""Parity tests for the 50 corruption & effect hooks across schema, C header, Web UI, and CLI."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ def _parse_c_double_fields() -> list[tuple[str, str]]:
 
 
 class TestHooksParity(unittest.TestCase):
-    """Verify 100% parity of all 34 hooks across every layer."""
+    """Verify 100% parity of all 50 hooks across every layer."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -66,7 +66,7 @@ class TestHooksParity(unittest.TestCase):
         cls.c_fields = _parse_c_double_fields()
 
     def test_schema_count_and_fields(self) -> None:
-        self.assertEqual(len(self.hooks), 34)
+        self.assertEqual(len(self.hooks), 50)
         keys = []
         envs = []
         for entry in self.hooks:
@@ -85,13 +85,13 @@ class TestHooksParity(unittest.TestCase):
             keys.append(entry["key"])
             envs.append(entry["env"])
 
-        self.assertEqual(len(set(keys)), 34)
-        self.assertEqual(len(set(envs)), 34)
+        self.assertEqual(len(set(keys)), 50)
+        self.assertEqual(len(set(envs)), 50)
 
     def test_c_header_parity(self) -> None:
         c_hooks = [(k, e) for (k, e) in self.c_fields if k not in NON_HOOK_C_FIELDS]
         schema_hooks = [(h["key"], h["env"]) for h in self.hooks]
-        self.assertEqual(len(c_hooks), 34)
+        self.assertEqual(len(c_hooks), 50)
         self.assertEqual(c_hooks, schema_hooks)
 
     def test_web_config_parity(self) -> None:
@@ -104,6 +104,22 @@ class TestHooksParity(unittest.TestCase):
         expected_map = {h["key"]: h["env"] for h in self.hooks}
         self.assertEqual(self.cli_mod.HOOK_FIELDS, expected_map)
         self.assertEqual(self.cli_mod._FALLBACK_HOOK_FIELDS, expected_map)
+
+    def test_non_zero_default_and_bipolar_hooks(self) -> None:
+        unity_keys = {"audio_volume", "video_contrast", "video_saturation"}
+        bipolar_keys = {"audio_pan", "audio_bass", "audio_treble", "video_brightness"}
+        for key in unity_keys:
+            entry = web_config.HOOK_BY_KEY[key]
+            self.assertEqual(entry["default"], 1.0)
+            self.assertEqual(entry["min"], 0.0)
+            self.assertEqual(entry["max"], 2.0)
+            self.assertEqual(web_config.hook_default(key), 1.0)
+        for key in bipolar_keys:
+            entry = web_config.HOOK_BY_KEY[key]
+            self.assertEqual(entry["default"], 0.0)
+            self.assertEqual(entry["min"], -1.0)
+            self.assertEqual(entry["max"], 1.0)
+            self.assertEqual(web_config.hook_default(key), 0.0)
 
 
 if __name__ == "__main__":

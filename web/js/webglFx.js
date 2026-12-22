@@ -25,6 +25,11 @@ export const LIVE_FX_HOOK_KEYS = new Set([
   "interlace_hell",
   "mem_poison",
   "frame_chaos",
+  "video_brightness",
+  "video_contrast",
+  "video_saturation",
+  "video_blur",
+  "video_grayscale",
 ]);
 
 function clamp(v, min, max) {
@@ -74,8 +79,15 @@ export function effHookStrength(raw, intensity = 1.0) {
 }
 
 function hasAnyActiveHook(hooks, intensity) {
-  if (!hooks || intensity <= 0) return false;
+  if (!hooks) return false;
+  if (Math.abs(Number(hooks.video_brightness) || 0) > 1e-4) return true;
+  if (Math.abs(Number(hooks.video_contrast ?? 1) - 1) > 1e-4) return true;
+  if (Math.abs(Number(hooks.video_saturation ?? 1) - 1) > 1e-4) return true;
+  if (intensity <= 0) return false;
   for (const key of LIVE_FX_HOOK_KEYS) {
+    if (key === "video_brightness" || key === "video_contrast" || key === "video_saturation") {
+      continue;
+    }
     if ((Number(hooks[key]) || 0) > 0) return true;
   }
   return false;
@@ -180,6 +192,13 @@ uniform float u_eEcho;
 uniform float u_eTrail;
 uniform float u_eInterlace;
 uniform float u_ePoison;
+
+// Standard video effects
+uniform float u_vBright;
+uniform float u_vContrast;
+uniform float u_vSat;
+uniform float u_vBlur;
+uniform float u_vGray;
 
 // Stable seeded color_matrix parameters
 uniform vec3 u_cmBCS;        // bright, contrast, sat
@@ -612,6 +631,37 @@ void main() {
     v = clamp(cv, -0.5, 0.5);
   }
 
+  // Standard video blur (compact 5x5 box sample matching radius feel)
+  if (u_vBlur > 0.0) {
+    float stepPx = 1.0 + u_vBlur * 3.0;
+    vec3 accYuv = vec3(y, u, v);
+    float wSum = 1.0;
+    for (int dy = -2; dy <= 2; dy++) {
+      for (int dx = -2; dx <= 2; dx++) {
+        if (dx == 0 && dy == 0) continue;
+        vec2 suv = pixToUv(clamp(fpx + float(dx) * stepPx, 0.0, w - 1.0),
+                           clamp(fpy + float(dy) * stepPx, 0.0, h - 1.0));
+        accYuv += rgbToYuv(sampleComposite(suv));
+        wSum += 1.0;
+      }
+    }
+    vec3 blurred = accYuv / wSum;
+    float bMix = clamp(u_vBlur, 0.0, 1.0);
+    y = mix(y, blurred.x, bMix);
+    u = mix(u, blurred.y, bMix);
+    v = mix(v, blurred.z, bMix);
+  }
+
+  // Standard video brightness, contrast, saturation, grayscale
+  if (abs(u_vBright) > 0.0001 || abs(u_vContrast - 1.0) > 0.0001) {
+    y = clamp((y - 0.5) * u_vContrast + 0.5 + u_vBright * 0.5, 0.0, 1.0);
+  }
+  if (abs(u_vSat - 1.0) > 0.0001 || u_vGray > 0.0) {
+    float cScale = u_vSat * (1.0 - clamp(u_vGray, 0.0, 1.0));
+    u = clamp(u * cScale, -0.5, 0.5);
+    v = clamp(v * cScale, -0.5, 0.5);
+  }
+
   outColor = vec4(yuvToRgb(vec3(y, u, v)), 1.0);
 }
 `;
@@ -784,6 +834,7 @@ export class LiveFxRenderer {
       "u_eColor", "u_eSwap", "u_eShift", "u_eQuant", "u_eBit", "u_eTear",
       "u_eSlice", "u_eBlock", "u_eMelt", "u_eEdge", "u_eEcho", "u_eTrail",
       "u_eInterlace", "u_ePoison",
+      "u_vBright", "u_vContrast", "u_vSat", "u_vBlur", "u_vGray",
       "u_cmBCS", "u_cmSkew",
       "u_tearPhase", "u_tearFreq", "u_tearAmp", "u_tearMod",
       "u_trailDrift",
@@ -950,21 +1001,27 @@ export class LiveFxRenderer {
     this._ensurePingPongFBOs(w, h);
 
     const active = hasAnyActiveHook(hooks, intensity);
-    const eColor = active ? effHookStrength(hooks.color_matrix, intensity) : 0;
-    const eSwap = active ? effHookStrength(hooks.chroma_swap, intensity) : 0;
-    const eShift = active ? effHookStrength(hooks.chroma_shift, intensity) : 0;
-    const eQuant = active ? effHookStrength(hooks.luma_quant, intensity) : 0;
-    const eBit = active ? effHookStrength(hooks.bitplane_rot, intensity) : 0;
-    const eTear = active ? effHookStrength(hooks.scanline_tear, intensity) : 0;
-    const eSlice = active ? effHookStrength(hooks.slice_jitter, intensity) : 0;
-    const eBlock = active ? effHookStrength(hooks.block_scramble, intensity) : 0;
-    const eMelt = active ? effHookStrength(hooks.pixel_melt, intensity) : 0;
-    const eEdge = active ? effHookStrength(hooks.edge_ring, intensity) : 0;
-    const eEcho = active ? effHookStrength(hooks.temporal_echo, intensity) : 0;
-    const eTrail = active ? effHookStrength(hooks.feedback_trail, intensity) : 0;
-    const eInterlace = active ? effHookStrength(hooks.interlace_hell, intensity) : 0;
-    const ePoison = active ? effHookStrength(hooks.mem_poison, intensity) : 0;
-    const eChaos = active ? effHookStrength(hooks.frame_chaos, intensity) : 0;
+    const effScale = intensity > 0 ? intensity : 0;
+    const eColor = effScale > 0 ? effHookStrength(hooks.color_matrix, effScale) : 0;
+    const eSwap = effScale > 0 ? effHookStrength(hooks.chroma_swap, effScale) : 0;
+    const eShift = effScale > 0 ? effHookStrength(hooks.chroma_shift, effScale) : 0;
+    const eQuant = effScale > 0 ? effHookStrength(hooks.luma_quant, effScale) : 0;
+    const eBit = effScale > 0 ? effHookStrength(hooks.bitplane_rot, effScale) : 0;
+    const eTear = effScale > 0 ? effHookStrength(hooks.scanline_tear, effScale) : 0;
+    const eSlice = effScale > 0 ? effHookStrength(hooks.slice_jitter, effScale) : 0;
+    const eBlock = effScale > 0 ? effHookStrength(hooks.block_scramble, effScale) : 0;
+    const eMelt = effScale > 0 ? effHookStrength(hooks.pixel_melt, effScale) : 0;
+    const eEdge = effScale > 0 ? effHookStrength(hooks.edge_ring, effScale) : 0;
+    const eEcho = effScale > 0 ? effHookStrength(hooks.temporal_echo, effScale) : 0;
+    const eTrail = effScale > 0 ? effHookStrength(hooks.feedback_trail, effScale) : 0;
+    const eInterlace = effScale > 0 ? effHookStrength(hooks.interlace_hell, effScale) : 0;
+    const ePoison = effScale > 0 ? effHookStrength(hooks.mem_poison, effScale) : 0;
+    const eChaos = effScale > 0 ? effHookStrength(hooks.frame_chaos, effScale) : 0;
+    const vBright = active ? clamp(Number(hooks.video_brightness) || 0, -1, 1) : 0;
+    const vContrast = active ? clamp(Number(hooks.video_contrast ?? 1), 0, 2) : 1;
+    const vSat = active ? clamp(Number(hooks.video_saturation ?? 1), 0, 2) : 1;
+    const vBlur = effScale > 0 ? clamp((Number(hooks.video_blur) || 0) * effScale, 0, 1) : 0;
+    const vGray = effScale > 0 ? clamp((Number(hooks.video_grayscale) || 0) * effScale, 0, 1) : 0;
 
     const frameIdx = Math.floor((Number(timeSec) || 0) * 30);
     const rand = makeFramePrng(timeSec, seed);
@@ -1096,6 +1153,11 @@ export class LiveFxRenderer {
     gl.uniform1f(this._uniforms.u_eTrail, eTrail);
     gl.uniform1f(this._uniforms.u_eInterlace, eInterlace);
     gl.uniform1f(this._uniforms.u_ePoison, ePoison);
+    gl.uniform1f(this._uniforms.u_vBright, vBright);
+    gl.uniform1f(this._uniforms.u_vContrast, vContrast);
+    gl.uniform1f(this._uniforms.u_vSat, vSat);
+    gl.uniform1f(this._uniforms.u_vBlur, vBlur);
+    gl.uniform1f(this._uniforms.u_vGray, vGray);
 
     const cm = computeColorMatrixParams(seed, eColor);
     gl.uniform3f(this._uniforms.u_cmBCS, cm.bright, cm.contrast, cm.sat);
@@ -1633,20 +1695,26 @@ export class LiveFxRenderer {
       return;
     }
 
-    const eColor = effHookStrength(hooks.color_matrix, intensity);
-    const eSwap = effHookStrength(hooks.chroma_swap, intensity);
-    const eShift = effHookStrength(hooks.chroma_shift, intensity);
-    const eQuant = effHookStrength(hooks.luma_quant, intensity);
-    const eBit = effHookStrength(hooks.bitplane_rot, intensity);
-    const eTear = effHookStrength(hooks.scanline_tear, intensity);
-    const eSlice = effHookStrength(hooks.slice_jitter, intensity);
-    const eBlock = effHookStrength(hooks.block_scramble, intensity);
-    const eMelt = effHookStrength(hooks.pixel_melt, intensity);
-    const eEdge = effHookStrength(hooks.edge_ring, intensity);
-    const eEcho = effHookStrength(hooks.temporal_echo, intensity);
-    const eTrail = effHookStrength(hooks.feedback_trail, intensity);
-    const eInterlace = effHookStrength(hooks.interlace_hell, intensity);
-    const ePoison = effHookStrength(hooks.mem_poison, intensity);
+    const effScale = intensity > 0 ? intensity : 0;
+    const eColor = effScale > 0 ? effHookStrength(hooks.color_matrix, effScale) : 0;
+    const eSwap = effScale > 0 ? effHookStrength(hooks.chroma_swap, effScale) : 0;
+    const eShift = effScale > 0 ? effHookStrength(hooks.chroma_shift, effScale) : 0;
+    const eQuant = effScale > 0 ? effHookStrength(hooks.luma_quant, effScale) : 0;
+    const eBit = effScale > 0 ? effHookStrength(hooks.bitplane_rot, effScale) : 0;
+    const eTear = effScale > 0 ? effHookStrength(hooks.scanline_tear, effScale) : 0;
+    const eSlice = effScale > 0 ? effHookStrength(hooks.slice_jitter, effScale) : 0;
+    const eBlock = effScale > 0 ? effHookStrength(hooks.block_scramble, effScale) : 0;
+    const eMelt = effScale > 0 ? effHookStrength(hooks.pixel_melt, effScale) : 0;
+    const eEdge = effScale > 0 ? effHookStrength(hooks.edge_ring, effScale) : 0;
+    const eEcho = effScale > 0 ? effHookStrength(hooks.temporal_echo, effScale) : 0;
+    const eTrail = effScale > 0 ? effHookStrength(hooks.feedback_trail, effScale) : 0;
+    const eInterlace = effScale > 0 ? effHookStrength(hooks.interlace_hell, effScale) : 0;
+    const ePoison = effScale > 0 ? effHookStrength(hooks.mem_poison, effScale) : 0;
+    const vBright = clamp(Number(hooks.video_brightness) || 0, -1, 1);
+    const vContrast = clamp(Number(hooks.video_contrast ?? 1), 0, 2);
+    const vSat = clamp(Number(hooks.video_saturation ?? 1), 0, 2);
+    const vBlur = effScale > 0 ? clamp((Number(hooks.video_blur) || 0) * effScale, 0, 1) : 0;
+    const vGray = effScale > 0 ? clamp((Number(hooks.video_grayscale) || 0) * effScale, 0, 1) : 0;
 
     const yPlane = this._y2d;
     const uPlane = this._u2d;
@@ -1700,6 +1768,39 @@ export class LiveFxRenderer {
 
     const cm = computeColorMatrixParams(seed, eColor);
     const cmBright255 = cm.bright * 255;
+    const vBright128 = vBright * 128;
+    const doStdBC = Math.abs(vBright) > 1e-4 || Math.abs(vContrast - 1) > 1e-4;
+    const doStdC = Math.abs(vSat - 1) > 1e-4 || vGray > 0;
+    const stdCScale = vSat * (1 - vGray);
+
+    if (vBlur > 0) {
+      const rY = Math.max(1, 1 + Math.round(vBlur * 7));
+      const tmp = this._scratchPlane;
+      const boxBlur = (plane, rad) => {
+        const diam = 2 * rad + 1;
+        for (let yy = 0; yy < h; yy++) {
+          const rowOff = yy * w;
+          let sum = 0;
+          for (let k = -rad; k <= rad; k++) sum += plane[rowOff + clamp(k, 0, w - 1)];
+          for (let xx = 0; xx < w; xx++) {
+            tmp[rowOff + xx] = Math.round(sum / diam);
+            sum += plane[rowOff + clamp(xx + rad + 1, 0, w - 1)] - plane[rowOff + clamp(xx - rad, 0, w - 1)];
+          }
+        }
+        for (let xx = 0; xx < w; xx++) {
+          let sum = 0;
+          for (let k = -rad; k <= rad; k++) sum += tmp[clamp(k, 0, h - 1) * w + xx];
+          for (let yy = 0; yy < h; yy++) {
+            plane[yy * w + xx] = Math.round(sum / diam);
+            sum += tmp[clamp(yy + rad + 1, 0, h - 1) * w + xx] - tmp[clamp(yy - rad, 0, h - 1) * w + xx];
+          }
+        }
+      };
+      boxBlur(yPlane, rY);
+      const rC = Math.max(1, Math.round((rY + 1) / 2));
+      boxBlur(uPlane, rC);
+      boxBlur(vPlane, rC);
+    }
 
     for (let i = 0, p = 0; p < pxCount; i += 4, p++) {
       let y = yPlane[p];
@@ -1711,6 +1812,13 @@ export class LiveFxRenderer {
         const nv = v * cm.sat + u * cm.skewV;
         u = clamp(nu, -128, 127);
         v = clamp(nv, -128, 127);
+      }
+      if (doStdBC) {
+        y = clamp((y - 128) * vContrast + 128 + vBright128, 0, 255);
+      }
+      if (doStdC) {
+        u = clamp(u * stdCScale, -128, 127);
+        v = clamp(v * stdCScale, -128, 127);
       }
       data[i] = clamp(Math.round(y + 1.402 * v), 0, 255);
       data[i + 1] = clamp(Math.round(y - 0.344136 * u - 0.714136 * v), 0, 255);

@@ -52,7 +52,7 @@ TARGET_LIBS = [
 ]
 
 def load_hooks_schema() -> list[dict[str, Any]]:
-    """Load the authoritative 34-hook schema from web/hooks_schema.json."""
+    """Load the authoritative 50-hook schema from web/hooks_schema.json."""
     raw = json.loads(HOOKS_SCHEMA_PATH.read_text(encoding="utf-8"))
     hooks = raw.get("hooks", raw) if isinstance(raw, dict) else raw
     if not isinstance(hooks, list):
@@ -64,6 +64,12 @@ HOOK_SCHEMA: list[dict[str, Any]] = load_hooks_schema()
 HOOK_BY_KEY: dict[str, dict[str, Any]] = {entry["key"]: entry for entry in HOOK_SCHEMA}
 HOOK_ENV_MAP: dict[str, str] = {entry["key"]: entry["env"] for entry in HOOK_SCHEMA}
 HOOK_FIELDS: list[str] = [entry["key"] for entry in HOOK_SCHEMA]
+
+
+def hook_default(field: str) -> float:
+    """Return the schema default value for a hook field (0.0 if unknown)."""
+    entry = HOOK_BY_KEY.get(field)
+    return float(entry.get("default", 0.0)) if entry else 0.0
 
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi"}
 AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".opus"}
