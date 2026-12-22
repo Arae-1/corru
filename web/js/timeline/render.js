@@ -27,7 +27,7 @@ import {
 } from "../state.js";
 import {
   HOOK_DEFS,
-  countActiveHooks,
+  countActiveSegmentHooks,
   updateGlobalKeyframeControlsState,
   getFxTrackDisplayName,
   setActiveFxTrack,
@@ -119,12 +119,16 @@ function buildClipBadges(trackType, c) {
 export function formatKfTooltip(kf) {
   const easeLabel = EASE_LABELS[normalizeEase(kf.ease)] || "Linear";
   const active = HOOK_DEFS
-    .map((cfg) => ({ label: cfg.label, val: Number(kf.hooks?.[cfg.key] ?? 0) }))
-    .filter((item) => item.val > 0.005)
-    .sort((a, b) => b.val - a.val)
+    .map((cfg) => {
+      const def = Number(cfg.default ?? 0);
+      const val = Number(kf.hooks?.[cfg.key] ?? def);
+      return { label: cfg.label, val, dev: Math.abs(val - def) };
+    })
+    .filter((item) => item.dev > 0.005)
+    .sort((a, b) => b.dev - a.dev)
     .slice(0, 3)
     .map((item) => `${item.label} ${item.val.toFixed(2)}`);
-  const hooksText = active.length > 0 ? active.join(", ") : "All 0";
+  const hooksText = active.length > 0 ? active.join(", ") : "All default";
   return `${kf.t.toFixed(2)}s [${easeLabel}] \u00B7 ${hooksText}`;
 }
 
@@ -140,9 +144,12 @@ function getHooksNormalizedLevel(hooks) {
   let sum = 0;
   let active = 0;
   for (const cfg of HOOK_DEFS) {
-    const raw = Number(hooks[cfg.key] ?? 0);
-    if (raw > 0) {
-      const norm = clamp(raw / (cfg.max || 1), 0, 1);
+    const def = Number(cfg.default ?? 0);
+    const raw = Number(hooks[cfg.key] ?? def);
+    const dev = Math.abs(raw - def);
+    if (dev > 1e-4) {
+      const span = Math.max(Math.abs((cfg.max ?? 1) - def), Math.abs(def - (cfg.min ?? 0)), 1e-6);
+      const norm = clamp(dev / span, 0, 1);
       if (norm > peak) peak = norm;
       sum += norm;
       active++;
@@ -732,7 +739,7 @@ export function renderFxTrack() {
               }
             }
 
-            const activeN = countActiveHooks(seg.hooks);
+            const activeN = countActiveSegmentHooks(seg);
             const labelSpan = document.createElement("span");
             labelSpan.className = "nle-seg-label";
             labelSpan.textContent = seg.mode === "none" ? `FX #${segIdx + 1} (Clean)` : `FX #${segIdx + 1} (${activeN})`;

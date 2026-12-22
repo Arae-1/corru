@@ -385,11 +385,29 @@ export function isHookActive(cfg, val) {
 }
 
 export function countActiveHooks(hooks) {
+  if (!hooks) return 0;
   let count = 0;
   for (const cfg of HOOK_DEFS) {
     if (isHookActive(cfg, hooks[cfg.key])) count += 1;
   }
   return count;
+}
+
+export function countActiveSegmentHooks(seg) {
+  if (!seg) return 0;
+  const kfs = Array.isArray(seg.keyframes) ? seg.keyframes : [];
+  if (kfs.length >= 1) {
+    const activeKeys = new Set();
+    for (const kf of kfs) {
+      const kh = kf?.hooks;
+      if (!kh) continue;
+      for (const cfg of HOOK_DEFS) {
+        if (isHookActive(cfg, kh[cfg.key])) activeKeys.add(cfg.key);
+      }
+    }
+    return activeKeys.size;
+  }
+  return countActiveHooks(seg.hooks);
 }
 
 export function updateRangePct(input) {
@@ -406,7 +424,7 @@ export function updateHookCounts() {
   const hooks = getActiveTargetHooks();
   for (const cfg of HOOK_DEFS) {
     counts[cfg.group] += 1;
-    if (isHookActive(cfg, hooks[cfg.key])) counts.active += 1;
+    if (isHookActive(cfg, hooks?.[cfg.key])) counts.active += 1;
   }
   for (const [key, n] of Object.entries(counts)) {
     const span = document.querySelector(`.pill-count[data-count="${key}"]`);
